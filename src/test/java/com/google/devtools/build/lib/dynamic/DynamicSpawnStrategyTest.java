@@ -787,6 +787,69 @@ public class DynamicSpawnStrategyTest {
   }
 
   @Test
+  public void localBranchFails_remoteBranchIsDoneBeforeFailureIsReported() throws Exception {
+    CountDownLatch bothStarted = new CountDownLatch(2);
+    AtomicBoolean remoteFinished = new AtomicBoolean(false);
+    StrategyAndContext strategyAndContext =
+        createSpawnStrategy(
+            new MockSpawnStrategy(
+                "MockLocalSpawnStrategy", failOnceStarted(bothStarted), DoExec.NOTHING),
+            new MockSpawnStrategy(
+                "MockRemoteSpawnStrategy",
+                finishSlowlyOnceCancelled(bothStarted, remoteFinished),
+                DoExec.NOTHING));
+
+    ExecException e =
+        assertThrows(ExecException.class, () -> strategyAndContext.exec(newDynamicSpawn()));
+
+    assertThat(remoteFinished.get()).isTrue();
+    assertThat(e).hasMessageThat().matches("MockLocalSpawnStrategy failed to execute the Spawn");
+  }
+
+  @Test
+  public void remoteBranchFails_localBranchIsDoneBeforeFailureIsReported() throws Exception {
+    CountDownLatch bothStarted = new CountDownLatch(2);
+    AtomicBoolean localFinished = new AtomicBoolean(false);
+    StrategyAndContext strategyAndContext =
+        createSpawnStrategy(
+            new MockSpawnStrategy(
+                "MockLocalSpawnStrategy",
+                finishSlowlyOnceCancelled(bothStarted, localFinished),
+                DoExec.NOTHING),
+            new MockSpawnStrategy(
+                "MockRemoteSpawnStrategy", failOnceStarted(bothStarted), DoExec.NOTHING));
+
+    ExecException e =
+        assertThrows(ExecException.class, () -> strategyAndContext.exec(newDynamicSpawn()));
+
+    assertThat(localFinished.get()).isTrue();
+    assertThat(e).hasMessageThat().matches("MockRemoteSpawnStrategy failed to execute the Spawn");
+  }
+
+  private static DoExec failOnceStarted(CountDownLatch bothStarted) {
+    return (self, spawn, actionExecutionContext) -> {
+      countDownAndWait(bothStarted);
+      self.failExecution(actionExecutionContext);
+    };
+  }
+
+  private static DoExec finishSlowlyOnceCancelled(
+      CountDownLatch bothStarted, AtomicBoolean finished) {
+    return (self, spawn, actionExecutionContext) -> {
+      try {
+        // The other branch may cancel this one before it has returned from waiting.
+        countDownAndWait(bothStarted);
+        Thread.sleep(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+      } catch (InterruptedException e) {
+        // Long enough for the failure of the other branch to be reported if it isn't delayed.
+        Uninterruptibles.sleepUninterruptibly(2, TimeUnit.SECONDS);
+        finished.set(true);
+        throw e;
+      }
+    };
+  }
+
+  @Test
   public void noDeadlockWithSingleThreadedExecutor() throws Exception {
     MockSpawnStrategy localStrategy = new MockSpawnStrategy("MockLocalSpawnStrategy");
     MockSpawnStrategy remoteStrategy = new MockSpawnStrategy("MockRemoteSpawnStrategy");

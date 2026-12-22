@@ -186,7 +186,7 @@ class LocalBranch extends Branch {
       }
       throw e;
     } finally {
-      done.release();
+      done.countDown();
     }
   }
 
