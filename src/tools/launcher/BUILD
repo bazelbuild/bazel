@@ -1,5 +1,6 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tools/res:win_res.bzl", "windows_resources")
 load(":launcher_maker_test.bzl", "launcher_maker_test")
 load(":win_rules.bzl", "win_cc_binary", "win_cc_library")
@@ -85,6 +86,18 @@ cc_binary(
 )
 
 launcher_maker_test(name = "launcher_maker_test")
+
+sh_test(
+    name = "launcher_maker_failure_test",
+    size = "small",
+    srcs = ["launcher_maker_failure_test.sh"],
+    data = [
+        ":launcher_maker",
+        "//src/test/shell:bashunit",
+        "@bazel_tools//tools/bash/runfiles",
+    ],
+    deps = ["//src/test/shell:bashunit"],
+)
 
 cc_test(
     name = "launcher_test",

@@ -77,13 +77,33 @@ int main(int argc, char** argv) {
             launcher_path.c_str(), strerror(errno));
     return 1;
   }
+  // Remember the launcher's size so that a short copy can be detected below.
+  src.seekg(0, std::ios::end);
+  const std::streamoff launcher_size = src.tellg();
+  src.seekg(0, std::ios::beg);
+  if (!src.good() || launcher_size <= 0) {
+    fprintf(stderr,
+            "Failed to read launcher " STRING_FORMAT " (empty or unreadable)\n",
+            launcher_path.c_str());
+    return 1;
+  }
   std::ofstream dst(output_path.c_str(), std::ios::binary);
   if (!dst.good()) {
     fprintf(stderr, "Failed to create " STRING_FORMAT ": %s\n",
             output_path.c_str(), strerror(errno));
     return 1;
   }
+  // Every write below must be checked: on a full disk the stream fails
+  // silently, and exiting with status 0 would let Bazel cache (and upload to
+  // a remote cache) a truncated launcher.
+  errno = 0;
   dst << src.rdbuf();
+  if (!dst.good() || dst.tellp() != launcher_size) {
+    fprintf(stderr,
+            "Failed to copy " STRING_FORMAT " to " STRING_FORMAT ": %s\n",
+            launcher_path.c_str(), output_path.c_str(), strerror(errno));
+    return 1;
+  }
 
   std::ifstream info_file(info_params.c_str());
   if (!info_file.good()) {
@@ -99,7 +119,29 @@ int main(int argc, char** argv) {
     dst << '\0';
     bytes++;
   }
+  // getline() ends with failbit at end of file; only badbit is an error.
+  if (info_file.bad()) {
+    fprintf(stderr, "Failed to read " STRING_FORMAT "\n", info_params.c_str());
+    return 1;
+  }
 
   dst.write(reinterpret_cast<const char*>(&bytes), sizeof(bytes));
+  // Stream errors are sticky, so this also reports failed writes of the launch
+  // info above. Check before closing: some standard libraries discard the
+  // buffered data on failure, so close() could succeed and errno be lost.
+  if (!dst.good()) {
+    fprintf(stderr, "Failed to write " STRING_FORMAT ": %s\n",
+            output_path.c_str(), strerror(errno));
+    return 1;
+  }
+  // Close explicitly: buffered data is flushed here, and on some standard
+  // libraries this is the first point where a full disk is reported.
+  errno = 0;
+  dst.close();
+  if (dst.fail()) {
+    fprintf(stderr, "Failed to write " STRING_FORMAT ": %s\n",
+            output_path.c_str(), strerror(errno));
+    return 1;
+  }
   return 0;
 }
