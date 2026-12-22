@@ -19,6 +19,7 @@ import static com.google.devtools.build.lib.skyframe.BzlLoadValue.keyForBuild;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
+import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.packages.Provider;
@@ -801,6 +802,7 @@ public final class BuildConfigurationFunctionTest extends BuildViewTestCase {
         my_rule(name = "top", on_a = ":dep", on_b = ":dep")
         my_rule(name = "exec_on_a", exec_compatible_with = ["//a:red"], on_exec = ":dep")
         my_rule(name = "exec_on_b", exec_compatible_with = ["//a:blue"], on_exec = ":dep")
+        my_rule(name = "exec_on_host", on_exec = ":dep")
         my_rule(name = "dep")
         """);
   }
@@ -848,6 +850,37 @@ public final class BuildConfigurationFunctionTest extends BuildViewTestCase {
         "--experimental_use_platforms_in_output_dir_legacy_heuristic",
         "--host_platform=//a:linux_x86_64",
         "--extra_execution_platforms=//a:linux_x86_64,//b:linux_x86_64");
+
+    String onA = getMnemonicOf(getConfiguredTarget("//test:exec_on_a"), "on_exec");
+    String onB = getMnemonicOf(getConfiguredTarget("//test:exec_on_b"), "on_exec");
+
+    assertThat(onA).isEqualTo("linux_x86_64-opt-exec");
+    assertThat(onB).startsWith("linux_x86_64-opt-exec-ST-");
+  }
+
+  @Test
+  public void defaultHostPlatformInLegacyHeuristic_keepsBareExecOutputDirectory()
+      throws Exception {
+    writeSameNamedPlatforms();
+    // The default is an alias, while exec configurations have the platform it points to.
+    useConfiguration(
+        "--experimental_use_platforms_in_output_dir_legacy_heuristic",
+        "--host_platform=" + PlatformOptions.DEFAULT_HOST_PLATFORM);
+
+    String onExec = getMnemonicOf(getConfiguredTarget("//test:exec_on_host"), "on_exec");
+
+    assertThat(onExec).endsWith("-opt-exec");
+  }
+
+  @Test
+  public void aliasedHostPlatformInLegacyHeuristic_hashesOnlyOtherExecPlatforms()
+      throws Exception {
+    writeSameNamedPlatforms();
+    scratch.file("c/BUILD", "alias(name = 'linux_x86_64', actual = '//a:linux_x86_64')");
+    useConfiguration(
+        "--experimental_use_platforms_in_output_dir_legacy_heuristic",
+        "--host_platform=//c:linux_x86_64",
+        "--extra_execution_platforms=//b:linux_x86_64");
 
     String onA = getMnemonicOf(getConfiguredTarget("//test:exec_on_a"), "on_exec");
     String onB = getMnemonicOf(getConfiguredTarget("//test:exec_on_b"), "on_exec");

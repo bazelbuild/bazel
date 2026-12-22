@@ -18,8 +18,11 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
+import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.transitions.BaselineOptionsValue;
+import com.google.devtools.build.lib.analysis.platform.PlatformValue;
 import com.google.devtools.build.lib.analysis.test.TestTrimmingLogic;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue.Precomputed;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
 import com.google.devtools.build.skyframe.SkyFunction;
@@ -92,6 +95,12 @@ public final class BaselineOptionsFunction implements SkyFunction {
     if (mappedBaselineOptions == null) {
       return null;
     }
+    if (key.afterExecTransition()) {
+      mappedBaselineOptions = resolvePlatformAlias(env, mappedBaselineOptions);
+      if (mappedBaselineOptions == null) {
+        return null;
+      }
+    }
     BuildOptions adjustedBaselineOptions = mappedBaselineOptions;
 
     if (key.newPlatform() == null) {
@@ -128,6 +137,36 @@ public final class BaselineOptionsFunction implements SkyFunction {
         .get(PlatformOptions.class)
         .setPlatforms(mappedBaselineOptions.get(PlatformOptions.class).getPlatforms());
     return BaselineOptionsValue.create(remappedForNewPlatformOptions);
+  }
+
+  /**
+   * Replaces an alias in {@code --platforms} by the platform it points to.
+   *
+   * <p>The exec transition of a target always gets the label of the platform itself, as toolchain
+   * resolution follows aliases, while the exec baseline gets the value of {@code --host_platform},
+   * which by default is an alias. Without this, every exec configuration for the host platform
+   * would differ from the baseline and get an ST-hash.
+   */
+  @Nullable
+  private static BuildOptions resolvePlatformAlias(Environment env, BuildOptions options)
+      throws InterruptedException {
+    Label platform = options.get(PlatformOptions.class).computeTargetPlatform();
+    // mapBuildOptions has reported any error of this platform.
+    var platformValue =
+        (PlatformValue)
+            env.getValue(
+                PlatformValue.key(
+                    platform, options.get(CoreOptions.class).getCommandLineFlagAliasesMap()));
+    if (platformValue == null) {
+      return null;
+    }
+    Label resolvedPlatform = platformValue.platformInfo().label();
+    if (resolvedPlatform.equals(platform)) {
+      return options;
+    }
+    BuildOptions resolvedOptions = options.clone();
+    resolvedOptions.get(PlatformOptions.class).setPlatforms(ImmutableList.of(resolvedPlatform));
+    return resolvedOptions;
   }
 
   @Nullable

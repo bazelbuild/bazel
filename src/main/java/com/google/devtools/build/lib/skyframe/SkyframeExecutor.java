@@ -1724,7 +1724,8 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       throw new InvalidConfigurationException(e);
     }
     // Get the current target platform and use it as the exec platform.
-    // This value isn't actually important as long as it exists and is stable.
+    // Exec configurations for this platform get no ST-hash for their platform, see
+    // BaselineOptionsFunction.
     // TODO(345289271): Make this a value that's stable even when the target platform changes.
     Label hostPlatform = buildOptions.get(PlatformOptions.class).getHostPlatform();
     return adjustForExec(buildOptions, execTransition, hostPlatform, eventHandler);
