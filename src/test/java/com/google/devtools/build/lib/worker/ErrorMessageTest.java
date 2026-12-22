@@ -99,19 +99,30 @@ public class ErrorMessageTest {
   }
 
   @Test
-  public void testErrorMessageWithUnreadableLogFile() {
+  public void testErrorMessageWithMissingLogFile() {
     InMemoryFileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
-    // This file does not exist.
-    Path logFile = fs.getPath("/nope.txt");
+    ErrorMessage errorMessage =
+        ErrorMessage.builder()
+            .message("Error with log file")
+            .logFile(fs.getPath("/nope.txt"))
+            .build();
+    assertThat(errorMessage.toString()).isEqualTo("Error with log file");
+  }
+
+  @Test
+  public void testErrorMessageWithUnreadableLogFile() throws Exception {
+    InMemoryFileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    Path logFile = fs.getPath("/log.txt");
+    FileSystemUtils.writeContent(logFile, UTF_8, logText);
+    logFile.setReadable(false);
     ErrorMessage errorMessage =
         ErrorMessage.builder().message("Error with log file").logFile(logFile).build();
     assertThat(errorMessage.toString())
-        .startsWith(
+        .isEqualTo(
             "Error with log file\n\n"
-                + "---8<---8<--- Start of log, file at /nope.txt ---8<---8<---\n"
-                + "ERROR: IOException while trying to read log file:\n"
-                + "java.io.FileNotFoundException: /nope.txt (No such file or directory)");
-    assertThat(errorMessage.toString()).endsWith("---8<---8<--- End of log ---8<---8<---");
+                + "---8<---8<--- Start of log, file at /log.txt ---8<---8<---\n"
+                + "(could not be read: /log.txt (Permission denied))\n"
+                + "---8<---8<--- End of log ---8<---8<---");
   }
 
   @Test
