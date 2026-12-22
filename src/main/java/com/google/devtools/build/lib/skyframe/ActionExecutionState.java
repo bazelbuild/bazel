@@ -308,6 +308,11 @@ final class ActionExecutionState {
      */
     boolean isDone();
 
+    /** Returns true if and only if the action is complete and failed rather than interrupted. */
+    default boolean isFailure() {
+      return false;
+    }
+
     /**
      * Returns the next state of the state machine after performing some work towards the end goal
      * of executing the action. This must only be called if {@link #isDone} returns false, and must
@@ -388,6 +393,11 @@ final class ActionExecutionState {
     @Override
     public boolean isDone() {
       return true;
+    }
+
+    @Override
+    public boolean isFailure() {
+      return e instanceof ActionExecutionException;
     }
 
     @Override
