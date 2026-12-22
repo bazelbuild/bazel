@@ -1122,8 +1122,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
         "--experimental_starlark_type_syntax", "--experimental_starlark_type_checking");
     StarlarkType anyProviderType = parseType("Provider");
 
-    assertThat(Starlark.getStarlarkTypeFromJavaType(ProviderApi.class, /* objectIsAny= */ false))
-        .isEqualTo(anyProviderType);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(ProviderApi.class)).isEqualTo(anyProviderType);
     assertStrictLt(anyProviderType, Types.ANY_CALLABLE);
     assertStrictLt(anyProviderType, Types.TYPE);
   }
@@ -1144,7 +1143,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
       if (isCallableFromStarlark(cls) || cls == BuiltinProvider.class) {
         // Callable from Starlark -> exposed as a Provider (sub)type
         String messagePrefix = "For builtin provider " + cls;
-        StarlarkType providerType = Starlark.getStarlarkTypeFromJavaType(cls, false);
+        StarlarkType providerType = Starlark.getStarlarkTypeFromJavaType(cls);
         assertLtAndGt(messagePrefix, providerType, anyProviderType);
         assertStrictLt(messagePrefix, providerType, Types.ANY_CALLABLE);
         if (StarlarkAnnotations.getParentWithStarlarkBuiltin(cls) != ProviderApi.class) {
@@ -1162,7 +1161,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
             "If you just now added this subclass of BuiltinProvider, you should probably subclass"
                 + " BuiltinProvider.NonCallable\n. For non-Starlark-callable builtin provider "
                 + cls;
-        StarlarkType nonProviderType = Starlark.getStarlarkTypeFromJavaType(cls, false);
+        StarlarkType nonProviderType = Starlark.getStarlarkTypeFromJavaType(cls);
         assertNotLt(messagePrefix, nonProviderType, anyProviderType);
         assertNotLt(messagePrefix, nonProviderType, Types.ANY_CALLABLE);
       }
@@ -1375,7 +1374,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
             .collect(toImmutableSet());
     assertThat(membershipTestableClasses).isNotEmpty();
     for (Class<?> cls : membershipTestableClasses) {
-      StarlarkType type = Starlark.getStarlarkTypeFromJavaType(cls, false);
+      StarlarkType type = Starlark.getStarlarkTypeFromJavaType(cls);
       assertWithMessage("For %s (type %s)", cls, type)
           .that(type.inferBinaryOperator(TokenKind.IN, Types.ANY, false, getTypeContext()))
           .isEqualTo(Types.BOOL);
@@ -1398,7 +1397,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
             .collect(toImmutableSet());
     assertThat(indexableClasses).isNotEmpty();
     for (Class<?> cls : indexableClasses) {
-      StarlarkType type = Starlark.getStarlarkTypeFromJavaType(cls, false);
+      StarlarkType type = Starlark.getStarlarkTypeFromJavaType(cls);
       assertWithMessage("For %s (type %s)", cls, type)
           .that(type.inferIndex(Types.ANY, getTypeContext()))
           .isNotNull();
@@ -1416,7 +1415,7 @@ public class StarlarkTypesTest extends BuildViewTestCase {
             .collect(toImmutableSet());
     assertThat(iterableClasses).isNotEmpty();
     for (Class<?> cls : iterableClasses) {
-      StarlarkType type = Starlark.getStarlarkTypeFromJavaType(cls, false);
+      StarlarkType type = Starlark.getStarlarkTypeFromJavaType(cls);
       assertLt(cls.toString(), type, Types.ITERABLE_OF_ANY);
     }
   }

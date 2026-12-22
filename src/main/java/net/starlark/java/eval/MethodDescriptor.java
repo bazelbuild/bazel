@@ -160,9 +160,7 @@ final class MethodDescriptor {
           !doesNotReturn,
           "In method '%s': structField=true is incompatible with doesNotReturn",
           method.getName());
-      StarlarkType returnType =
-          Starlark.getStarlarkTypeFromJavaType(
-              method.getGenericReturnType(), /* objectIsAny= */ true);
+      StarlarkType returnType = Starlark.getStarlarkTypeFromJavaType(method.getGenericReturnType());
       if (allowReturnNones) {
         returnType = Types.union(returnType, Types.NONE);
       }
@@ -200,10 +198,9 @@ final class MethodDescriptor {
       ParamType[] allowedTypes = paramAnnotations[i].allowedTypes();
       // User supplied type
       if (allowedTypes.length > 0) {
-        parameterTypes.add(starlarkTypeFromAnnotation(allowedTypes, /* objectIsAny= */ false));
+        parameterTypes.add(starlarkTypeFromAnnotation(allowedTypes));
       } else {
-        parameterTypes.add(
-            Starlark.getStarlarkTypeFromJavaType(methodParamTypes[i], /* objectIsAny= */ false));
+        parameterTypes.add(Starlark.getStarlarkTypeFromJavaType(methodParamTypes[i]));
       }
       if (parameters[i].getDefaultValue() == null) {
         mandatoryParameters.add(parameters[i].getName());
@@ -213,9 +210,7 @@ final class MethodDescriptor {
     if (doesNotReturn) {
       returnType = Types.NEVER;
     } else {
-      returnType =
-          Starlark.getStarlarkTypeFromJavaType(
-              method.getGenericReturnType(), /* objectIsAny= */ true);
+      returnType = Starlark.getStarlarkTypeFromJavaType(method.getGenericReturnType());
       if (allowReturnNones) {
         returnType = Types.union(returnType, Types.NONE);
       }
@@ -258,7 +253,7 @@ final class MethodDescriptor {
     }
   }
 
-  static StarlarkType starlarkTypeFromAnnotation(ParamType[] paramTypes, boolean objectIsAny) {
+  static StarlarkType starlarkTypeFromAnnotation(ParamType[] paramTypes) {
     return Types.union(
         Arrays.stream(paramTypes)
             .map(paramType -> {
@@ -269,7 +264,7 @@ final class MethodDescriptor {
                 return paramType.type();
               }
             })
-            .map(t -> Starlark.getStarlarkTypeFromJavaType(t, objectIsAny))
+            .map(Starlark::getStarlarkTypeFromJavaType)
             .collect(toImmutableSet()));
   }
 
