@@ -313,5 +313,37 @@ bool RelativeTo(const wstring& path, const wstring& base, wstring* result) {
   return true;
 }
 
+unsigned int GetAnsiCodePageOf(const wstring& executable) {
+  // Unless the system allows long paths (LongPathsEnabled), CreateActCtxW fails
+  // for paths of MAX_PATH or more characters.
+  const wstring path = executable.size() < MAX_PATH
+                           ? executable
+                           : AsAbsoluteWindowsPath(executable.c_str());
+  ACTCTXW source = {};
+  source.cbSize = sizeof(source);
+  source.dwFlags = ACTCTX_FLAG_RESOURCE_NAME_VALID | ACTCTX_FLAG_LANGID_VALID;
+  source.lpSource = path.c_str();
+  // The ID of the manifest that Windows applies to the process.
+  source.lpResourceName = MAKEINTRESOURCEW(1);
+  // Prefer a manifest without a language, as Windows does. //src:write_manifest
+  // adds one to Bazel's java.exe, where the JDK's can remain as an English one.
+  // By default, the one in the user's language would be used.
+  source.wLangId = MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL);
+  HANDLE context = CreateActCtxW(&source);
+  if (context == INVALID_HANDLE_VALUE) {
+    // There is no manifest, or not a valid one.
+    return GetACP();
+  }
+  wchar_t value[16];
+  const bool is_utf8 =
+      QueryActCtxSettingsW(
+          0, context, L"http://schemas.microsoft.com/SMI/2019/WindowsSettings",
+          L"activeCodePage", value, ARRAYSIZE(value), nullptr) &&
+      _wcsicmp(value, L"UTF-8") == 0;
+  ReleaseActCtx(context);
+  // The launcher's own manifest sets no code page, so this is the system's.
+  return is_utf8 ? CP_UTF8 : GetACP();
+}
+
 }  // namespace launcher
 }  // namespace bazel

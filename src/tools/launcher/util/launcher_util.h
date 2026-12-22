@@ -104,6 +104,10 @@ std::wstring GetParentDirFromPath(const std::wstring& path);
 bool RelativeTo(const std::wstring& path, const std::wstring& base,
                 std::wstring* result);
 
+// Returns the ANSI code page of a process that runs the given executable: UTF-8
+// if its manifest asks for that, otherwise the one of the system.
+unsigned int GetAnsiCodePageOf(const std::wstring& executable);
+
 }  // namespace launcher
 }  // namespace bazel
 
