@@ -588,6 +588,35 @@ public final class ResourceManagerTest {
 
   @Test
   @SuppressWarnings("ThreadPriorityCheck")
+  public void testRelease_localCompletingBeforeEarlierLocal() throws Exception {
+    ResourceHandle handle = acquire(700, 0, 0);
+    CyclicBarrier syncLocal = startAcquireReleaseThread(ResourcePriority.LOCAL);
+    while (manager.getWaitCount() < 1) {
+      Thread.yield();
+    }
+    CyclicBarrier syncCompleting = startAcquireReleaseThread(ResourcePriority.LOCAL_COMPLETING);
+    while (manager.getWaitCount() < 2) {
+      Thread.yield();
+    }
+
+    release(handle);
+
+    while (syncLocal.getNumberWaiting() + syncCompleting.getNumberWaiting() == 0) {
+      Thread.yield();
+    }
+    assertThat(syncCompleting.getNumberWaiting()).isEqualTo(1);
+    assertThat(manager.getWaitCount()).isEqualTo(1);
+    syncCompleting.await(1, TimeUnit.SECONDS);
+
+    while (syncLocal.getNumberWaiting() == 0) {
+      Thread.yield();
+    }
+    assertThat(manager.getWaitCount()).isEqualTo(0);
+    syncLocal.await(1, TimeUnit.SECONDS);
+  }
+
+  @Test
+  @SuppressWarnings("ThreadPriorityCheck")
   public void testRelease_dynamicLifo() throws Exception {
     assertThat(manager.inUse()).isFalse();
 

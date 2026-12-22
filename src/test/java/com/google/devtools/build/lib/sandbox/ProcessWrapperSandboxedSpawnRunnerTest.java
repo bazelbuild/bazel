@@ -15,8 +15,16 @@ package com.google.devtools.build.lib.sandbox;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assume.assumeTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.google.devtools.build.lib.actions.LocalHostCapacity;
+import com.google.devtools.build.lib.actions.ResourceManager;
+import com.google.devtools.build.lib.actions.ResourceManager.ResourcePriority;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnMetrics;
 import com.google.devtools.build.lib.actions.SpawnMetrics.ExecKind;
@@ -162,6 +170,39 @@ public final class ProcessWrapperSandboxedSpawnRunnerTest extends SandboxedSpawn
     assertThat(metrics.setupTimeInMs()).isAtLeast(0);
     assertThat(metrics.executionWallTimeInMs()).isAtLeast(0);
     assertThat(metrics.processOutputsTimeInMs()).isAtLeast(0);
+  }
+
+  @Test
+  public void spawnCompletesStartedAction_goesAheadOfOtherLocalSpawns() throws Exception {
+    // Process-wrapper is only supported on POSIX-compatible platforms.
+    assumeTrue(OS.getCurrent() != OS.WINDOWS);
+
+    ResourceManager resourceManager = mock(ResourceManager.class);
+    CommandEnvironment commandEnvironment = spy(runtimeWrapper.newCommand());
+    when(commandEnvironment.getLocalResourceManager()).thenReturn(resourceManager);
+
+    Path execRoot = commandEnvironment.getExecRoot();
+    execRoot.createDirectory();
+
+    SpawnRunnerTestUtil.copyProcessWrapperIntoPath(execRoot);
+
+    Path sandboxBase = execRoot.getRelative("sandbox");
+    sandboxBase.createDirectory();
+
+    ProcessWrapperSandboxedSpawnRunner runner =
+        new ProcessWrapperSandboxedSpawnRunner(commandEnvironment, sandboxBase, treeDeleter);
+
+    Spawn spawn = spy(new SpawnBuilder("echo", "cooee").build());
+    when(spawn.completesStartedAction()).thenReturn(true);
+
+    FileOutErr fileOutErr =
+        new FileOutErr(testRoot.getChild("stdout"), testRoot.getChild("stderr"));
+    SpawnExecutionContextForTesting policy =
+        new SpawnExecutionContextForTesting(spawn, fileOutErr, Duration.ofSeconds(60));
+
+    var unused = runner.exec(spawn, policy);
+
+    verify(resourceManager).acquireResources(any(), any(), eq(ResourcePriority.LOCAL_COMPLETING));
   }
 
   @Test

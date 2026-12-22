@@ -20,8 +20,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.matches;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -35,6 +37,7 @@ import com.google.devtools.build.lib.actions.LocalHostCapacity;
 import com.google.devtools.build.lib.actions.ParamFileActionInput;
 import com.google.devtools.build.lib.actions.ParameterFile.ParameterFileType;
 import com.google.devtools.build.lib.actions.ResourceManager;
+import com.google.devtools.build.lib.actions.ResourceManager.ResourcePriority;
 import com.google.devtools.build.lib.actions.ResourceSet;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnResult;
@@ -406,6 +409,34 @@ public class LocalSpawnRunnerTest {
     Path inputPath = execRoot.getRelative(virtualInput.getExecPath());
     assertThat(inputPath.isExecutable()).isTrue();
     assertThat(FileSystemUtils.readLinesAsLatin1(inputPath)).containsExactly("hello");
+  }
+
+  @Test
+  public void exec_spawnCompletesStartedAction_goesAheadOfOtherLocalSpawns() throws Exception {
+    FileSystem fs = setupEnvironmentForFakeExecution();
+    SubprocessFactory factory = mock(SubprocessFactory.class);
+    when(factory.create(any())).thenReturn(new FinishedSubprocess(0));
+    SubprocessBuilder.setDefaultSubprocessFactory(factory);
+    Path execRoot = fs.getPath("/execroot");
+    execRoot.createDirectory();
+    ResourceManager mockResourceManager = mock(ResourceManager.class);
+    LocalExecutionOptions options = Options.getDefaults(LocalExecutionOptions.class);
+    LocalSpawnRunner runner =
+        new TestedLocalSpawnRunner(
+            execRoot,
+            options,
+            mockResourceManager,
+            makeProcessWrapper(options),
+            LocalSpawnRunnerTest::keepLocalEnvUnchanged);
+    Spawn spawn = spy(new SpawnBuilder("/bin/true").build());
+    when(spawn.completesStartedAction()).thenReturn(true);
+    FileOutErr fileOutErr = new FileOutErr(fs.getPath("/out/stdout"), fs.getPath("/out/stderr"));
+
+    var unused =
+        runner.exec(spawn, new SpawnExecutionContextForTesting(spawn, fileOutErr, Duration.ZERO));
+
+    verify(mockResourceManager)
+        .acquireResources(any(), any(), eq(ResourcePriority.LOCAL_COMPLETING));
   }
 
   @Test
