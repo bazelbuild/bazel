@@ -38,6 +38,7 @@ import com.google.devtools.build.lib.actions.FileContentsProxy;
 import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.actions.FileStateValue.RegularFileStateValueWithContentsProxy;
 import com.google.devtools.build.lib.actions.FileStateValue.RegularFileStateValueWithDigest;
+import com.google.devtools.build.lib.actions.FileStateValue.RegularFileStateValueWithMetadata;
 import com.google.devtools.build.lib.actions.HasDigest;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
@@ -1044,6 +1045,20 @@ public final class RecursiveFilesystemTraversalFunctionTest extends FoundationTe
         RecursiveFilesystemTraversalFunction.withDigest(fsv, null, SyscallCache.NO_CACHE);
     assertThat(fsvResult).isInstanceOf(HasDigest.ByteStringDigest.class);
     assertThat(fsvResult.getDigest()).isNotNull();
+  }
+
+  @Test
+  public void testWithDigestFileStateValueWithMetadata() throws Exception {
+    byte[] expectedBytes = new byte[] {1, 2, 3};
+    var withMetadata =
+        new RegularFileStateValueWithMetadata(
+            FileArtifactValue.createForRemoteFile(
+                expectedBytes, /* size= */ 10L, /* locationIndex= */ 1));
+    HasDigest result =
+        RecursiveFilesystemTraversalFunction.withDigest(withMetadata, null, SyscallCache.NO_CACHE);
+    assertThat(result).isInstanceOf(FileArtifactValue.class);
+    assertThat(result.getDigest()).isEqualTo(expectedBytes);
+    assertThat(((FileArtifactValue) result).getSize()).isEqualTo(10L);
   }
 
   @Test

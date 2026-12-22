@@ -31,10 +31,12 @@ import com.google.devtools.build.lib.actions.Artifact.DerivedArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.FileArtifactValue.DirectoryContents;
 import com.google.devtools.build.lib.actions.FileStateValue.RegularFileStateValueWithMetadata;
 import com.google.devtools.build.lib.actions.FileValue;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.server.FailureDetails.Execution;
 import com.google.devtools.build.lib.server.FailureDetails.Execution.Code;
@@ -59,6 +61,7 @@ import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import java.io.IOException;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
@@ -359,11 +362,44 @@ public final class ArtifactFunction implements SkyFunction {
       return null;
     }
     Fingerprint fp = new Fingerprint();
+    boolean allDigestsKnown = true;
     for (ResolvedFile file : value.getTransitiveFiles().toList()) {
       fp.addString(file.getNameInSymlinkTree().getPathString());
       fp.addBytes(file.getMetadata().getDigest());
+      allDigestsKnown &= isDirectory(file) || file.getMetadata() instanceof FileArtifactValue;
     }
-    return FileArtifactValue.createForDirectoryWithHash(fp.digestAndReset());
+    return FileArtifactValue.createForDirectoryWithHash(
+        fp.digestAndReset(),
+        allDigestsKnown
+            ? new SourceDirectoryContents(path.getRootRelativePath(), value.getTransitiveFiles())
+            : null);
+  }
+
+  private static boolean isDirectory(ResolvedFile file) {
+    // A dangling symlink doesn't support isDirectory().
+    return file.getType().exists() && file.getType().isDirectory();
+  }
+
+  /**
+   * The files found by the traversal of a source directory.
+   *
+   * <p>Refers to the traversal's files, which Skyframe keeps anyway, instead of copying them.
+   *
+   * @param directory the path of the directory relative to its root
+   * @param files what the traversal found, with a {@link FileArtifactValue} for every file
+   */
+  private record SourceDirectoryContents(PathFragment directory, NestedSet<ResolvedFile> files)
+      implements DirectoryContents {
+    @Override
+    public void forEachFile(BiConsumer<PathFragment, FileArtifactValue> consumer) {
+      for (ResolvedFile file : files.toList()) {
+        if (!isDirectory(file)) {
+          consumer.accept(
+              file.getNameInSymlinkTree().relativeTo(directory),
+              (FileArtifactValue) file.getMetadata());
+        }
+      }
+    }
   }
 
   @Override
