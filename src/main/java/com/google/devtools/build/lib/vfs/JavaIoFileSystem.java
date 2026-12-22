@@ -223,17 +223,20 @@ public class JavaIoFileSystem extends DiskBackedFileSystem {
       throw new FileNotFoundException(
           (path.getParentDirectory() != null ? path.getParentDirectory() : path)
               + ERR_NO_SUCH_FILE_OR_DIR);
+    } else if (!file.getParentFile().isDirectory()) {
+      // Windows reports this as a missing parent.
+      throw new FileNotFoundException(path.getParentDirectory() + ERR_NOT_A_DIRECTORY);
     }
-    // Parent directory apparently exists - try to create our directory again.
-    if (file.mkdir()) {
+    // Parent directory apparently exists - try to create our directory again, but in the slower way
+    // that tells why it fails, e.g. because the disk is full.
+    try {
+      Files.createDirectory(getNioPath(path));
       return true; // Everything is fine finally.
-    } else if (!file.getParentFile().canWrite()) {
-      throw new FileAccessException(path + ERR_PERMISSION_DENIED);
-    } else {
-      // Parent exists, is writable, yet we can't create our directory.
-      throw new FileNotFoundException(
-          (path.getParentDirectory() != null ? path.getParentDirectory() : path)
-              + ERR_NOT_A_DIRECTORY);
+    } catch (IOException e) {
+      if (file.isDirectory() && !fileIsSymbolicLink(file.toPath())) {
+        return false; // Something else has created the directory in the meantime.
+      }
+      throw translateNioToIoException(path, e);
     }
   }
 
