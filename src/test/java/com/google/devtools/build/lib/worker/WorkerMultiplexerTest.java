@@ -238,12 +238,12 @@ public class WorkerMultiplexerTest {
         WorkerTestUtils.createWorkerKey(fileSystem, "TestMnemonic", true, "fakeBinary");
     WorkerMultiplexer multiplexer = WorkerMultiplexerManager.getInstance(workerKey, logPath);
 
-    Path workDir = testRoot.getRelative("/tmp/workdir");
+    Path workerBaseDir = testRoot.getRelative("bazel-workers");
+    Path workDir = workerBaseDir.getRelative("TestMnemonic-multiplex-worker-1-workdir/execroot");
     workDir.createDirectoryAndParents();
-    assertThat(workDir.exists()).isTrue();
 
     multiplexer.setWorkDir(workDir);
     multiplexer.destroyMultiplexer();
-    assertThat(workDir.exists()).isFalse();
+    assertThat(workerBaseDir.getDirectoryEntries()).isEmpty();
   }
 }

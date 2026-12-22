@@ -228,7 +228,8 @@ final class SandboxedWorker extends SingleplexWorker {
         // This is only to not leave too much behind in the cgroups tree, can ignore errors.
         cgroup.destroy();
       }
-      workDir.deleteTree();
+      // The parent directory only exists for this worker.
+      workDir.getParentDirectory().deleteTree();
       if (hardenedSandboxOptions != null) {
         SandboxHelpers.getTmpDirPath(workDir).deleteTree();
       }

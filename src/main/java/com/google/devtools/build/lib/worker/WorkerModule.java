@@ -14,12 +14,14 @@
 package com.google.devtools.build.lib.worker;
 
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.collect.ImmutableList.toImmutableList;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.events.Event;
@@ -37,20 +39,24 @@ import com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroup;
 import com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroupFactory;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.worker.SandboxedWorker.WorkerSandboxOptions;
 import com.google.devtools.common.options.OptionsBase;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import javax.annotation.Nullable;
 
 /** A module that adds the WorkerActionContextProvider to the available action context providers. */
 public class WorkerModule extends BlazeModule {
 
-  private static final String STALE_TRASH = "_stale_trash";
+  private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+
   private CommandEnvironment env;
 
   @VisibleForTesting WorkerFactory workerFactory;
-  private AsynchronousTreeDeleter treeDeleter;
+  @VisibleForTesting AsynchronousTreeDeleter treeDeleter;
 
   WorkerPoolConfig config;
   @VisibleForTesting WorkerPool workerPool;
@@ -111,10 +117,8 @@ public class WorkerModule extends BlazeModule {
     } else {
       workerSandboxOptions = null;
     }
-    Path trashBase = workerDir.getRelative(AsynchronousTreeDeleter.MOVED_TRASH_DIR);
     if (treeDeleter == null) {
-      treeDeleter = new AsynchronousTreeDeleter(trashBase);
-      removeStaleTrash(workerDir, trashBase);
+      treeDeleter = createTreeDeleter(workerDir);
     }
     VirtualCgroupFactory cgroupFactory =
         OS.getCurrent() != OS.LINUX || sandboxOptions == null
@@ -198,29 +202,65 @@ public class WorkerModule extends BlazeModule {
     workerPool.reset();
   }
 
-  private void removeStaleTrash(Path workerDir, Path trashBase) {
+  /**
+   * Returns a deleter that is already deleting the directories that earlier servers left in {@code
+   * workerDir}: the sandboxes of workers whose server crashed or was killed, and trash that wasn't
+   * deleted yet. Must be called before this server creates a worker.
+   */
+  private AsynchronousTreeDeleter createTreeDeleter(Path workerDir) {
+    Path trashBase = workerDir.getChild(AsynchronousTreeDeleter.MOVED_TRASH_DIR);
+    // Each directory is deleted on its own, so that one that can't be deleted (on Windows, because
+    // a file in it is open) doesn't keep the others. The next server tries it again.
+    List<Path> leftovers = new ArrayList<>();
     try {
-      if (!trashBase.exists()) {
-        return;
+      // The AsynchronousTreeDeleter names the directories in its trash with a counter that starts
+      // at 0, so it can't use the trash of an earlier server. Renaming that would fail on Windows
+      // if a file in it is open.
+      for (int i = 1; trashBase.exists(); i++) {
+        trashBase = workerDir.getChild(AsynchronousTreeDeleter.MOVED_TRASH_DIR + "-" + i);
       }
-      // The AsynchronousTreeDeleter relies on a counter for naming directories that will be
-      // moved out of the way before being deleted asynchronously.
-      // If there is trash on disk from a previous bazel server instance, the dirs will have
-      // names not synced with the counter, therefore we may run the risk of moving a directory
-      // in this server instance to a path of an existing directory. To solve this we rename
-      // the trash directory that was on disk, create a new empty trash directory and delete
-      // the old trash via the AsynchronousTreeDeleter. Before deletion the stale trash will be
-      // moved to a directory named `0` under MOVED_TRASH_DIR.
-      Path staleTrash = trashBase.getParentDirectory().getChild(STALE_TRASH);
-      trashBase.renameTo(staleTrash);
-      trashBase.createDirectory();
-      treeDeleter.deleteTree(staleTrash);
+      if (workerDir.isDirectory()) {
+        for (Path entry : workerDir.getDirectoryEntries()) {
+          if (!entry.isDirectory(Symlinks.NOFOLLOW)) {
+            continue;
+          }
+          if (entry.getBaseName().startsWith(AsynchronousTreeDeleter.MOVED_TRASH_DIR)) {
+            leftovers.addAll(entry.getDirectoryEntries());
+          }
+          leftovers.add(entry);
+        }
+      }
     } catch (IOException e) {
       env.getReporter()
           .handle(
               Event.error(
                   String.format("Could not trash dir in '%s': %s", workerDir, e.getMessage())));
     }
+    AsynchronousTreeDeleter deleter = new AsynchronousTreeDeleter(trashBase);
+    ImmutableMap<Path, IOException> failures = deleter.deleteTrees(leftovers);
+    failures.forEach(
+        (leftover, e) ->
+            logger.atWarning().withCause(e).log(
+                "Could not delete %s of an earlier server", leftover));
+    // An old trash directory stays if one of its entries does, so only the entry counts.
+    ImmutableList<Path> undeletable =
+        failures.keySet().stream()
+            .filter(
+                dir ->
+                    failures.keySet().stream()
+                        .noneMatch(other -> !other.equals(dir) && other.startsWith(dir)))
+            .collect(toImmutableList());
+    if (!undeletable.isEmpty()) {
+      env.getReporter()
+          .handle(
+              Event.warn(
+                  String.format(
+                      "Could not delete old worker directories (%d), the first is '%s': %s",
+                      undeletable.size(),
+                      undeletable.getFirst(),
+                      failures.get(undeletable.getFirst()).getMessage())));
+    }
+    return deleter;
   }
 
   @Override

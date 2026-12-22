@@ -21,6 +21,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.hash.HashCode;
 import com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtocolFormat;
+import com.google.devtools.build.lib.sandbox.SandboxHelpers;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
@@ -90,6 +91,30 @@ public class SandboxedWorkerTest {
 
     assertThat(writableDirs).contains(fs.getPath("/tmp"));
     assertThat(writableDirs).contains(fs.getPath("/dev/shm"));
+  }
+
+  @Test
+  public void destroy_deletesDirectoriesOfWorker() throws Exception {
+    FileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+    Path workerBaseDir = fs.getPath("/outputBase/bazel-workers");
+    Path workDir = workerBaseDir.getRelative("worker-1-dummy/execRoot");
+    workDir.getChild("dir").createDirectoryAndParents();
+    SandboxHelpers.getTmpDirPath(workDir).createDirectory();
+    SandboxedWorker worker =
+        new SandboxedWorker(
+            createWorkerKey(fs),
+            1,
+            workDir,
+            workerBaseDir.getChild("worker-1-dummy.log"),
+            WorkerOptions.DEFAULTS,
+            createSandboxOptions(fs),
+            /* treeDeleter= */ null,
+            false,
+            /* cgroupFactory= */ null);
+
+    worker.destroy();
+
+    assertThat(workerBaseDir.getDirectoryEntries()).isEmpty();
   }
 
   private WorkerKey createWorkerKey(FileSystem fs) {
