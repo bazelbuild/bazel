@@ -278,14 +278,15 @@ int WaitableProcess::WaitFor(int64_t timeout_msec,
              CompletionCode == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO)) {
       // Still waiting...
     }
-
-    job_ = INVALID_HANDLE_VALUE;
-    ioport_ = INVALID_HANDLE_VALUE;
   }
+
+  AutoLock lock(&lock_);
+  job_ = INVALID_HANDLE_VALUE;
+  ioport_ = INVALID_HANDLE_VALUE;
 
   // Fetch and store the exit code in case Bazel asks us for it later,
   // because we cannot do this anymore after we closed the handle.
-  GetExitCode(error);
+  GetExitCodeLocked(error);
 
   if (process_.IsValid()) {
     process_ = INVALID_HANDLE_VALUE;
@@ -295,6 +296,11 @@ int WaitableProcess::WaitFor(int64_t timeout_msec,
 }
 
 int WaitableProcess::GetExitCode(std::wstring* error) {
+  AutoLock lock(&lock_);
+  return GetExitCodeLocked(error);
+}
+
+int WaitableProcess::GetExitCodeLocked(std::wstring* error) {
   if (exit_code_ == STILL_ACTIVE) {
     if (!GetExitCodeProcess(process_, &exit_code_)) {
       DWORD err_code = GetLastError();
@@ -309,6 +315,11 @@ int WaitableProcess::GetExitCode(std::wstring* error) {
 }
 
 bool WaitableProcess::Terminate(std::wstring* error) {
+  AutoLock lock(&lock_);
+  return TerminateLocked(error);
+}
+
+bool WaitableProcess::TerminateLocked(std::wstring* error) {
   static constexpr UINT exit_code = 130;  // 128 + SIGINT, like on Linux
 
   if (job_.IsValid()) {
