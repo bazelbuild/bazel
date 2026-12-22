@@ -15,12 +15,15 @@ package com.google.devtools.build.lib.skyframe;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.actions.ActionExecutionException;
+import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.collect.nestedset.ArtifactNestedSetKey;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.skyframe.ArtifactFunction.MissingArtifactValue;
 import com.google.devtools.build.lib.skyframe.ArtifactFunction.SourceArtifactException;
 import com.google.devtools.build.lib.util.Pair;
+import com.google.devtools.build.skyframe.MemoizingEvaluator;
+import com.google.devtools.build.skyframe.NodeEntry;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -124,6 +127,23 @@ final class ArtifactNestedSetFunction implements SkyFunction {
       return null;
     }
     return result;
+  }
+
+  static boolean hasKnownSourceError(
+      ImmutableList<Artifact> artifacts, MemoizingEvaluator evaluator) throws InterruptedException {
+    for (Artifact artifact : artifacts) {
+      if (!artifact.isSourceArtifact()) {
+        continue;
+      }
+      NodeEntry entry = evaluator.getExistingEntryAtCurrentlyEvaluatingVersion(artifact);
+      if (entry != null && entry.isDone()) {
+        SkyValue value = entry.getValue();
+        if (value == null || value instanceof MissingArtifactValue) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /** Mainly used for error bubbling when evaluating direct/transitive children. */

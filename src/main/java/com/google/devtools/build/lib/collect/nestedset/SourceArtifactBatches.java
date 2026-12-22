@@ -19,11 +19,56 @@ import com.google.devtools.build.lib.actions.Artifact.SourceArtifact;
 import com.google.devtools.build.skyframe.SkyKey;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
+import javax.annotation.Nullable;
 
 /** Partitions the sources in a nested set into disjoint Skyframe requests. */
 public final class SourceArtifactBatches {
   // Amortize the cost of a Skyframe node across at least this many requests.
   private static final int MIN_SIZE = 32;
+
+  /** Returns a shared key for an ordered collection of distinct sources, if large enough. */
+  @Nullable
+  public static ArtifactNestedSetKey batch(Collection<Artifact> distinctInputs) {
+    if (distinctInputs.size() < MIN_SIZE) {
+      return null;
+    }
+    for (Artifact input : distinctInputs) {
+      if (!input.isSourceArtifact()) {
+        return null;
+      }
+    }
+    return ArtifactNestedSetKey.forSourceBatch(distinctInputs.toArray());
+  }
+
+  /** Keeps child depsets, derived inputs and the declared input out of the batch. */
+  @Nullable
+  public static ArtifactNestedSetKey batchDirectInputs(
+      NestedSet<Artifact> inputs, @Nullable Artifact declared) {
+    if (!(inputs.getChildren() instanceof Object[] children) || children.length < MIN_SIZE) {
+      return null;
+    }
+    int count = 0;
+    for (Object child : children) {
+      if (child instanceof SourceArtifact source && !source.equals(declared)) {
+        count++;
+      }
+    }
+    if (count < MIN_SIZE) {
+      return null;
+    }
+    if (count == children.length) {
+      return ArtifactNestedSetKey.forSourceBatch(children);
+    }
+    Object[] sources = new Object[count];
+    int next = 0;
+    for (Object child : children) {
+      if (child instanceof SourceArtifact source && !source.equals(declared)) {
+        sources[next++] = source;
+      }
+    }
+    return ArtifactNestedSetKey.forSourceBatch(sources);
+  }
 
   /**
    * Returns keys covering each source once, or an empty list if none can be grouped. {@code

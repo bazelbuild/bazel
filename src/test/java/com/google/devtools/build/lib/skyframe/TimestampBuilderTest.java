@@ -27,7 +27,6 @@ import com.google.devtools.build.lib.actions.ActionResult;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.BuildFailedException;
-import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.LostInputsExecException;
 import com.google.devtools.build.lib.actions.util.TestAction;
@@ -42,7 +41,6 @@ import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
-import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.skyframe.ErrorInfo;
 import com.google.devtools.build.skyframe.EvaluationProgressReceiver;
 import com.google.devtools.build.skyframe.GroupedDeps;
@@ -51,7 +49,6 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
-import java.io.IOException;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -497,10 +494,7 @@ public class TimestampBuilderTest extends TimestampBuilderTestCase {
   @Test
   public void discoveredInputLost_rewindsCorrectly(@TestParameter boolean hasSchedulingDeps)
       throws Exception {
-    options.parse("--rewind_lost_inputs");
-    graphInconsistencyReceiver =
-        new RewindableGraphInconsistencyReceiver(
-            /* heuristicallyDropNodes= */ false, /* skymeldInconsistenciesExpected= */ false);
+    enableRewinding();
 
     Artifact a = createDerivedArtifact("a.h");
     Artifact b = createDerivedArtifact("b.h");
@@ -540,6 +534,52 @@ public class TimestampBuilderTest extends TimestampBuilderTestCase {
     }
   }
 
+  @Test
+  public void discoveredGeneratedInput_hasDirectDependencyAndCanBeRewound() throws Exception {
+    enableRewinding();
+    var headersBuilder = ImmutableList.<Artifact>builder();
+    for (int i = 0; i < 32; ++i) {
+      headersBuilder.add(createSourceFile(i + ".h"));
+    }
+    var headers = headersBuilder.build();
+    var generated = createDerivedArtifact("generated.h");
+    var producer = createActionCounter(emptyNestedSet, ImmutableSet.of(generated));
+    var inputs = NestedSetBuilder.<Artifact>stableOrder().addAll(headers).add(generated).build();
+    var out = createDerivedArtifact("out");
+    var attempts = new Counter();
+    var consumer =
+        registerAction(
+            new SchedulingDependencyDiscoveringAction(attempts, emptyNestedSet, inputs, out));
+    buildArtifacts(cachingBuilder(), out);
+
+    var builder = recordingBuilder();
+    // A value already in the graph must still be registered as a dependency of the consumer.
+    buildArtifacts(builder, generated);
+    buildArtifacts(builder, out);
+    assertThat(attempts.count).isEqualTo(1);
+    var deps = actionDeps.get(Artifact.key(out));
+    assertThat(deps).contains(Artifact.key(generated));
+    assertThat(deps).containsNoneIn(headers);
+    var batch =
+        deps.stream().filter(ArtifactNestedSetKey.class::isInstance).findFirst().orElseThrow();
+    assertThat(builder.getLatestResult().getWalkableGraph().getDirectDeps(batch))
+        .containsExactlyElementsIn(headers);
+
+    out.getPath().delete();
+    consumer.loseInputOnFirstExecute(generated);
+    buildArtifacts(recordingBuilder(), out);
+    assertThat(rewoundKeys).contains(Artifact.key(generated));
+    assertThat(producer.count).isEqualTo(2);
+    assertThat(attempts.count).isEqualTo(3);
+  }
+
+  private void enableRewinding() throws Exception {
+    options.parse("--rewind_lost_inputs");
+    graphInconsistencyReceiver =
+        new RewindableGraphInconsistencyReceiver(
+            /* heuristicallyDropNodes= */ false, /* skymeldInconsistenciesExpected= */ false);
+  }
+
   private BuilderWithResult recordingBuilder() throws Exception {
     return createBuilder(
         inMemoryCache, /* threadCount= */ 1, /* keepGoing= */ false, actionDepsRecorder);
@@ -549,22 +589,6 @@ public class TimestampBuilderTest extends TimestampBuilderTestCase {
     Artifact artifact = createDerivedArtifact(name);
     registerAction(new TestAction(TestAction.NO_EFFECT, emptyNestedSet, ImmutableSet.of(artifact)));
     return artifact;
-  }
-
-  private Artifact createSourceFile(String name) throws IOException {
-    Artifact artifact = createSourceArtifact(name);
-    artifact.getPath().getParentDirectory().createDirectoryAndParents();
-    FileSystemUtils.writeContentAsLatin1(artifact.getPath(), "initial");
-    return artifact;
-  }
-
-  private void modifySourceFile(Artifact artifact) throws IOException {
-    FileSystemUtils.writeContentAsLatin1(artifact.getPath(), "modified");
-    differencer.invalidate(
-        ImmutableList.of(
-            FileStateValue.key(
-                RootedPath.toRootedPath(
-                    artifact.getRoot().getRoot(), artifact.getRootRelativePath()))));
   }
 
   /**

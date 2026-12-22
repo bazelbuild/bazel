@@ -63,7 +63,6 @@ import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindStrategy.Rew
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.skyframe.MemoizingEvaluator;
-import com.google.devtools.build.skyframe.NodeEntry;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -380,29 +379,12 @@ public final class CompletionFunction<
       }
     }
     MemoizingEvaluator sourceEvaluator = evaluator.get();
-    if (pendingBatch && hasKnownSourceError(artifacts, sourceEvaluator)) {
+    if (pendingBatch && ArtifactNestedSetFunction.hasKnownSourceError(artifacts, sourceEvaluator)) {
       // A direct request reports the error before Skyframe schedules any pending producers
       // under --nokeep_going, even if the batch containing the source has never been evaluated.
       return OutputDeps.requestDirectly(artifacts, env);
     }
     return env.valuesMissing() ? null : new OutputDeps(lookup, sourceEvaluator);
-  }
-
-  private static boolean hasKnownSourceError(
-      ImmutableList<Artifact> artifacts, MemoizingEvaluator evaluator) throws InterruptedException {
-    for (Artifact artifact : artifacts) {
-      if (!artifact.isSourceArtifact()) {
-        continue;
-      }
-      NodeEntry entry = evaluator.getExistingEntryAtCurrentlyEvaluatingVersion(artifact);
-      if (entry != null && entry.isDone()) {
-        SkyValue value = entry.getValue();
-        if (value == null || value instanceof MissingArtifactValue) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
 
   private record OutputDeps(SkyframeLookupResult lookup, @Nullable MemoizingEvaluator sources) {

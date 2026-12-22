@@ -42,12 +42,14 @@ import com.google.devtools.build.lib.actions.ActionResult;
 import com.google.devtools.build.lib.actions.Actions;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.DerivedArtifact;
+import com.google.devtools.build.lib.actions.ArtifactResolver;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.BasicActionLookupValue;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.actions.DiscoveredModulesPruner;
 import com.google.devtools.build.lib.actions.Executor;
+import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.OutputChecker;
 import com.google.devtools.build.lib.actions.ProxyMetadataFactory;
@@ -101,6 +103,7 @@ import com.google.devtools.build.lib.vfs.LocalOutputService;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
+import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.skyframe.CycleInfo;
 import com.google.devtools.build.skyframe.Differencer.DiffWithDelta.Delta;
@@ -152,6 +155,7 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
   protected OptionsParser options;
 
   protected final ActionKeyContext actionKeyContext = new ActionKeyContext();
+  @Nullable protected ArtifactResolver cachedInputResolver;
 
   @Before
   public final void initialize() throws Exception {
@@ -347,7 +351,7 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
             options,
             new ActionCacheChecker(
                 actionCache,
-                null,
+                cachedInputResolver,
                 actionKeyContext,
                 ALWAYS_EXECUTE_FILTER,
                 ProxyMetadataFactory.NO_PROXIES,
@@ -460,6 +464,22 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
   /** Creates and returns a new caching builder based on the {@link #inMemoryCache}. */
   protected BuilderWithResult cachingBuilder() throws Exception {
     return createBuilder(inMemoryCache);
+  }
+
+  protected Artifact createSourceFile(String name) throws IOException {
+    Artifact artifact = createSourceArtifact(name);
+    artifact.getPath().getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(artifact.getPath(), "initial");
+    return artifact;
+  }
+
+  protected void modifySourceFile(Artifact artifact) throws IOException {
+    FileSystemUtils.writeContentAsLatin1(artifact.getPath(), "modified");
+    differencer.invalidate(
+        ImmutableList.of(
+            FileStateValue.key(
+                RootedPath.toRootedPath(
+                    artifact.getRoot().getRoot(), artifact.getRootRelativePath()))));
   }
 
   /** {@link Builder} that saves its most recent {@link EvaluationResult}. */
