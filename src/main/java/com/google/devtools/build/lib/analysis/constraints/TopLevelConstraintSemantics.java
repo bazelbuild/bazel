@@ -271,14 +271,25 @@ public class TopLevelConstraintSemantics {
   }
 
   /**
+   * Explains why a target that is incompatible with the target platform can't be built: the
+   * dependency chain and the constraint or {@code config_setting} that wasn't satisfied. The text
+   * starts with a newline.
+   */
+  public static String explainIncompatibility(ConfiguredTarget incompatibleTarget) {
+    return reportOnIncompatibility(
+        RuleContextConstraintSemantics.checkForIncompatibility(incompatibleTarget)
+            .underlyingTarget());
+  }
+
+  /**
    * Assembles the explanation for a platform incompatibility.
    *
-   * <p>This is useful when trying to explain to the user why an explicitly requested target on the
-   * command line is considered incompatible. The goal is to print out the dependency chain and the
-   * constraint or <code>config_setting</code> that wasn't satisfied so that the user can
-   * immediately figure out what happened.
+   * <p>This is useful when trying to explain to the user why a target on the command line is
+   * considered incompatible. The goal is to print out the dependency chain and the constraint or
+   * <code>config_setting</code> that wasn't satisfied so that the user can immediately figure out
+   * what happened.
    *
-   * @param target the incompatible target that was explicitly requested on the command line.
+   * @param target the incompatible target.
    * @return the verbose error message to show to the user.
    */
   private static String reportOnIncompatibility(ConfiguredTarget target) {
