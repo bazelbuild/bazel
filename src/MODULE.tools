@@ -6,13 +6,14 @@ module(name = "bazel_tools")
 
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
 bazel_dep(name = "buildozer", version = "10.3.0")
-bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "platforms", version = "1.1.0")
 
 # Minimum versions required for compatibility.
 bazel_dep(name = "rules_apple", version = "4.1.0", repo_name = None)  # version bump, older versions contribute lockfile entries
 bazel_dep(name = "rules_swift", version = "3.1.2", repo_name = None)  # version bump, older versions don't load CcInfo
 bazel_dep(name = "abseil-cpp", version = "20250814.1", repo_name = None)  # version bump, fixes errors with older compilers
 bazel_dep(name = "rules_android", version = "0.8.2", repo_name = None)  # version bump, bazel 10+ Android builds need flag_alias()es
+bazel_dep(name = "rules_rust", version = "0.76.2", repo_name = None)  # version bump, fixes crate_universe root BUILD requirement and non-root host tools fetch
 
 
 xcode_configure = use_extension("@apple_support//xcode:xcode_configure.bzl", "xcode_configure_extension")
@@ -36,7 +37,7 @@ use_repo(buildozer_binary, "buildozer_binary")
 bazel_dep(name = "bazel_features", version = "1.58.0")
 
 # //tools/proto (defaults of --proto_compiler etc.), //src/main/protobuf.
-bazel_dep(name = "protobuf", version = "33.4", repo_name = "com_google_protobuf")
+bazel_dep(name = "protobuf", version = "37.1", repo_name = "com_google_protobuf")
 
 # //tools/{jdk,java,build_rules}, //tools/build_defs/repo, //src/main/native,
 # //src/java_tools/{buildjar,import_deps_checker}, and java_toolchains above.
@@ -44,10 +45,10 @@ bazel_dep(name = "rules_java", version = "10.0.0")
 
 # //tools/{cpp,jdk,objc,osx,res}, //tools/build_defs/cc, //src/main/{cpp/util,native},
 # //src/tools/launcher, //third_party/{def_parser,ijar}.
-bazel_dep(name = "rules_cc", version = "0.2.30")
+bazel_dep(name = "rules_cc", version = "0.2.31")
 
 # //tools/python, //tools/build_defs/{hash,pkg}, //third_party/def_parser.
-bazel_dep(name = "rules_python", version = "1.9.3")
+bazel_dep(name = "rules_python", version = "2.5.2")
 
 # //tools/sh, //tools/test, //tools/bash/runfiles.
 bazel_dep(name = "rules_shell", version = "0.6.1")
