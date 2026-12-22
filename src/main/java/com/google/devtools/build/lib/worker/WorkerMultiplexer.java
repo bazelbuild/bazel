@@ -201,7 +201,8 @@ public class WorkerMultiplexer {
           workDir,
           treeDeleter);
       SandboxHelpers.createDirectories(dirsToCreate, workDir, /* strict= */ false);
-      WorkerExecRoot.createInputs(inputsToCreate, inputFiles.limitedCopy(workerFiles), workDir);
+      WorkerExecRoot.createWorkerFiles(
+          inputsToCreate, inputFiles.limitedCopy(workerFiles), workDir);
       createProcess(workDir, clientEnv);
     }
   }

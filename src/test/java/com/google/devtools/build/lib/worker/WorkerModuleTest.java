@@ -398,6 +398,33 @@ public class WorkerModuleTest {
     assertThat(storedEventHandler.getEvents()).isEmpty();
   }
 
+  @Test
+  public void buildStarting_workerDoesNotGetLeftoverThatCannotBeDeleted() throws Exception {
+    when(request.getOptions(WorkerOptions.class)).thenReturn(WorkerOptions.DEFAULTS);
+    setupEnvironment("/outputRoot");
+    WorkerKey key =
+        WorkerTestUtils.createWorkerKey("Javac", fs, /* multiplex= */ false, /* sandboxed= */ true);
+    WorkerModule module = new WorkerModule();
+    module.beforeCommand(env);
+    module.buildStarting(request);
+    int lastId = module.workerPool.borrowWorker(key).getWorkerId();
+    // The IDs go on in this process, so this is what the next worker would get.
+    Path leftover = module.workerFactory.getSandboxedWorkerPath(key, lastId + 1);
+    leftover.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(leftover.getChild("locked"), "");
+    fs.lockedFile = "locked";
+
+    module = new WorkerModule();
+    module.beforeCommand(env);
+    module.buildStarting(request);
+    Worker worker = module.workerPool.borrowWorker(key);
+
+    assertThat(leftover.getChild("locked").exists()).isTrue();
+    assertThat(worker.getWorkerId()).isEqualTo(lastId + 2);
+    Path workDir = module.workerFactory.getSandboxedWorkerPath(key, worker.getWorkerId());
+    assertThat(workDir.getParentDirectory().exists()).isFalse();
+  }
+
   private static ImmutableList<Path> getFilesAndEmptyDirs(Path dir) throws IOException {
     ImmutableList.Builder<Path> result = ImmutableList.builder();
     if (dir.isDirectory() && !dir.getDirectoryEntries().isEmpty()) {

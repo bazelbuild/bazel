@@ -257,6 +257,16 @@ public final class SandboxHelpers {
     target.createSymbolicLink(source.readSymbolicLink());
   }
 
+  /** Decides whether a regular file in a sandbox can stay in the place of an input file. */
+  @FunctionalInterface
+  public interface StagedFileChecker {
+    /** The checker for sandboxes whose input files are staged as symlinks only. */
+    StagedFileChecker SYMLINKS_ONLY = path -> false;
+
+    /** Returns false if {@code path} isn't a regular file. */
+    boolean isUpToDate(Path path) throws IOException;
+  }
+
   /**
    * Cleans the existing sandbox at {@code root} to match the {@code inputs}, updating {@code
    * inputsToCreate} and {@code dirsToCreate} to not contain existing inputs and dir. Existing
@@ -297,6 +307,33 @@ public final class SandboxHelpers {
       @Nullable Path execRoot,
       @Nullable SandboxContents sandboxContents)
       throws IOException, InterruptedException {
+    cleanExisting(
+        root,
+        inputs,
+        inputsToCreate,
+        dirsToCreate,
+        workDir,
+        treeDeleter,
+        execRoot,
+        sandboxContents,
+        StagedFileChecker.SYMLINKS_ONLY);
+  }
+
+  /**
+   * Like {@link #cleanExisting(Path, SandboxInputs, Set, Set, Path, TreeDeleter, Path,
+   * SandboxContents)}, but also keeps the regular files that {@code stagedFileChecker} accepts.
+   */
+  public static void cleanExisting(
+      Path root,
+      SandboxInputs inputs,
+      Set<PathFragment> inputsToCreate,
+      Set<PathFragment> dirsToCreate,
+      Path workDir,
+      TreeDeleter treeDeleter,
+      @Nullable Path execRoot,
+      @Nullable SandboxContents sandboxContents,
+      StagedFileChecker stagedFileChecker)
+      throws IOException, InterruptedException {
     Path inaccessibleHelperDir = workDir.getRelative(INACCESSIBLE_HELPER_DIR);
     // Setting the permissions is necessary when we are using an asynchronous tree deleter in order
     // to move the directory first. This is not necessary for a synchronous tree deleter because the
@@ -322,7 +359,14 @@ public final class SandboxHelpers {
     }
     if (sandboxContents == null) {
       cleanRecursively(
-          root, inputs, inputsToCreate, dirsToCreate, workDir, prefixDirs, treeDeleter);
+          root,
+          inputs,
+          inputsToCreate,
+          dirsToCreate,
+          workDir,
+          prefixDirs,
+          treeDeleter,
+          stagedFileChecker);
     } else {
       cleanRecursivelyWithInMemoryContents(
           root,
@@ -333,7 +377,8 @@ public final class SandboxHelpers {
           checkNotNull(execRoot),
           prefixDirs,
           treeDeleter,
-          sandboxContents);
+          sandboxContents,
+          stagedFileChecker);
     }
   }
 
@@ -350,7 +395,8 @@ public final class SandboxHelpers {
       Path execRoot,
       Set<PathFragment> prefixDirs,
       TreeDeleter treeDeleter,
-      SandboxContents stashContents)
+      SandboxContents stashContents,
+      StagedFileChecker stagedFileChecker)
       throws IOException, InterruptedException {
     Preconditions.checkNotNull(stashContents);
     for (var dirent : stashContents.fileMap().entrySet()) {
@@ -369,9 +415,10 @@ public final class SandboxHelpers {
           stashedTarget == null
               ? expectedTarget == null && inputs.getFiles().containsKey(pathRelativeToWorkDir)
               : expectedTarget != null
-                  && (stashedTarget.isAbsolute()
-                      ? stashedTarget.equals(expectedTarget.asFragment())
-                      : isRelativeTo(expectedTarget, execRoot, stashedTarget));
+                  && ((stashedTarget.isAbsolute()
+                          ? stashedTarget.equals(expectedTarget.asFragment())
+                          : isRelativeTo(expectedTarget, execRoot, stashedTarget))
+                      || stagedFileChecker.isUpToDate(absPath));
       if (shouldKeep) {
         Preconditions.checkState(inputsToCreate.remove(pathRelativeToWorkDir));
       } else {
@@ -415,7 +462,8 @@ public final class SandboxHelpers {
             execRoot,
             prefixDirs,
             treeDeleter,
-            dirent.getValue());
+            dirent.getValue(),
+            stagedFileChecker);
         dirsToCreate.remove(pathRelativeToWorkDir);
       } else {
         treeDeleter.deleteTree(absPath);
@@ -444,7 +492,8 @@ public final class SandboxHelpers {
       Set<PathFragment> dirsToCreate,
       Path workDir,
       Set<PathFragment> prefixDirs,
-      @Nullable TreeDeleter treeDeleter)
+      @Nullable TreeDeleter treeDeleter,
+      StagedFileChecker stagedFileChecker)
       throws IOException, InterruptedException {
     for (Dirent dirent : root.readdir(Symlinks.NOFOLLOW)) {
       if (Thread.interrupted()) {
@@ -462,6 +511,8 @@ public final class SandboxHelpers {
         if (SYMLINK.equals(dirent.getType())
             && absPath.readSymbolicLink().equals(targetPath.get())) {
           inputsToCreate.remove(pathRelativeToWorkDir);
+        } else if (FILE.equals(dirent.getType()) && stagedFileChecker.isUpToDate(absPath)) {
+          inputsToCreate.remove(pathRelativeToWorkDir);
         } else if (DIRECTORY.equals(dirent.getType())) {
           if (treeDeleter == null) {
             // TODO(bazel-team): Use async tree deleter for workers too
@@ -476,7 +527,14 @@ public final class SandboxHelpers {
         if (dirsToCreate.contains(pathRelativeToWorkDir)
             || prefixDirs.contains(pathRelativeToWorkDir)) {
           cleanRecursively(
-              absPath, inputs, inputsToCreate, dirsToCreate, workDir, prefixDirs, treeDeleter);
+              absPath,
+              inputs,
+              inputsToCreate,
+              dirsToCreate,
+              workDir,
+              prefixDirs,
+              treeDeleter,
+              stagedFileChecker);
           dirsToCreate.remove(pathRelativeToWorkDir);
         } else {
           if (treeDeleter == null) {
@@ -932,6 +990,16 @@ public final class SandboxHelpers {
    */
   public static void updateContentMap(Path root, long timestamp, SandboxContents stashContents)
       throws IOException, InterruptedException {
+    updateContentMap(root, timestamp, stashContents, StagedFileChecker.SYMLINKS_ONLY);
+  }
+
+  /**
+   * Like {@link #updateContentMap(Path, long, SandboxContents)}, but also keeps the regular files
+   * that {@code stagedFileChecker} accepts.
+   */
+  public static void updateContentMap(
+      Path root, long timestamp, SandboxContents stashContents, StagedFileChecker stagedFileChecker)
+      throws IOException, InterruptedException {
     if (root.stat().getLastChangeTimeNanos() >= timestamp) {
       Set<String> dirsToKeep = new HashSet<>();
       Set<String> filesAndSymlinksToKeep = new HashSet<>();
@@ -950,15 +1018,22 @@ public final class SandboxHelpers {
         } else if (dirent.getType().equals(DIRECTORY)) {
           if (stashContents.dirMap().containsKey(dirent.getName())) {
             dirsToKeep.add(dirent.getName());
-            updateContentMap(absPath, timestamp, stashContents.dirMap().get(dirent.getName()));
+            updateContentMap(
+                absPath,
+                timestamp,
+                stashContents.dirMap().get(dirent.getName()),
+                stagedFileChecker);
           } else {
             absPath.deleteTree();
             stashContents.dirMap().remove(dirent.getName());
           }
         } else if (dirent.getType().equals(FILE)) {
-          if (stashContents.fileMap().containsKey(dirent.getName())
-              && stashContents.fileMap().get(dirent.getName()) == null
-              && absPath.stat().getLastChangeTimeNanos() < timestamp) {
+          boolean isTracked = stashContents.fileMap().containsKey(dirent.getName());
+          boolean isEmptyFile = stashContents.fileMap().get(dirent.getName()) == null;
+          if (isTracked
+              && (isEmptyFile
+                  ? absPath.stat().getLastChangeTimeNanos() < timestamp
+                  : stagedFileChecker.isUpToDate(absPath))) {
             filesAndSymlinksToKeep.add(dirent.getName());
           } else {
             absPath.delete();
@@ -973,7 +1048,7 @@ public final class SandboxHelpers {
     } else {
       for (var entry : stashContents.dirMap().entrySet()) {
         Path absPath = root.getChild(entry.getKey());
-        updateContentMap(absPath, timestamp, entry.getValue());
+        updateContentMap(absPath, timestamp, entry.getValue(), stagedFileChecker);
       }
     }
   }
