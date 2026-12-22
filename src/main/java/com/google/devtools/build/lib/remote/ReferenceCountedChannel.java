@@ -36,6 +36,7 @@ import io.reactivex.rxjava3.disposables.Disposable;
 import io.reactivex.rxjava3.functions.Function;
 import java.io.IOException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.locks.ReentrantLock;
 import javax.annotation.Nullable;
 
 /**
@@ -86,16 +87,23 @@ public class ReferenceCountedChannel implements ReferenceCounted {
   @Nullable private volatile ServerCapabilities cachedServerCapabilities;
 
   /**
+   * Held while the capabilities are fetched. Not a monitor, as a thread that waits for another
+   * thread's request must be interruptible, too.
+   */
+  private final ReentrantLock serverCapabilitiesLock = new ReentrantLock();
+
+  /**
    * Returns the {@link ServerCapabilities} of the remote server.
    *
    * <p>Uses double-checked locking to lazily fetch and memoize the capabilities from the underlying
    * connection pool at most once per channel lifetime, ensuring subsequent calls across threads are
    * non-blocking volatile reads.
    */
-  public ServerCapabilities getServerCapabilities() throws IOException {
+  public ServerCapabilities getServerCapabilities() throws IOException, InterruptedException {
     ServerCapabilities caps = cachedServerCapabilities;
     if (caps == null) {
-      synchronized (this) {
+      serverCapabilitiesLock.lockInterruptibly();
+      try {
         caps = cachedServerCapabilities;
         if (caps == null) {
           try (var s = Profiler.instance().profile("getServerCapabilities")) {
@@ -104,11 +112,10 @@ public class ReferenceCountedChannel implements ReferenceCounted {
                     withChannelConnection(
                         ChannelConnectionWithServerCapabilities::getServerCapabilities));
             cachedServerCapabilities = caps;
-          } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException(e);
           }
         }
+      } finally {
+        serverCapabilitiesLock.unlock();
       }
     }
     return caps;
