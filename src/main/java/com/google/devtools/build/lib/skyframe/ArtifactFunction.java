@@ -358,9 +358,12 @@ public final class ArtifactFunction implements SkyFunction {
     if (value == null) {
       return null;
     }
+    // Hash paths relative to the directory so that the metadata describes its contents regardless
+    // of its location.
     Fingerprint fp = new Fingerprint();
     for (ResolvedFile file : value.getTransitiveFiles().toList()) {
-      fp.addString(file.getNameInSymlinkTree().getPathString());
+      fp.addString(
+          file.getNameInSymlinkTree().relativeTo(path.getRootRelativePath()).getPathString());
       fp.addBytes(file.getMetadata().getDigest());
     }
     return FileArtifactValue.createForDirectoryWithHash(fp.digestAndReset());

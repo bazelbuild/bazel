@@ -160,6 +160,25 @@ public class ArtifactFunctionTest extends ArtifactFunctionTestCase {
   }
 
   @Test
+  public void sourceDirectoriesWithSameContents_haveEqualMetadata() throws Throwable {
+    writeFile(root.getRelative("first/dir/sub/file"), "content");
+    root.getRelative("first/dir/empty").createDirectoryAndParents();
+    writeFile(root.getRelative("second/dir/sub/file"), "content");
+    root.getRelative("second/dir/empty").createDirectoryAndParents();
+
+    assertThat(evaluateArtifactValue(createSourceArtifact("first/dir")))
+        .isEqualTo(evaluateArtifactValue(createSourceArtifact("second/dir")));
+  }
+
+  @Test
+  public void sourceDirectoryAndItsOnlySubdirectory_haveDifferentMetadata() throws Throwable {
+    writeFile(root.getRelative("dir/sub/file"), "content");
+
+    assertThat(evaluateArtifactValue(createSourceArtifact("dir")))
+        .isNotEqualTo(evaluateArtifactValue(createSourceArtifact("dir/sub")));
+  }
+
+  @Test
   public void testActionTreeArtifactOutput() throws Throwable {
     TreeArtifact artifact = createDerivedTreeArtifactWithAction("treeArtifact");
     TreeFileArtifact treeFileArtifact1 = createFakeTreeFileArtifact(artifact, "child1", "hello1");
