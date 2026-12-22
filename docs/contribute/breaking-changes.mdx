@@ -22,11 +22,11 @@ change in Bazel to adhere to this policy.
 
 1. [Flip the incompatible flag.](#flip-flag)
 
-## GitHub issue {:#github-issue}
+## GitHub issue {#github-issue}
 
-[File a GitHub issue](https://github.com/bazelbuild/bazel/issues){: .external}
+[File a GitHub issue](https://github.com/bazelbuild/bazel/issues)
 in the Bazel repository.
-[See example.](https://github.com/bazelbuild/bazel/issues/6611){: .external}
+[See example.](https://github.com/bazelbuild/bazel/issues/6611)
 
 We recommend that:
 
@@ -34,7 +34,7 @@ We recommend that:
   `incompatible_`).
 
 * You add the label
-  [`incompatible-change`](https://github.com/bazelbuild/bazel/labels/incompatible-change){: .external}.
+  [`incompatible-change`](https://github.com/bazelbuild/bazel/labels/incompatible-change).
 
 * The description contains a description of the change and a link to relevant
   design documents.
@@ -50,11 +50,11 @@ We recommend that:
   flag.
 
 For the migration tool, consider contributing to
-[Buildifier](https://github.com/bazelbuild/buildtools/blob/master/buildifier/README.md){: .external}.
+[Buildifier](https://github.com/bazelbuild/buildtools/blob/master/buildifier/README.md).
 It is able to apply automated fixes to `BUILD`, `WORKSPACE`, and `.bzl` files.
 It may also report warnings.
 
-## Implementation {:#implementation}
+## Implementation {#implementation}
 
 Create a new flag in Bazel. The default value must be false. The help text
 should contain the URL of the GitHub issue. As the flag name starts with
@@ -75,10 +75,10 @@ window of commits in which the code is inconsistent with the docs. Since our
 documentation is versioned, changes to the docs will not be inadvertently
 released prematurely.
 
-## Labels {:#labels}
+## Labels {#labels}
 
 Once the commit is merged and the incompatible change is ready to be adopted, add the label
-[`migration-ready`](https://github.com/bazelbuild/bazel/labels/migration-ready){: .external}
+[`migration-ready`](https://github.com/bazelbuild/bazel/labels/migration-ready)
 to the GitHub issue.
 
 If a problem is found with the flag and users are not expected to migrate yet:
@@ -86,18 +86,18 @@ remove the flags `migration-ready`.
 
 If you plan to flip the flag in the next major release, add label `breaking-change-X.0" to the issue.
 
-## Updating repositories {:#update-repos}
+## Updating repositories {#update-repos}
 
 Bazel CI tests a list of important projects at
-[Bazel@HEAD + Downstream](https://buildkite.com/bazel/bazel-at-head-plus-downstream){: .external}. Most of them are often
-dependencies of other Bazel projects, therefore it's important to migrate them to unblock the migration for the broader community. To monitor the migration status of those projects, you can use the [`bazelisk-plus-incompatible-flags` pipeline](https://buildkite.com/bazel/bazelisk-plus-incompatible-flags){: .external}.
-Check how this pipeline works [here](https://github.com/bazelbuild/continuous-integration/tree/master/buildkite#checking-incompatible-changes-status-for-downstream-projects){: .external}.
+[Bazel@HEAD + Downstream](https://buildkite.com/bazel/bazel-at-head-plus-downstream). Most of them are often
+dependencies of other Bazel projects, therefore it's important to migrate them to unblock the migration for the broader community. To monitor the migration status of those projects, you can use the [`bazelisk-plus-incompatible-flags` pipeline](https://buildkite.com/bazel/bazelisk-plus-incompatible-flags).
+Check how this pipeline works [here](https://github.com/bazelbuild/continuous-integration/tree/master/buildkite#checking-incompatible-changes-status-for-downstream-projects).
 
-Our dev support team monitors the [`migration-ready`](https://github.com/bazelbuild/bazel/labels/migration-ready){: .external} label. Once you add this label to the GitHub issue, they will handle the following:
+Our dev support team monitors the [`migration-ready`](https://github.com/bazelbuild/bazel/labels/migration-ready) label. Once you add this label to the GitHub issue, they will handle the following:
 
-1. Create a comment in the GitHub issue to track the list of failures and downstream projects that need to be migrated ([see example](https://github.com/bazelbuild/bazel/issues/17032#issuecomment-1353077469){: .external})
+1. Create a comment in the GitHub issue to track the list of failures and downstream projects that need to be migrated ([see example](https://github.com/bazelbuild/bazel/issues/17032#issuecomment-1353077469))
 
-1. File Github issues to notify the owners of every downstream project broken by your incompatible change ([see example](https://github.com/bazelbuild/intellij/issues/4208){: .external})
+1. File Github issues to notify the owners of every downstream project broken by your incompatible change ([see example](https://github.com/bazelbuild/intellij/issues/4208))
 
 1. Follow up to make sure all issues are addressed before the target release date
 
@@ -107,13 +107,13 @@ Migrating projects in the downstream pipeline is NOT entirely the responsibility
 
 1. Reach out to the Bazel community for help on migration (e.g. [Bazel Rules Authors SIG](https://bazel-contrib.github.io/SIG-rules-authors/)).
 
-## Flipping the flag {:#flip-flag}
+## Flipping the flag {#flip-flag}
 
 Before flipping the default value of the flag to true, please make sure that:
 
 * Core repositories in the ecosystem are migrated.
 
-    On the [`bazelisk-plus-incompatible-flags` pipeline](https://buildkite.com/bazel/bazelisk-plus-incompatible-flags){: .external},
+    On the [`bazelisk-plus-incompatible-flags` pipeline](https://buildkite.com/bazel/bazelisk-plus-incompatible-flags),
     the flag should appear under `The following flags didn't break any passing Bazel team owned/co-owned projects`.
 
 * All issues in the checklist are marked as fixed/closed.
@@ -134,7 +134,7 @@ When changing the flag default to true, please:
 * Review and update documentation if needed.
 * File a new issue `#abc` to track the removal of the flag.
 
-## Removing the flag {:#remove-flag}
+## Removing the flag {#remove-flag}
 
 After the flag is flipped at HEAD, it should be removed from Bazel eventually.
 When you plan to remove the incompatible flag:

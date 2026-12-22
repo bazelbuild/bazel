@@ -30,12 +30,12 @@ By default, Bazel then [selects](#version-selection) one version of each module
 to use. Bazel represents each module with a repo, and consults the registry
 again to learn how to define each of the repos.
 
-## Version format {:#version-format}
+## Version format {#version-format}
 
 Bazel has a diverse ecosystem and projects use various versioning schemes. The
-most popular by far is [SemVer](https://semver.org){: .external}, but there are
+most popular by far is [SemVer](https://semver.org), but there are
 also prominent projects using different schemes such as
-[Abseil](https://github.com/abseil/abseil-cpp/releases){: .external}, whose
+[Abseil](https://github.com/abseil/abseil-cpp/releases), whose
 versions are date-based, for example `20210324.2`).
 
 For this reason, Bazel adopts a more relaxed version of the SemVer spec. The
@@ -57,7 +57,7 @@ they're compared as Bazel module versions.
 Finally, to learn more about module versioning, [see the `MODULE.bazel`
 FAQ](faq#module-versioning-best-practices).
 
-## Version selection {:#version-selection}
+## Version selection {#version-selection}
 
 Consider the diamond dependency problem, a staple in the versioned dependency
 management space. Suppose you have the dependency graph:
@@ -71,7 +71,7 @@ management space. Suppose you have the dependency graph:
 ```
 
 Which version of `D` should be used? To resolve this question, Bazel uses the
-[Minimal Version Selection](https://research.swtch.com/vgo-mvs){: .external}
+[Minimal Version Selection](https://research.swtch.com/vgo-mvs)
 (MVS) algorithm introduced in the Go module system. MVS assumes that all new
 versions of a module are backwards compatible, and so picks the highest version
 specified by any dependent (`D 1.1` in our example). It's called "minimal"
@@ -178,7 +178,7 @@ also need to pass the flag
 With `--lockfile_mode=error`, the build would fail if the changed modules
 require changes to the lockfile.
 
-## Define repos that don't represent Bazel modules {:#use_repo_rule}
+## Define repos that don't represent Bazel modules {#use_repo_rule}
 
 With `bazel_dep`, you can define repos that represent other Bazel modules.
 Sometimes there is a need to define a repo that does _not_ represent a Bazel
