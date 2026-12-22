@@ -59,6 +59,7 @@ import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.rules.repository.RepoRecordedInput;
 import com.google.devtools.build.lib.rules.repository.RepoRecordedInput.RepoCacheFriendlyPath;
+import com.google.devtools.build.lib.rules.repository.RepositoryDirectoryValue;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor.ExecutionResult;
 import com.google.devtools.build.lib.skyframe.BazelSkyframeExecutorConstants;
@@ -79,6 +80,8 @@ import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.lib.vfs.util.FileSystems;
 import com.google.devtools.build.skyframe.SkyFunction;
+import com.google.devtools.build.skyframe.SkyKey;
+import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import com.google.protobuf.ByteString;
 import java.io.File;
@@ -87,6 +90,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -297,6 +301,60 @@ public final class StarlarkRepositoryContextTest {
     verify(environment, never()).getValue(argThat(key -> key instanceof FileKey));
     verify(results).get(first);
     verify(results).get(second);
+  }
+
+  @Test
+  public void watchRequestsReposOfAllLabelsTogether() throws Exception {
+    setUpRepo("repo");
+    var labels =
+        ImmutableList.of(
+            Label.parseCanonicalUnchecked("@@dep_b//:file"),
+            Label.parseCanonicalUnchecked("@@dep_a//:file"));
+    var packageKeys = new ArrayList<SkyKey>();
+    var results = Mockito.mock(SkyframeLookupResult.class);
+    var batches = new ArrayList<ImmutableList<SkyKey>>();
+    when(environment.getValuesAndExceptions(any()))
+        .thenAnswer(
+            invocation -> {
+              batches.add(ImmutableList.copyOf(invocation.<Iterable<SkyKey>>getArgument(0)));
+              return results;
+            });
+    for (var label : labels) {
+      var repo = label.getRepository();
+      var repoRoot = Root.fromPath(outputBase.getRelative("external").getChild(repo.getName()));
+      var packageKey = PackageLookupValue.key(label.getPackageIdentifier());
+      packageKeys.add(packageKey);
+      var values =
+          ImmutableMap.<SkyKey, SkyValue>of(
+              packageKey,
+              PackageLookupValue.success(repoRoot, BuildFileName.BUILD),
+              RepositoryDirectoryValue.key(repo),
+              new RepositoryDirectoryValue.Success(repoRoot, /* excludeFromVendoring= */ false));
+      for (var entry : values.entrySet()) {
+        when(environment.getValue(entry.getKey()))
+            .thenAnswer(
+                invocation -> {
+                  assertWithMessage("%s requested on its own", entry.getKey())
+                      .that(batches)
+                      .isNotEmpty();
+                  return entry.getValue();
+                });
+      }
+      when(results.get(
+              FileValue.key(RootedPath.toRootedPath(repoRoot, PathFragment.create("file")))))
+          .thenReturn(Mockito.mock(FileValue.class));
+    }
+
+    context.watchForStarlark(Tuple.copyOf(labels), thread);
+
+    // Any earlier lookup that depends on one of the repos would fetch that repo on its own.
+    assertThat(batches.getFirst()).containsExactlyElementsIn(packageKeys).inOrder();
+    // The order is that of the call. Only the second repo was requested without knowing whether the
+    // input before it is up to date.
+    assertThat(context.getRecordedInputs().stream().map(RepoRecordedInput.WithValue::toString))
+        .containsExactly(
+            "REPO:dep_b ", "+REPO:dep_a ", "FILE:@@dep_b//file ENOENT", "FILE:@@dep_a//file ENOENT")
+        .inOrder();
   }
 
   @Test
