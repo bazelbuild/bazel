@@ -192,11 +192,20 @@ public interface SpawnRunner {
             bulkTransferException
                 .getLostArtifacts(getInputMetadataProvider()::getInput)
                 .throwIfNotEmpty();
+            // REMOTE_CACHE_EVICTED makes Bazel retry the whole build, which only helps if blobs are
+            // missing. Other errors, such as a full disk, would just fail the retried build again.
+            boolean evicted = bulkTransferException.allCausedByCacheNotFoundException();
             throw new EnvironmentalExecException(
                 bulkTransferException,
                 FailureDetail.newBuilder()
-                    .setMessage("Failed to fetch blobs because of a remote cache error.")
-                    .setSpawn(FailureDetails.Spawn.newBuilder().setCode(Code.REMOTE_CACHE_EVICTED))
+                    .setMessage(
+                        evicted
+                            ? "Failed to fetch blobs because of a remote cache error."
+                            : "Failed to fetch blobs.")
+                    .setSpawn(
+                        FailureDetails.Spawn.newBuilder()
+                            .setCode(
+                                evicted ? Code.REMOTE_CACHE_EVICTED : Code.REMOTE_CACHE_FAILED))
                     .build());
           }
           throwIfInstanceOf(cause, IOException.class);

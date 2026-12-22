@@ -24,6 +24,7 @@ import build.bazel.remote.execution.v2.ServerCapabilities;
 import build.bazel.remote.execution.v2.SymlinkAbsolutePathStrategy;
 import com.google.auth.Credentials;
 import com.google.common.base.Ascii;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
@@ -155,7 +156,7 @@ public final class HttpCacheClient extends RemoteCacheClient {
                   : Result.PERMANENT_FAILURE;
             }
             case IOException ioException -> {
-              String msg = Ascii.toLowerCase(ioException.getMessage());
+              String msg = Ascii.toLowerCase(Strings.nullToEmpty(ioException.getMessage()));
               yield msg.contains("connection reset") || msg.contains("operation timed out")
                   ? Result.TRANSIENT_FAILURE
                   : Result.PERMANENT_FAILURE;

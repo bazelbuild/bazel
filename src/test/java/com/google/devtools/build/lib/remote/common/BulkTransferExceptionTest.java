@@ -49,6 +49,29 @@ public class BulkTransferExceptionTest {
   }
 
   @Test
+  public void shouldLimitTheNumberOfMessages() {
+    BulkTransferException bulkTransferException = new BulkTransferException();
+    for (int i = 10; i < 22; i++) {
+      bulkTransferException.add(new IOException("Failure " + i));
+    }
+    assertThat(bulkTransferException.getMessage())
+        .isEqualTo(
+            """
+            Multiple errors during bulk transfer:
+            Failure 10
+            Failure 11
+            Failure 12
+            Failure 13
+            Failure 14
+            Failure 15
+            Failure 16
+            Failure 17
+            Failure 18
+            Failure 19
+            ... and 2 more""");
+  }
+
+  @Test
   public void shouldProvideGenericMessageIfOnlyNullMessages() {
     BulkTransferException bulkTransferException = new BulkTransferException();
     bulkTransferException.add(new IOException());

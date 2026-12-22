@@ -79,6 +79,7 @@ import com.google.devtools.build.lib.remote.RemoteRetrier.ExponentialBackoff;
 import com.google.devtools.build.lib.remote.Retrier.Backoff;
 import com.google.devtools.build.lib.remote.common.ActionKey;
 import com.google.devtools.build.lib.remote.common.BlobNotSplittableException;
+import com.google.devtools.build.lib.remote.common.CorruptDownloadException;
 import com.google.devtools.build.lib.remote.common.OutputDigestMismatchException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemotePathResolver;
@@ -1562,12 +1563,36 @@ public class GrpcCacheClientTest {
         });
 
     ByteArrayOutputStream out = new ByteArrayOutputStream();
-    IOException e =
+    CorruptDownloadException e =
         assertThrows(
-            IOException.class, () -> getFromFuture(client.downloadBlob(context, digest, out)));
+            CorruptDownloadException.class,
+            () -> getFromFuture(client.downloadBlob(context, digest, out)));
     assertThat(e).hasMessageThat().contains("Received more bytes than expected");
     assertThat(out.size()).isAtMost(Math.toIntExact(digest.getSizeBytes()));
     assertThat(readCalls.get()).isEqualTo(2);
+  }
+
+  @Test
+  public void compressedDownloadFailsWhenDataIsNotCompressed() throws IOException {
+    RemoteOptions remoteOptions = Options.getDefaults(RemoteOptions.class);
+    remoteOptions.setCacheCompression(true);
+    remoteOptions.setCacheCompressionThreshold(0);
+    GrpcCacheClient client = newClient(remoteOptions);
+    Digest digest = DIGEST_UTIL.computeAsUtf8("abcdefg");
+    serviceRegistry.addService(
+        new ByteStreamImplBase() {
+          @Override
+          public void read(ReadRequest request, StreamObserver<ReadResponse> responseObserver) {
+            responseObserver.onNext(
+                ReadResponse.newBuilder().setData(ByteString.copyFromUtf8("abcdefg")).build());
+            responseObserver.onCompleted();
+          }
+        });
+
+    CorruptDownloadException e =
+        assertThrows(
+            CorruptDownloadException.class, () -> downloadBlob(context, client, digest));
+    assertThat(e).hasMessageThat().contains("Failed to decompress");
   }
 
   @Test
@@ -1748,7 +1773,9 @@ public class GrpcCacheClientTest {
             }
           }
         });
-    IOException e = assertThrows(IOException.class, () -> downloadBlob(context, client, digest));
+    CorruptDownloadException e =
+        assertThrows(
+            CorruptDownloadException.class, () -> downloadBlob(context, client, digest));
     assertThat(e).hasMessageThat().contains("Received more bytes than expected");
   }
 }
