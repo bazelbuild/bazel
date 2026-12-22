@@ -253,6 +253,21 @@ public class ActionOutputDirectoryHelperTest {
     assertThat(treeOutput.getPath().exists()).isTrue();
   }
 
+  @Test
+  public void invalidateTreeArtifactDirectoryCreation_invalidatesSubdirectories() throws Exception {
+    ActionOutputDirectoryHelper outputDirectoryHelper = createActionOutputDirectoryHelper();
+    TreeArtifact treeOutput = createTreeOutput("example/tree");
+    Path subdirectory = treeOutput.getPath().getRelative("sub/dir");
+    PathFragment rootPath = outputRoot.getRoot().asPath().asFragment();
+
+    outputDirectoryHelper.createOutputDirectory(subdirectory, rootPath);
+    treeOutput.getPath().deleteTree();
+    outputDirectoryHelper.invalidateTreeArtifactDirectoryCreation(ImmutableSet.of(treeOutput));
+    outputDirectoryHelper.createOutputDirectory(subdirectory, rootPath);
+
+    assertThat(subdirectory.isDirectory()).isTrue();
+  }
+
   private FileSystem createFileSystemInjectingException(
       PathFragment failingPath, IOException injectedException) {
     return new PathTransformingDelegateFileSystem(execRoot.getFileSystem()) {
