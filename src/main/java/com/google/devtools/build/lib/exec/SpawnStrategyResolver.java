@@ -26,6 +26,7 @@ import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Spawn.Code;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -78,16 +79,15 @@ public final class SpawnStrategyResolver implements ActionContext {
       String message =
           String.format(
               """
-              %s spawn%s cannot be executed with any of the available strategies: %s. Your \
-              --spawn_strategy, --genrule_strategy, --strategy and/or \
-              --allowed_strategies_by_exec_platform flags are probably too strict. \
+              %s spawn%s cannot be executed with any of the available strategies: %s. %s \
               Visit https://github.com/bazelbuild/bazel/issues/7480 for advice.
               """,
               spawn.getMnemonic(),
               Spawns.usesPathMapping(spawn)
                   ? ", which requires sandboxing due to path mapping,"
                   : "",
-              strategies);
+              strategies,
+              getNoUsableStrategyAdvice(spawn));
       throw new UserExecException(
           FailureDetail.newBuilder()
               .setMessage(message)
@@ -96,5 +96,43 @@ public final class SpawnStrategyResolver implements ActionContext {
     }
 
     return execableStrategies;
+  }
+
+  private static String getNoUsableStrategyAdvice(Spawn spawn) {
+    String strategyFlags =
+        "--spawn_strategy, --genrule_strategy, --strategy and/or"
+            + " --allowed_strategies_by_exec_platform";
+    if (!Spawns.usesPathMapping(spawn)) {
+      return "Your " + strategyFlags + " flags are probably too strict.";
+    }
+    // This can also happen without any strategy flags, if none of the default strategies both
+    // supports the spawn and can run it outside the main execroot.
+    List<String> usableStrategies = new ArrayList<>();
+    if (Spawns.mayBeSandboxed(spawn)) {
+      usableStrategies.add("sandboxed");
+    }
+    if (Spawns.supportsWorkers(spawn) || Spawns.supportsMultiplexWorkers(spawn)) {
+      usableStrategies.add("worker");
+    }
+    if (Spawns.mayBeExecutedRemotely(spawn)) {
+      usableStrategies.add("remote");
+    }
+    String usableStrategiesAdvice =
+        usableStrategies.isEmpty()
+            ? "but the spawn's execution requirements rule out every strategy that supports it."
+            : "and needs a strategy of one of these kinds: "
+                + String.join(", ", usableStrategies)
+                + ". If one of them is available, allow it with "
+                + strategyFlags
+                + ".";
+    // Turning off path mapping may not be enough: apart from the local strategy, which runs all
+    // spawns without mapped paths, the available strategies may reject the spawn for another
+    // reason, such as its tags.
+    return "Path mapping is enabled by --experimental_output_paths=strip "
+        + usableStrategiesAdvice
+        + " To run the spawn without path mapping, pass "
+        + ActionExecutionContext.disablePathMappingFlag(spawn)
+            .orElse("--experimental_output_paths=off")
+        + " and allow the local strategy.";
   }
 }
