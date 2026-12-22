@@ -251,12 +251,15 @@ public final class MerkleTreeComputer {
    *     forms the subtree, compared by value
    * @param isTool whether the subtree consists of tool inputs
    * @param uploadBlobs whether the blobs in this tree will be uploaded
-   * @param execPath the exec path of the aggregate input, included only when the blobs will be
-   *     uploaded and the cache key doesn't depend on the location of the aggregate input. Lost
-   *     inputs are reported with the exec paths of the aggregate input that started a computation.
+   * @param unmappedExecPath the exec path of the aggregate input before path mapping, included only
+   *     when the blobs will be uploaded since an upload reports lost inputs with the exec paths of
+   *     the aggregate input that started it
    */
   private record InFlightCacheKey(
-      Object cacheKey, boolean isTool, boolean uploadBlobs, @Nullable PathFragment execPath) {}
+      Object cacheKey,
+      boolean isTool,
+      boolean uploadBlobs,
+      @Nullable PathFragment unmappedExecPath) {}
 
   /**
    * Describes what an ongoing sub-Merkle tree computation produces, which determines whether other
@@ -954,6 +957,7 @@ public final class MerkleTreeComputer {
     return switch (getInput.apply(rawInput)) {
       case Artifact artifact when artifact.isTreeArtifact() ->
           computeForTreeArtifactIfAbsent(
+              artifact.getExecPath(),
               metadataProvider.getTreeMetadata(artifact),
               getPath.apply(rawInput),
               isToolInput,
@@ -979,7 +983,8 @@ public final class MerkleTreeComputer {
         }
         yield computeIfAbsent(
             metadata,
-            // The metadata of a source directory only depends on its contents.
+            // The metadata of a source directory only depends on its contents. Source artifacts are
+            // not path mapped.
             artifact.getExecPath(),
             () -> explodeDirectory(artifact, artifactPathResolver).entrySet(),
             Map.Entry::getKey,
@@ -1026,7 +1031,7 @@ public final class MerkleTreeComputer {
         // time linear in the size of the runfiles tree.
         runfilesArtifactValue.getMetadata(),
         // Runfiles metadata already encodes the exec path of the root.
-        /* execPath= */ null,
+        /* unmappedExecPath= */ null,
         () ->
             ImmutableList.sortedCopyOf(
                 Map.Entry.comparingByKey(HIERARCHICAL_COMPARATOR),
@@ -1042,6 +1047,7 @@ public final class MerkleTreeComputer {
   }
 
   private ListenableFuture<MerkleTree.RootOnly> computeForTreeArtifactIfAbsent(
+      PathFragment unmappedExecPath,
       TreeArtifactValue treeArtifactValue,
       PathFragment mappedExecPath,
       Predicate<PathFragment> isToolInput,
@@ -1061,8 +1067,7 @@ public final class MerkleTreeComputer {
         // This must not be replaced by treeArtifactValue.getMetadata() as the latter returns a new
         // instance on every call and is thus unusable as an identity-compared weak key.
         treeArtifactValue,
-        // TreeArtifactValue#equals compares the exec paths of the children.
-        /* execPath= */ null,
+        unmappedExecPath,
         () ->
             ImmutableList.sortedCopyOf(
                 comparing(
@@ -1089,12 +1094,13 @@ public final class MerkleTreeComputer {
    *     and thus identity-compared key, which only works if it is a retained instance. The
    *     in-flight cache compares it by value, so among the eligible values prefer the one with the
    *     cheapest {@link #hashCode} and {@link #equals}.
-   * @param execPath the exec path of the aggregate input to be added to the cache key of uploading
-   *     computations, null if the cache key already depends on the location of the aggregate input
+   * @param unmappedExecPath the exec path of the aggregate input before path mapping to be added to
+   *     the cache key of uploading computations, null if the hash code of the cache key already
+   *     depends on it
    */
   private <T> ListenableFuture<MerkleTree.RootOnly> computeIfAbsent(
       Object cacheKey,
-      @Nullable PathFragment execPath,
+      @Nullable PathFragment unmappedExecPath,
       SortedInputsSupplier<T> sortedInputsSupplier,
       Function<? super T, PathFragment> getPath,
       Function<? super T, ? extends ActionInput> getInput,
@@ -1118,20 +1124,24 @@ public final class MerkleTreeComputer {
     // joins one: its future only completes after the upload, whereas building the tree again only
     // costs local work.
     var uploadBlobs = blobPolicy != BlobPolicy.DISCARD;
-    // The aggregate input that started an ongoing computation may have the same contents at a
-    // different location, but an upload reports lost inputs with its exec paths. Relocating them
-    // for every caller has been considered, but is more complex and only relevant for the uncommon
+    // An upload reports lost inputs with the exec paths of the aggregate input that started it, so
+    // uploading computations are only shared at the same location. Relocating lost inputs for every
+    // caller has been considered, but is more complex and only relevant for the uncommon
     // no-DISCARD case.
-    var key = new InFlightCacheKey(cacheKey, isTool, uploadBlobs, uploadBlobs ? execPath : null);
+    var key =
+        new InFlightCacheKey(cacheKey, isTool, uploadBlobs, uploadBlobs ? unmappedExecPath : null);
     AsyncCallable<MerkleTree.RootOnly> buildMerkleTreeTask =
         () -> {
           // A concurrent computation may have completed and populated the persistent cache after
-          // this one had already passed the check above. Recheck it to avoid unnecessary work.
-          var cachedRoot = persistentCache.getIfPresent(cacheKey);
-          if (cachedRoot != null
-              && (blobPolicy == BlobPolicy.DISCARD
-                  || cachedRoot instanceof MerkleTree.RootOnly.BlobsUploaded)) {
-            return immediateFuture(cachedRoot);
+          // this one had already passed the check above. Recheck it to avoid unnecessary work,
+          // unless the blobs have to be reuploaded, which no cached root guarantees.
+          if (blobPolicy != BlobPolicy.KEEP_AND_REUPLOAD) {
+            var cachedRoot = persistentCache.getIfPresent(cacheKey);
+            if (cachedRoot != null
+                && (blobPolicy == BlobPolicy.DISCARD
+                    || cachedRoot instanceof MerkleTree.RootOnly.BlobsUploaded)) {
+              return immediateFuture(cachedRoot);
+            }
           }
           ListenableFuture<MerkleTree> merkleTreeFuture;
           try {
