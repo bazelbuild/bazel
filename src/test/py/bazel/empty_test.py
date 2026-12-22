@@ -14,14 +14,16 @@
 #
 # Empty test for platforms that don't need to run a particular test.
 
-import unittest
+from absl.testing import absltest
 
 
-class EmptyTest(unittest.TestCase):
+class EmptyTest(absltest.TestCase):
 
   def testNothing(self):
     pass
 
 
 if __name__ == '__main__':
-  unittest.main()
+  # Pass exit=False so Python 3.12+ unittest does not exit 5 on empty shards
+  # under vendored absl-py 1.3.0.
+  absltest.main(exit=False)
