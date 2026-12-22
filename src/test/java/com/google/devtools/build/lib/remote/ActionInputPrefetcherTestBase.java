@@ -23,6 +23,7 @@ import static com.google.devtools.build.lib.remote.util.Futures.getFromFuture;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -62,6 +63,7 @@ import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.testing.vfs.SpiedFileSystem;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.util.TempPathGenerator;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
@@ -423,6 +425,32 @@ public abstract class ActionInputPrefetcherTestBase {
     assertReadableNonWritableAndExecutable(a2.getPath());
     assertThat(prefetcher.downloadedFiles()).containsExactly(a1.getPath(), a2.getPath());
     assertThat(prefetcher.downloadsInProgress()).isEmpty();
+  }
+
+  @Test
+  public void prefetchFiles_rewoundSymlink_replacesWithoutDeleting() throws Exception {
+    assumeTrue(OS.getCurrent() != OS.WINDOWS);
+    Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
+    Map<HashCode, byte[]> cas = new HashMap<>();
+    Path outputDir = artifactRoot.getRoot().asPath();
+    Path target = outputDir.getChild("generated.h");
+    Path previousTarget = outputDir.getChild("previous.h");
+    FileSystemUtils.writeContent(previousTarget, UTF_8, "previous header");
+    Artifact staged =
+        createRemoteArtifact("staged.h", "new header", target.asFragment(), metadata, cas);
+    Path stagedPath = staged.getPath();
+    stagedPath.createSymbolicLink(previousTarget);
+    AbstractActionInputPrefetcher prefetcher = createPrefetcher(cas);
+    prefetcher.handleRewoundActionOutputs(ImmutableList.of(staged));
+
+    wait(
+        prefetcher.prefetchFilesInterruptibly(
+            action, metadata.keySet(), metadata::get, Priority.MEDIUM, Reason.INPUTS));
+
+    verify(fs, never()).delete(stagedPath.asFragment());
+    verify(fs).renameTo(any(), eq(stagedPath.asFragment()));
+    assertThat(stagedPath.readSymbolicLink()).isEqualTo(target.asFragment());
+    assertThat(FileSystemUtils.readContent(stagedPath, UTF_8)).isEqualTo("new header");
   }
 
   @Test
