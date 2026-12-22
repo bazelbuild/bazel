@@ -108,6 +108,11 @@ bool RelativeTo(const std::wstring& path, const std::wstring& base,
 // if its manifest asks for that, otherwise the one of the system.
 unsigned int GetAnsiCodePageOf(const std::wstring& executable);
 
+// Encodes a path for a quoted argument in a flagfile of a java.exe with the
+// given ANSI code page. Returns false if the code page can't hold the path.
+bool EncodeForJavaFlagfile(const std::wstring& path, unsigned int code_page,
+                           std::string* result);
+
 }  // namespace launcher
 }  // namespace bazel
 

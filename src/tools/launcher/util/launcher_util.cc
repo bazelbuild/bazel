@@ -345,5 +345,49 @@ unsigned int GetAnsiCodePageOf(const wstring& executable) {
   return is_utf8 ? CP_UTF8 : GetACP();
 }
 
+bool EncodeForJavaFlagfile(const wstring& path, unsigned int code_page,
+                           string* result) {
+  result->clear();
+  if (path.empty()) {
+    return true;
+  }
+  // A backslash starts an escape sequence, and Java accepts both slashes.
+  wstring source = path;
+  std::replace(source.begin(), source.end(), L'\\', L'/');
+
+  // Without these flags, Windows silently replaces characters that the code
+  // page doesn't have. In 1252, U+FF02 even becomes a quote, which would end
+  // the argument.
+  const bool is_utf8 = code_page == CP_UTF8;
+  const DWORD flags = is_utf8 ? WC_ERR_INVALID_CHARS : WC_NO_BEST_FIT_CHARS;
+  BOOL replaced = FALSE;
+  // Must be null for UTF-8, which has all characters.
+  BOOL* const replaced_ptr = is_utf8 ? nullptr : &replaced;
+  const int source_size = static_cast<int>(source.size());
+  const int size =
+      WideCharToMultiByte(code_page, flags, source.data(), source_size, nullptr,
+                          0, nullptr, replaced_ptr);
+  if (size == 0) {
+    return false;
+  }
+  string encoded(size, '\0');
+  if (WideCharToMultiByte(code_page, flags, source.data(), source_size,
+                          &encoded[0], size, nullptr, replaced_ptr) == 0 ||
+      replaced) {
+    return false;
+  }
+
+  for (const char c : encoded) {
+    // The second byte of a character can be that of a backslash in the code
+    // pages for Japanese and Chinese. Java looks for escape sequences byte by
+    // byte, so it takes that for one, too.
+    if (c == '\\') {
+      *result += '\\';
+    }
+    *result += c;
+  }
+  return true;
+}
+
 }  // namespace launcher
 }  // namespace bazel
