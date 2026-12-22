@@ -13,6 +13,9 @@
 // limitations under the License.
 package com.google.devtools.build.lib.util;
 
+import com.google.common.base.Ascii;
+import java.util.Comparator;
+
 /**
  * Detects the running operating system and returns a describing enum value.
  */
@@ -58,6 +61,22 @@ public enum OS {
 
   public static String getVersion() {
     return System.getProperty("os.version");
+  }
+
+  /**
+   * Orders environment variable names. On Windows, names that only differ in case refer to the same
+   * variable and thus compare as equal.
+   */
+  public static final Comparator<String> ENV_VAR_NAME_ORDER =
+      Comparator.comparing(OS::canonicalEnvVarName);
+
+  /**
+   * Returns the spelling of the environment variable name {@code name} that is shared by all names
+   * referring to the same variable. On Windows, this upper-cases ASCII letters, which also works
+   * for names in Bazel's internal string encoding.
+   */
+  public static String canonicalEnvVarName(String name) {
+    return HOST_SYSTEM == WINDOWS ? Ascii.toUpperCase(name) : name;
   }
 
   // We inject an OS name through blaze.os, so we can have

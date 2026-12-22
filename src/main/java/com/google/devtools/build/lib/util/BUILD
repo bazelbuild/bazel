@@ -55,6 +55,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib:build_lib",
         "//src/main/java/com/google/devtools/build/lib:full_access",  # exposed to jcg/devtools/build/rpcs
     ],
+    deps = ["//third_party/java/guava:base"],
 )
 
 java_library(
