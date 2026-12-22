@@ -516,13 +516,17 @@ public class SingleExtensionEvalFunction implements SkyFunction {
     if (moduleExtensionMetadata.isPresent()
         && usagesValue.getExtensionUsages().containsKey(ModuleKey.ROOT)) {
       try {
-        // TODO: ModuleExtensionMetadata#generateFixup should throw ExternalDepsException instead of
-        // EvalException.
+        // Abridged modules are in BFS order, and we know the root uses this extension.
+        var rootModule = usagesValue.getAbridgedModules().getFirst();
+        // TODO: LockfileModuleExtensionMetadata#generateFixup should throw ExternalDepsException
+        // instead of EvalException.
         fixup =
             moduleExtensionMetadata
                 .get()
                 .generateFixup(
                     usagesValue.getExtensionUsages().get(ModuleKey.ROOT),
+                    rootModule.getName(),
+                    rootModule.getVersion().normalized(),
                     generatedRepoSpecs.keySet(),
                     usagesValue.getRepoOverrides().entrySet().stream()
                         .filter(e -> e.getValue().isMain())

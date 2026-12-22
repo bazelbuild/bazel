@@ -1869,6 +1869,72 @@ public class ModuleExtensionResolutionTest extends BuildViewTestCase {
     assertContainsEvent("in root_module_direct_deps: duplicate extension name 'same'");
   }
 
+  // The root module of evaluateSimpleModuleExtension has no module() call, so {name} and {version}
+  // expand to empty strings in the following tests.
+
+  @Test
+  public void extensionMetadata_duplicateAfterExpansion() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            """
+            return ctx.extension_metadata(
+                root_module_direct_deps = {"one": "dep1", "two": "dep1{version}"},
+                root_module_direct_dev_deps = [],
+            )
+            """);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent("in root_module_direct_deps: duplicate extension name 'dep1'");
+  }
+
+  @Test
+  public void extensionMetadata_overlapAfterExpansion() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            """
+            return ctx.extension_metadata(
+                root_module_direct_deps = ["dep1"],
+                root_module_direct_dev_deps = {"two": "{name}dep1"},
+            )
+            """);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "in root_module_direct_dev_deps: extension name 'dep1' is also in root_module_direct_deps");
+  }
+
+  @Test
+  public void extensionMetadata_unknownPlaceholder() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            """
+            return ctx.extension_metadata(
+                root_module_direct_deps = {"one": "dep{unknown}"},
+                root_module_direct_dev_deps = [],
+            )
+            """);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent("in root_module_direct_deps: invalid extension name 'dep{unknown}'");
+  }
+
+  @Test
+  public void extensionMetadata_invalidExpansion() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            """
+            return ctx.extension_metadata(
+                root_module_direct_deps = {"one": "{name}_dep1"},
+                root_module_direct_dev_deps = [],
+            )
+            """);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "in root_module_direct_deps: invalid expansion of '{name}_dep1' with root module name ''"
+            + " and version ''");
+  }
+
   @Test
   public void extensionMetadata_dictValueNotGeneratedByExtension() throws Exception {
     var result =
