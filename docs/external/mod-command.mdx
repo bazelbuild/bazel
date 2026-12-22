@@ -136,6 +136,12 @@ The following options only affect the subcommands that print graphs (`graph`,
         extra repos are shown under the first occurrence of their generating
         extension in the output, and are connected with a dotted edge.
 
+*   `--canonical_repo_names` *default: "false"*: Show the
+    [canonical names](/external/overview#canonical-repo-name) of
+    extension-generated repos in the form `@@<name>`, which `show_repo` accepts
+    as an argument. This also affects the "Fetched repositories" section of
+    `show_extension`.
+
 *   `--extension_filter <extension>[,<extension>[,...]]`: If specified, the
     output graph only includes modules that use the specified extensions, and
     the paths that lead to those modules. Specifying an empty extension list (as
