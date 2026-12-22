@@ -27,10 +27,13 @@ import build.bazel.remote.execution.v2.CacheCapabilities;
 import build.bazel.remote.execution.v2.CapabilitiesGrpc.CapabilitiesImplBase;
 import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.DigestFunction.Value;
+import build.bazel.remote.execution.v2.Directory;
 import build.bazel.remote.execution.v2.ExecutionCapabilities;
+import build.bazel.remote.execution.v2.FileNode;
 import build.bazel.remote.execution.v2.GetCapabilitiesRequest;
 import build.bazel.remote.execution.v2.ServerCapabilities;
 import build.bazel.remote.execution.v2.SymlinkAbsolutePathStrategy;
+import build.bazel.remote.execution.v2.Tree;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.auth.Credentials;
@@ -52,6 +55,7 @@ import com.google.devtools.build.lib.authandtls.credentialhelper.GetCredentialsR
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.buildtool.BuildResult;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.EventBusEventHandler;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.exec.BinTools;
@@ -64,6 +68,7 @@ import com.google.devtools.build.lib.remote.disk.DiskCacheGarbageCollector.Colle
 import com.google.devtools.build.lib.remote.disk.DiskCacheGarbageCollectorIdleTask;
 import com.google.devtools.build.lib.remote.downloader.GrpcRemoteDownloader;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
+import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.runtime.BlazeCommand;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.BlazeServerStartupOptions;
@@ -77,6 +82,7 @@ import com.google.devtools.build.lib.runtime.CommonCommandOptions;
 import com.google.devtools.build.lib.runtime.ConfigFlagDefinitions;
 import com.google.devtools.build.lib.runtime.commands.BuildCommand;
 import com.google.devtools.build.lib.runtime.commands.InfoCommand;
+import com.google.devtools.build.lib.runtime.commands.ShutdownCommand;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.InvocationPolicy;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.testutil.TestUtils;
@@ -86,7 +92,9 @@ import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.common.options.Options;
 import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsParsingResult;
@@ -164,8 +172,15 @@ public final class RemoteModuleTest {
   private static BlazeWorkspace createTestWorkspace(
       RemoteModule remoteModule, WorkspaceInitializer workspaceInitializer)
       throws IOException, AbruptExitException {
+    return createTestWorkspace(
+        remoteModule, new InMemoryFileSystem(DigestHashFunction.SHA256), workspaceInitializer);
+  }
+
+  private static BlazeWorkspace createTestWorkspace(
+      RemoteModule remoteModule, FileSystem fileSystem, WorkspaceInitializer workspaceInitializer)
+      throws IOException, AbruptExitException {
     String productName = "bazel";
-    Scratch scratch = new Scratch(new InMemoryFileSystem(DigestHashFunction.SHA256));
+    Scratch scratch = new Scratch(fileSystem);
     ServerDirectories serverDirectories =
         new ServerDirectories(
             scratch.dir("install"), scratch.dir("output"), scratch.dir("user_root"));
@@ -936,6 +951,53 @@ public final class RemoteModuleTest {
       assertThat(nextBuildChecker.getLastRemoteOutputChecker()).isSameInstanceAs(buildChecker);
       assertThat(nextBuildChecker.shouldTrustMetadata(output, metadata)).isFalse();
       afterCommand(nextBuildEnv);
+    } finally {
+      cacheServer.shutdownNow();
+      cacheServer.awaitTermination();
+    }
+  }
+
+  @Test
+  public void shutdownCommand_doesNotDiscardInMemoryRepos() throws Exception {
+    Server cacheServer = createFakeServer(cacheServerName, new CapabilitiesImpl(CACHE_ONLY_CAPS));
+    cacheServer.start();
+
+    try {
+      var externalRoot = PathFragment.create("/output/external");
+      var overlayFs =
+          new RemoteExternalOverlayFileSystem(
+              externalRoot, new InMemoryFileSystem(DigestHashFunction.SHA256));
+      BlazeWorkspace workspace = createTestWorkspace(remoteModule, overlayFs, scratch -> {});
+      var repo = RepositoryName.create("repo");
+      var repoFile = overlayFs.getPath(externalRoot.getChild(repo.getName()).getChild("file"));
+
+      remoteOptions = parseRemoteOptions("--remote_cache=" + cacheServerName);
+      var buildEnv = beforeCommand(workspace, BuildCommand.class);
+      var digest =
+          new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256).compute(new byte[] {1});
+      var root =
+          Directory.newBuilder()
+              .addFiles(FileNode.newBuilder().setName("file").setDigest(digest));
+      assertThat(
+              overlayFs.injectRemoteRepo(
+                  repo,
+                  Tree.newBuilder().setRoot(root).build(),
+                  "marker",
+                  mock(SkyFunction.Environment.class)))
+          .isTrue();
+      afterCommand(buildEnv);
+      assertThat(repoFile.exists()).isTrue();
+
+      // Flags that only the build was given, e.g. through a --config, don't apply to shutdown.
+      remoteOptions = parseRemoteOptions();
+      var shutdownEnv = beforeCommand(workspace, ShutdownCommand.class);
+      assertThat(repoFile.exists()).isTrue();
+      afterCommand(shutdownEnv);
+
+      // With --iff_heap_size_greater_than, the server can outlive the shutdown command.
+      var infoEnv = beforeCommand(workspace, InfoCommand.class);
+      assertThat(repoFile.exists()).isFalse();
+      afterCommand(infoEnv);
     } finally {
       cacheServer.shutdownNow();
       cacheServer.awaitTermination();
