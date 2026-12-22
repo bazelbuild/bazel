@@ -4080,7 +4080,6 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   protected WorkspaceInfoFromDiff handleDiffs(
       ExtendedEventHandler eventHandler, OptionsProvider options)
       throws InterruptedException, AbruptExitException {
-    invalidateMissingRepoContentsCacheDirs();
     TimestampGranularityMonitor tsgm = this.tsgm.get();
     modifiedFiles.set(0);
     numSourceFilesCheckedBecauseOfMissingDiffs = 0;
@@ -4094,6 +4093,8 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     Path workspacePath = directories.getWorkspace();
     EvaluationResult<SkyValue> evaluationResult =
         evaluateSkyKeys(eventHandler, ImmutableList.of(IgnoredSubdirectoriesValue.key()));
+    // The initial evaluation applies any filesystem values queued by the previous command.
+    invalidateMissingRepoContentsCacheDirs();
     IgnoredSubdirectoriesValue ignoredSubdirectoriesValue =
         (IgnoredSubdirectoriesValue) evaluationResult.get(IgnoredSubdirectoriesValue.key());
 

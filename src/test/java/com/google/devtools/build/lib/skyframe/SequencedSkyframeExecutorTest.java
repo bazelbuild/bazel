@@ -220,6 +220,7 @@ public final class SequencedSkyframeExecutorTest extends BuildViewTestCase {
           .build();
   private final Map<SkyFunctionName, SkyFunction> extraSkyFunctions = new HashMap<>();
   private QueryTransitivePackagePreloader visitor;
+  @Nullable private Path repoContentsCachePath;
 
   @Before
   public void createVisitorAndParseOptions() throws Exception {
@@ -245,6 +246,12 @@ public final class SequencedSkyframeExecutorTest extends BuildViewTestCase {
             .buildOrThrow();
       }
     };
+  }
+
+  @Nullable
+  @Override
+  protected Path getRepoContentsCachePath() {
+    return repoContentsCachePath;
   }
 
   private static class TopLevelTargetBuiltEventCollector {
@@ -465,6 +472,34 @@ public final class SequencedSkyframeExecutorTest extends BuildViewTestCase {
     assertThat(diff.changedKeysWithoutNewValues()).containsNoneOf(dir, dirListingKey);
     assertThat(diff.changedKeysWithNewValues()).doesNotContainKey(dir);
     assertThat(diff.changedKeysWithNewValues()).doesNotContainKey(dirListingKey);
+  }
+
+  @Test
+  public void sync_repoContentsCacheActivationInvalidatesPendingNegativeLookup() throws Exception {
+    Path hashDir = scratch.dir("/repo_contents_cache/hash");
+    SkyKey key =
+        FileStateValue.key(
+            RootedPath.toRootedPath(Root.absoluteRoot(hashDir.getFileSystem()), hashDir));
+
+    // A cache-disabled command records a missing directory but exits before evaluation.
+    skyframeExecutor
+        .injectable()
+        .inject(key, Delta.justNew(FileStateValue.DIRECTORY_FILE_STATE_NODE));
+    skyframeExecutor.applyInvalidation(NullEventHandler.INSTANCE);
+    hashDir.delete();
+    skyframeExecutor
+        .injectable()
+        .inject(key, Delta.justNew(FileStateValue.NONEXISTENT_FILE_STATE_NODE));
+
+    // Activation must see the queued negative value once the initial evaluation applies it.
+    repoContentsCachePath = hashDir.getParentDirectory();
+    skyframeExecutor.handleDiffsForTesting(NullEventHandler.INSTANCE);
+    hashDir.createDirectoryAndParents();
+    assertThat(
+            skyframeExecutor
+                .evaluateSkyKeys(NullEventHandler.INSTANCE, ImmutableList.of(key), false)
+                .get(key))
+        .isEqualTo(FileStateValue.DIRECTORY_FILE_STATE_NODE);
   }
 
   private static DiffAwareness.Factory nothingChangedDiffAwarenessFactory() {
