@@ -57,7 +57,20 @@ final class ComputeStateCache {
   }
 
   void dropEvictable() {
-    evictable.invalidateAll();
+    evictable
+        .asMap()
+        .values()
+        .removeIf(state -> !(state instanceof WorkerSkyKeyComputeState<?>));
+    // Closing a worker state blocks until the interrupted worker has cleaned up, for example by
+    // deleting the directory of the repo it was fetching. If the state were removed first, the
+    // SkyFunction could be restarted in the meantime and start a second worker, which the cleanup
+    // of the first one would then interfere with. A state that is still in the cache makes the
+    // SkyFunction wait for the cleanup, and is as good as new after that.
+    for (SkyKeyComputeState state : evictable.asMap().values()) {
+      if (state instanceof WorkerSkyKeyComputeState<?>) {
+        state.close();
+      }
+    }
   }
 
   void invalidateAll() {
