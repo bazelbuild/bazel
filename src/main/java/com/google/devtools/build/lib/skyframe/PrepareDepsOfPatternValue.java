@@ -102,10 +102,6 @@ public class PrepareDepsOfPatternValue implements SkyValue {
         resultExceptionsBuilder.add(new PrepareDepsOfPatternSkyKeyException(e, pattern));
       }
     }
-    // This code path is evaluated only for query universe preloading, and the quadratic cost of
-    // the code below (i.e. for each pattern, consider each later pattern as a candidate for
-    // subdirectory exclusion) is only acceptable because all the use cases for query universe
-    // preloading involve short (<10 items) pattern sequences.
     Iterable<TargetPatternKey> combinedTargetPatternKeys =
         TargetPatternValue.combineTargetsBelowDirectoryWithNegativePatterns(
             targetPatternKeysBuilder.build(), /*excludeSingleTargets=*/ false);
