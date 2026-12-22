@@ -16,10 +16,15 @@ package net.starlark.java.eval;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import net.starlark.java.syntax.Location;
+import net.starlark.java.syntax.ParserInput;
+import net.starlark.java.syntax.Resolver;
+import net.starlark.java.syntax.StarlarkFile;
+import net.starlark.java.syntax.SyntaxError;
 
 /** Debugger API. */
 // TODO(adonovan): move Debugger to Debug.Debugger.
@@ -152,6 +157,88 @@ public final class Debug {
 
     /** Returns the local environment of this frame. */
     ImmutableMap<String, Object> getLocals();
+  }
+
+  /**
+   * Parses, resolves, and executes the Starlark statements in {@code input} in the lexical context
+   * of {@code frame}, one of the frames of {@code thread}'s call stack as returned by {@link
+   * #getCallStack}. On success it returns None, unless the final statement is an expression, in
+   * which case its value is returned. (Debugger API)
+   *
+   * <p>The statements are evaluated as if they appeared in the body of the frame's function at the
+   * frame's current program counter: they may read and assign the function's parameters, local
+   * variables, and free variables, with assignments taking effect in the frame; all other names are
+   * resolved against the function's module as usual. Assignments to any other name, including the
+   * names of globals, bind a variable local to the statements, which is discarded when evaluation
+   * completes; globals cannot be rebound. See {@link Resolver#resolveDebugSnippet} for details.
+   *
+   * <p>This function is intended for use only when execution of {@code thread} is stopped, for
+   * example at a breakpoint. The frame must belong to a Starlark function (not a builtin), and the
+   * caller is responsible for ensuring that no other code is evaluated on {@code thread} until this
+   * function returns.
+   *
+   * @throws SyntaxError.Exception if there were scanner, parser, or resolver errors.
+   * @throws EvalException if the frame is not that of a Starlark function, or if there was a
+   *     dynamic evaluation error.
+   * @throws InterruptedException if the Java thread was interrupted during evaluation.
+   */
+  public static Object evalInFrame(StarlarkThread thread, Frame frame, ParserInput input)
+      throws SyntaxError.Exception, EvalException, InterruptedException {
+    // Debug.Frame is implemented only by StarlarkThread.Frame, and getCallStack returns the
+    // thread's actual frames.
+    StarlarkThread.Frame fr = (StarlarkThread.Frame) frame;
+    if (!(fr.fn instanceof StarlarkFunction pausedFn) || fr.locals == null) {
+      throw Starlark.errorf(
+          "cannot evaluate in the frame of builtin function '%s'", fr.fn.getName());
+    }
+    Module module = pausedFn.getModule();
+
+    StarlarkFile file = StarlarkFile.parse(input, thread.getSemantics().getDefaultFileOptions());
+    if (!file.ok()) {
+      throw new SyntaxError.Exception(file.errors()); // scan/parse errors
+    }
+    Resolver.Function rfn =
+        Resolver.resolveDebugSnippet(file, module, pausedFn.rfn, fr.getLocation());
+    if (!file.ok()) {
+      throw new SyntaxError.Exception(file.errors()); // resolution errors
+    }
+
+    // Execute against a copy of the frame's locals that is long enough to also hold the snippet's
+    // own variables. The copy shares the Cell objects of the frame's shared locals, so assignments
+    // to them are immediately visible to the frame and to closures that capture them; the plain
+    // locals are written back below.
+    int numFrameLocals = fr.locals.length;
+    Object[] locals = Arrays.copyOf(fr.locals, rfn.getLocals().size());
+    // A local that is captured by a nested function in the snippet, or a new local of the snippet,
+    // is a cell of the snippet's function (see StarlarkFunction.ArgumentProcessor.call).
+    for (int i : rfn.getCellIndices()) {
+      if (!(locals[i] instanceof StarlarkFunction.Cell)) {
+        locals[i] = new StarlarkFunction.Cell(locals[i]);
+      }
+    }
+
+    StarlarkFunction snippet =
+        StarlarkFunction.ofDebugSnippet(
+            rfn,
+            pausedFn,
+            module.getIndicesOfGlobals(rfn.getGlobals()),
+            locals,
+            thread.getNextIdentityToken());
+    try {
+      // Calling the snippet like any other function pushes a frame for it, so that an error it
+      // raises carries a call stack that includes the snippet.
+      return Starlark.positionalOnlyCall(thread, snippet);
+    } finally {
+      // Write back the frame's locals, unwrapping any cells that were introduced above.
+      for (int i = 0; i < numFrameLocals; i++) {
+        Object value = locals[i];
+        if (value instanceof StarlarkFunction.Cell cell
+            && !(fr.locals[i] instanceof StarlarkFunction.Cell)) {
+          value = cell.x;
+        }
+        fr.locals[i] = value;
+      }
+    }
   }
 
   /**
