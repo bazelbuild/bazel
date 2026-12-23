@@ -293,7 +293,7 @@ public final class CoverageReportActionBuilder {
             actionKeyContext);
       } else {
         reporter.handle(
-            Event.error("Cannot generate coverage report - no coverage information was collected"));
+            Event.warn("Cannot generate coverage report - no coverage information was collected"));
         return null;
       }
     }

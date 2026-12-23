@@ -119,6 +119,15 @@
     value).
   </li>
 
+  <li><code>no-coverage</code> keyword will run the test without collecting coverage when
+    coverage is enabled, as with <code>bazel coverage</code> or
+    <code class='flag'>--collect_code_coverage</code>. The test runs, but adds nothing to the
+    coverage report. The code it depends on is still built for coverage, and code that no other
+    test covers is reported as not covered. If the rule uses another test runner when coverage is
+    enabled, as <code>java_test</code> does, the test still runs with that runner. To skip such
+    tests instead, use <code class='flag'>--test_tag_filters=-no-coverage</code>.
+  </li>
+
   </ul>
 
 See

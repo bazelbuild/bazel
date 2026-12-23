@@ -552,7 +552,9 @@ public class TestRunnerAction extends AbstractAction
     fp.addInt(executionSettings.getTotalShards());
     fp.addInt(runNumber);
     fp.addInt(executionSettings.getTotalRuns());
-    fp.addBoolean(configuration.isCodeCoverageEnabled());
+    // Not whether coverage is enabled in the configuration, so that a test that doesn't collect it
+    // has the same key either way.
+    fp.addBoolean(isCoverageMode());
     fp.addBoolean(testConfiguration.getZipUndeclaredTestOutputs());
     fp.addStringMap(getExecutionInfo());
     fp.addNullableString(unrunnableReason);
