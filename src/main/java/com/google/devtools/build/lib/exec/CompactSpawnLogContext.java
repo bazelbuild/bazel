@@ -246,7 +246,9 @@ public class CompactSpawnLogContext extends SpawnLogContext {
    *
    * <p>Calls {@code childVisitor} for every descendant path of {@code rootDir} that isn't itself a
    * directory, following symlinks. The visitor may be concurrently called by multiple threads, and
-   * must synchronize accesses to shared data. No call is made after this method returns.
+   * must synchronize accesses to shared data. No call is made after this method returns normally or
+   * throws an {@link IOException}. If it is interrupted, it doesn't wait for other threads, which
+   * may still call {@code childVisitor} for the subdirectories they are already visiting.
    */
   private void visitDirectory(Path rootDir, DirectoryChildVisitor childVisitor)
       throws IOException, InterruptedException {
