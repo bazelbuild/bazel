@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.bazel;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
+import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.CharMatcher;
@@ -27,6 +28,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
+import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
@@ -62,6 +64,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.YankedVersionsUtil;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.BazelModRegistrationsFunction;
 import com.google.devtools.build.lib.bazel.commands.FetchCommand;
 import com.google.devtools.build.lib.bazel.commands.ModCommand;
+import com.google.devtools.build.lib.bazel.commands.RequestedReposEvent;
 import com.google.devtools.build.lib.bazel.commands.VendorCommand;
 import com.google.devtools.build.lib.bazel.repository.RepoDefinitionFunction;
 import com.google.devtools.build.lib.bazel.repository.RepoMetadataRequirements;
@@ -169,8 +172,12 @@ public class BazelRepositoryModule extends BlazeModule {
       RequireRepoExtensionMetadataMode.FALSE;
   private Clock clock;
 
-  /** The Skyframe executor of the current command if it analyzes, see {@link #isUsedByAnalysis}. */
+  /** The Skyframe executor of the current command if it analyzes, see {@link #isUsed}. */
   @Nullable private SkyframeExecutor analyzingSkyframeExecutor;
+
+  /** The repos that the command line of the current command names. */
+  private ImmutableSet<RepositoryName> requestedRepos = ImmutableSet.of();
+
   private Instant lastRegistryInvalidation = Instant.EPOCH;
 
   private Optional<Path> vendorDirectory = Optional.empty();
@@ -302,6 +309,8 @@ public class BazelRepositoryModule extends BlazeModule {
     // Set first: afterCommand uses them even if this method exits early.
     boolean analyzes = env.getCommand().buildPhase().analyzes();
     analyzingSkyframeExecutor = analyzes ? env.getSkyframeExecutor() : null;
+    requestedRepos = ImmutableSet.of();
+    env.getEventBus().register(this);
     repositoryCache.getRepoContentsCache().setCommandAnalyzes(analyzes);
     DownloadManager downloadManager =
         new DownloadManager(
@@ -833,6 +842,11 @@ public class BazelRepositoryModule extends BlazeModule {
     return env.getDirectories().getWorkspace().getRelative(path);
   }
 
+  @Subscribe
+  public void reposRequested(RequestedReposEvent event) {
+    requestedRepos = event.repos();
+  }
+
   @Override
   public void afterCommand() throws AbruptExitException {
     // The lock isn't held if beforeCommand rejected the repo contents cache path.
@@ -841,7 +855,8 @@ public class BazelRepositoryModule extends BlazeModule {
         repositoryCache
             .getRepoContentsCache()
             .refreshEntriesUsedBy(
-                isUsedByAnalysis(analyzingSkyframeExecutor.getEvaluator().getInMemoryGraph()));
+                isUsed(
+                    analyzingSkyframeExecutor.getEvaluator().getInMemoryGraph(), requestedRepos));
       }
       try {
         repositoryCache.getRepoContentsCache().releaseSharedLock();
@@ -855,14 +870,19 @@ public class BazelRepositoryModule extends BlazeModule {
   }
 
   /**
-   * Returns a predicate for whether a configured target or aspect transitively depends on a given
-   * repo, which a query that only loads its packages doesn't create. Without the reverse edges of
-   * {@code --notrack_incremental_state}, this can't be told and the answer is no.
+   * Returns a predicate for whether the current command, which analyzes, uses a given repo: whether
+   * a configured target, an aspect, the repos of {@code fetch --all} or a repo that the command
+   * line names is that repo or transitively depends on it. A query that only loads its packages
+   * doesn't create any of these. Without the reverse edges of {@code --notrack_incremental_state},
+   * only the named repos themselves are found.
    */
-  private static Predicate<String> isUsedByAnalysis(InMemoryGraph graph) {
-    // Every node a failed search visited has no configured target or aspect above it. Sharing them
-    // keeps the searches for many unused repos with common ancestors linear in the graph size.
-    Set<SkyKey> notUsedByAnalysis = new HashSet<>();
+  private static Predicate<String> isUsed(
+      InMemoryGraph graph, ImmutableSet<RepositoryName> requestedRepos) {
+    ImmutableSet<SkyKey> requestedKeys =
+        requestedRepos.stream().map(RepositoryDirectoryValue::key).collect(toImmutableSet());
+    // Every node a failed search visited has no node above it that uses it. Sharing them keeps the
+    // searches for many unused repos with common ancestors linear in the graph size.
+    Set<SkyKey> notUsed = new HashSet<>();
     return repoName -> {
       SkyKey repoKey = RepositoryDirectoryValue.key(RepositoryName.createUnvalidated(repoName));
       Set<SkyKey> seen = new HashSet<>();
@@ -872,10 +892,12 @@ public class BazelRepositoryModule extends BlazeModule {
       while (!toVisit.isEmpty()) {
         SkyKey key = toVisit.poll();
         if (key.functionName().equals(SkyFunctions.CONFIGURED_TARGET)
-            || key.functionName().equals(SkyFunctions.ASPECT)) {
+            || key.functionName().equals(SkyFunctions.ASPECT)
+            || key.functionName().equals(SkyFunctions.BAZEL_FETCH_ALL)
+            || requestedKeys.contains(key)) {
           return true;
         }
-        if (notUsedByAnalysis.contains(key)) {
+        if (notUsed.contains(key)) {
           continue;
         }
         InMemoryNodeEntry entry = graph.getIfPresent(key);
@@ -888,7 +910,7 @@ public class BazelRepositoryModule extends BlazeModule {
           }
         }
       }
-      notUsedByAnalysis.addAll(seen);
+      notUsed.addAll(seen);
       return false;
     };
   }

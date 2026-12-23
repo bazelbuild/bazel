@@ -1279,7 +1279,8 @@ class RepoContentsCacheTest(test_base.TestBase):
             files.append(os.path.join(l1_path, l2))
     return files
 
-  def testQueryRefreshesOnlyTheEntriesOfReposThatABuildUses(self):
+  def scratchToolRepos(self):
+    """Creates `//:tools`, whose select() branches each use another repo."""
     self.ScratchFile(
         'MODULE.bazel',
         [
@@ -1316,16 +1317,26 @@ class RepoContentsCacheTest(test_base.TestBase):
         ],
     )
 
+  def toolEntries(self):
+    """The recorded inputs files of `scratchToolRepos` by repo name."""
+    entries = {}
+    for recorded_inputs in self.recordedInputsFiles():
+      name_file = os.path.join(
+          recorded_inputs[: -len('.recorded_inputs')], 'name.txt'
+      )
+      if os.path.isfile(name_file):
+        with open(name_file) as f:
+          entries[f.read()] = recorded_inputs
+    return entries
+
+  def testQueryRefreshesOnlyTheEntriesOfReposThatABuildUses(self):
+    self.scratchToolRepos()
+
     def entry_mtimes():
-      mtimes = {}
-      for recorded_inputs in self.recordedInputsFiles():
-        name_file = os.path.join(
-            recorded_inputs[: -len('.recorded_inputs')], 'name.txt'
-        )
-        if os.path.isfile(name_file):
-          with open(name_file) as f:
-            mtimes[f.read()] = os.path.getmtime(recorded_inputs)
-      return mtimes
+      return {
+          name: os.path.getmtime(recorded_inputs)
+          for name, recorded_inputs in self.toolEntries().items()
+      }
 
     # The query fetches the repos of both select() branches.
     self.RunBazel(['query', 'deps(//:tools)'])
@@ -1345,6 +1356,62 @@ class RepoContentsCacheTest(test_base.TestBase):
     mtimes = entry_mtimes()
     self.assertGreater(mtimes['host_tool'], long_ago)
     self.assertEqual(mtimes['other_tool'], long_ago)
+
+  def testGc_deletesReposThatOnlyQueriesUsedAfterADay(self):
+    self.scratchToolRepos()
+    # The query fetches the repos of both select() branches, the build uses one.
+    self.RunBazel(['query', 'deps(//:tools)'])
+    self.RunBazel(['build', '//:tools'])
+    self.assertCountEqual(self.toolEntries(), ['host_tool', 'other_tool'])
+
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    for recorded_inputs in self.recordedInputsFiles():
+      entry = recorded_inputs[: -len('.recorded_inputs')]
+      for file in [recorded_inputs, entry + '.query_only']:
+        if os.path.exists(file):
+          os.utime(file, (two_days_ago, two_days_ago))
+    self.RunBazel(
+        ['query', '--repo_contents_cache_gc_idle_delay=1ms', '//:tools']
+    )
+
+    self.waitForToolEntries(['host_tool'])
+
+  def testFetchAfterQuery_entriesAreNoLongerQueryOnly(self):
+    self.scratchToolRepos()
+    # `fetch --all` would also fetch the many repos of the real bazel_tools.
+    self.ScratchFile('tools_mock/BUILD')
+    self.ScratchFile('tools_mock/MODULE.bazel', ['module(name="bazel_tools")'])
+    with open(self.Path('MODULE.bazel'), 'a') as f:
+      f.write(
+          'local_path_override(module_name="bazel_tools", path="tools_mock")\n'
+      )
+    with open(self.Path('.bazelrc'), 'a') as f:
+      f.write('common --override_repository=bazel_tools=tools_mock\n')
+
+    def query_only_repos():
+      return sorted(
+          name
+          for name, recorded_inputs in self.toolEntries().items()
+          if os.path.exists(
+              recorded_inputs[: -len('.recorded_inputs')] + '.query_only'
+          )
+      )
+
+    self.RunBazel(['query', '@host_tool//:f + @other_tool//:f'])
+    self.assertEqual(query_only_repos(), ['host_tool', 'other_tool'])
+
+    # The server already has both repos, so these commands don't fetch anything
+    # or look anything up in the cache. They still use the repos they ask for.
+    self.RunBazel(['fetch', '--repo=@host_tool'])
+    self.assertEqual(query_only_repos(), ['other_tool'])
+    self.RunBazel(['fetch', '--all'])
+    self.assertEqual(query_only_repos(), [])
+
+  def waitForToolEntries(self, expected):
+    deadline = time.time() + 60
+    while sorted(self.toolEntries()) != expected and time.time() < deadline:
+      time.sleep(0.5)
+    self.assertEqual(sorted(self.toolEntries()), expected)
 
 
 if __name__ == '__main__':

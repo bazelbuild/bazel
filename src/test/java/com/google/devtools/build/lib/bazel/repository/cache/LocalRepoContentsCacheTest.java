@@ -215,4 +215,139 @@ public final class LocalRepoContentsCacheTest {
     assertThat(recordedInputsMtime(oldEntry)).isEqualTo(OLD_MTIME_NANOS);
     assertThat(recordedInputsMtime(newEntry)).isGreaterThan(OLD_MTIME_NANOS);
   }
+
+  private static Path queryOnlyFile(CandidateRepo entry) {
+    Path contentsDir = entry.contentsDir();
+    return contentsDir.replaceName(
+        contentsDir.getBaseName() + LocalRepoContentsCache.QUERY_ONLY_SUFFIX);
+  }
+
+  /** Runs a command that fetches a repo and adds it to the cache. */
+  private static CandidateRepo fetchRepo(
+      LocalRepoContentsCache cache, String name, boolean commandAnalyzes) throws IOException {
+    Path externalDir = TestUtils.createUniqueTmpDir(cache.getPath().getFileSystem());
+    Path fetchedRepo = externalDir.getChild(name);
+    fetchedRepo.createDirectoryAndParents();
+    Path marker = externalDir.getChild("@" + name + ".marker");
+    FileSystemUtils.writeContentAsLatin1(marker, "inputs");
+    cache.setCommandAnalyzes(commandAnalyzes);
+    CandidateRepo entry = cache.moveToCache(fetchedRepo, marker, "hash");
+    cache.recordHit(name, entry);
+    return entry;
+  }
+
+  private static LocalRepoContentsCache newCache() throws IOException {
+    var cache = new LocalRepoContentsCache();
+    cache.setPath(TestUtils.createUniqueTmpDir(null));
+    return cache;
+  }
+
+  /** Makes the files that record the use of an entry older. */
+  private static void letTimePass(CandidateRepo entry, Duration duration) throws IOException {
+    for (Path file : new Path[] {entry.recordedInputsFile(), queryOnlyFile(entry)}) {
+      if (file.exists()) {
+        file.setLastModifiedTimeNanos(file.getLastModifiedTimeNanos() - duration.toNanos());
+      }
+    }
+  }
+
+  private static void runGc(LocalRepoContentsCache cache) throws Exception {
+    cache.createGcIdleTask(Duration.ofDays(14), Duration.ZERO).run();
+  }
+
+  @Test
+  public void gc_deletesAnEntryThatOnlyQueriesUsedAfterADay() throws Exception {
+    var cache = newCache();
+    CandidateRepo entry = fetchRepo(cache, "repo", /* commandAnalyzes= */ false);
+
+    letTimePass(entry, Duration.ofHours(23));
+    runGc(cache);
+    assertThat(entry.contentsDir().exists()).isTrue();
+
+    // Another query uses it.
+    cache.recordHit("repo", entry);
+    letTimePass(entry, Duration.ofHours(23));
+    runGc(cache);
+    assertThat(entry.contentsDir().exists()).isTrue();
+
+    letTimePass(entry, Duration.ofHours(2));
+    runGc(cache);
+    assertThat(entry.contentsDir().getParentDirectory().getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void gc_withoutMaxAge_keepsAnEntryThatOnlyQueriesUsed() throws Exception {
+    var cache = newCache();
+    CandidateRepo entry = fetchRepo(cache, "repo", /* commandAnalyzes= */ false);
+    letTimePass(entry, Duration.ofDays(2));
+
+    cache.createGcIdleTask(Duration.ZERO, Duration.ZERO).run();
+
+    assertThat(entry.contentsDir().exists()).isTrue();
+  }
+
+  @Test
+  public void gc_keepsAnEntryThatABuildFetchedForMaxAge() throws Exception {
+    var cache = newCache();
+    CandidateRepo entry = fetchRepo(cache, "repo", /* commandAnalyzes= */ true);
+    // A later query doesn't change that.
+    cache.setCommandAnalyzes(false);
+    cache.recordHit("repo", entry);
+    letTimePass(entry, Duration.ofDays(2));
+
+    runGc(cache);
+
+    assertThat(entry.contentsDir().exists()).isTrue();
+  }
+
+  @Test
+  public void gc_keepsAnEntryOfAQueryThatABuildUsedForMaxAge() throws Exception {
+    var cache = newCache();
+    CandidateRepo hitEntry = fetchRepo(cache, "hit", /* commandAnalyzes= */ false);
+    cache.setCommandAnalyzes(true);
+    cache.recordHit("hit", hitEntry);
+    letTimePass(hitEntry, Duration.ofDays(2));
+    runGc(cache);
+    assertThat(hitEntry.contentsDir().exists()).isTrue();
+
+    // A build of the same server uses the linked repo without looking it up again.
+    cache = newCache();
+    CandidateRepo linkedEntry = fetchRepo(cache, "linked", /* commandAnalyzes= */ false);
+    cache.setCommandAnalyzes(true);
+    cache.refreshEntriesUsedBy("linked"::equals);
+    letTimePass(linkedEntry, Duration.ofDays(2));
+    runGc(cache);
+    assertThat(linkedEntry.contentsDir().exists()).isTrue();
+  }
+
+  @Test
+  public void gc_keepsAnEntryOfAQueryThatAnotherBazelVersionUsedForMaxAge() throws Exception {
+    var cache = newCache();
+    CandidateRepo entry = fetchRepo(cache, "repo", /* commandAnalyzes= */ false);
+    letTimePass(entry, Duration.ofDays(2));
+    // A version that doesn't know the query-only file updates only the recorded inputs file.
+    entry.recordedInputsFile().setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
+
+    runGc(cache);
+    assertThat(entry.contentsDir().exists()).isTrue();
+
+    // A later query doesn't change that.
+    cache.recordHit("repo", entry);
+    letTimePass(entry, Duration.ofDays(2));
+    runGc(cache);
+    assertThat(entry.contentsDir().exists()).isTrue();
+  }
+
+  @Test
+  public void gc_keepsTheEntryABuildUsedInsteadOfANewerIdenticalOneOfAQuery() throws Exception {
+    var cache = newCache();
+    CandidateRepo builtEntry = fetchRepo(cache, "built", /* commandAnalyzes= */ true);
+    letTimePass(builtEntry, Duration.ofHours(1));
+    CandidateRepo queriedEntry = fetchRepo(cache, "queried", /* commandAnalyzes= */ false);
+
+    runGc(cache);
+
+    assertThat(queriedEntry.contentsDir().exists()).isFalse();
+    assertThat(builtEntry.contentsDir().exists()).isTrue();
+  }
 }
