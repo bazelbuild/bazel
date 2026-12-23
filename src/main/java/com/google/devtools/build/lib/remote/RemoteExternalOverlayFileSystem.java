@@ -1103,7 +1103,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
       // and returned by the base implementation of getFastDigest, which also correctly reports
       // errors such as EISDIR for paths that don't resolve to regular files. The base
       // implementation of getDigest would instead download the file contents to hash them.
-      return getFastDigest(path);
+      return getFastDigest(path).clone();
     }
   }
 }

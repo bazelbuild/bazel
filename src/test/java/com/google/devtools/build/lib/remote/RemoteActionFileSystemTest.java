@@ -498,44 +498,27 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
   }
 
   @Test
-  public void getDigest_fromInputArtifactData_forLocalArtifact() throws Exception {
+  public void getDigest_fromInputArtifactData(@TestParameter boolean remote) throws Exception {
     ActionInputMap inputs = new ActionInputMap(1);
-    Artifact artifact = createRemoteArtifact("file", "local contents", inputs);
-    PathFragment path = artifact.getPath().asFragment();
-    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
+    Artifact artifact =
+        remote
+            ? createRemoteArtifact("file", "contents", inputs)
+            : createLocalArtifact("file", "contents", inputs);
+    FileSystem actionFs = createActionFileSystem(inputs);
+    Path path = actionFs.getPath(artifact.getPath().asFragment());
 
-    // Verify that we don't fall back to a slow digest.
     reset(fs);
-    assertThat(actionFs.getFastDigest(path)).isEqualTo(getDigest("local contents"));
+    assertCallerOwnsDigest(path, getDigest("contents"));
     verify(fs, never()).getDigest(any());
-
-    assertThat(actionFs.getDigest(path)).isEqualTo(getDigest("local contents"));
-  }
-
-  @Test
-  public void getDigest_fromInputArtifactData_forRemoteArtifact() throws Exception {
-    ActionInputMap inputs = new ActionInputMap(1);
-    Artifact artifact = createRemoteArtifact("file", "remote contents", inputs);
-    PathFragment path = artifact.getPath().asFragment();
-    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
-
-    // Verify that we don't fall back to a slow digest.
-    reset(fs);
-    assertThat(actionFs.getFastDigest(path)).isEqualTo(getDigest("remote contents"));
-    verify(fs, never()).getDigest(any());
-
-    assertThat(actionFs.getDigest(path)).isEqualTo(getDigest("remote contents"));
   }
 
   @Test
   public void getDigest_fromRemoteOutputTree() throws Exception {
-    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem();
-    Artifact artifact = ActionsTestUtil.createArtifact(outputRoot, "out");
-    PathFragment path = artifact.getPath().asFragment();
-    injectRemoteFile(actionFs, artifact.getPath().asFragment(), "remote contents");
+    FileSystem actionFs = createActionFileSystem();
+    PathFragment path = getOutputPath("out");
+    injectRemoteFile(actionFs, path, "contents");
 
-    assertThat(actionFs.getFastDigest(path)).isEqualTo(getDigest("remote contents"));
-    assertThat(actionFs.getDigest(path)).isEqualTo(getDigest("remote contents"));
+    assertCallerOwnsDigest(actionFs.getPath(path), getDigest("contents"));
   }
 
   @Test
@@ -1320,6 +1303,16 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
       builder.putChild(child, childMeta);
     }
     return builder.build();
+  }
+
+  private static void assertCallerOwnsDigest(Path path, byte[] expected) throws IOException {
+    byte[] digest = path.getDigest();
+    assertThat(digest).isEqualTo(expected);
+
+    digest[0] ^= 1;
+
+    assertThat(path.getFastDigest()).isEqualTo(expected);
+    assertThat(path.getDigest()).isEqualTo(expected);
   }
 
   private byte[] getDigest(String content) {
