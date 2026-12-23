@@ -830,7 +830,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     map.put(
         FileSymlinkInfiniteExpansionUniquenessFunction.NAME,
         new FileSymlinkInfiniteExpansionUniquenessFunction());
-    map.put(SkyFunctions.FILE, new FileFunction(pkgLocator, directories, externalFilesHelper));
+    map.put(SkyFunctions.FILE, new FileFunction(pkgLocator, directories));
     map.put(SkyFunctions.DIRECTORY_LISTING, new DirectoryListingFunction());
     map.put(SkyFunctions.DIRECTORY_TREE_DIGEST, new DirectoryTreeDigestFunction());
     map.put(
@@ -4144,7 +4144,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       if (externalDirtinessChecker != null) {
         recordingDiffer.invalidate(
             externalFilesHelper.getExtraKeysToInvalidate(
-                externalDirtinessChecker.getDirtyExternalRepos(), eventHandler));
+                externalDirtinessChecker.getDirtyExternalRepos(),
+                externalDirtinessChecker.getDirtyLinkedRepos(),
+                eventHandler));
       }
       handleChangedFiles(
           diffPackageRootsUnderWhichToCheck,
