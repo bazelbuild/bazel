@@ -777,19 +777,15 @@ public abstract class RemoteOptions extends CommonRemoteOptions {
 
   public abstract void setMarkToolInputs(boolean value);
 
+  @Deprecated
   @Option(
       name = "experimental_remote_discard_merkle_trees",
       defaultValue = "true",
-      documentationCategory = OptionDocumentationCategory.REMOTE,
-      effectTags = {OptionEffectTag.UNKNOWN},
-      help =
-          "If set to true, discard in-memory copies of the input root's Merkle tree and associated "
-              + "input mappings during calls to GetActionResult() and Execute(). This reduces "
-              + "memory usage significantly, but does require Bazel to recompute them upon remote "
-              + "cache misses and retries.")
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.NO_OP},
+      metadataTags = {OptionMetadataTag.DEPRECATED},
+      help = "No-op. Kept here for backwards compatibility.")
   public abstract boolean getRemoteDiscardMerkleTrees();
-
-  public abstract void setRemoteDiscardMerkleTrees(boolean value);
 
   @Option(
       name = "experimental_circuit_breaker_strategy",
