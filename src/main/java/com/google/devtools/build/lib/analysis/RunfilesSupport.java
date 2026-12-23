@@ -523,7 +523,9 @@ public final class RunfilesSupport {
       boolean createSymlinks,
       Artifact inputManifest,
       @Nullable Artifact repoMappingManifest) {
-    // Compute the names of the runfiles directory and its MANIFEST file.
+    // SymlinkTreeAction links or copies inputManifest into the local runfiles directory.
+    boolean remotableManifest =
+        !createSymlinks && context.getConfiguration().remotableSourceManifestActions();
     context
         .getAnalysisEnvironment()
         .registerAction(
@@ -533,7 +535,7 @@ public final class RunfilesSupport {
                 inputManifest,
                 runfiles,
                 repoMappingManifest,
-                context.getConfiguration().remotableSourceManifestActions(),
+                remotableManifest,
                 context
                     .getConfiguration()
                     .getOptions()

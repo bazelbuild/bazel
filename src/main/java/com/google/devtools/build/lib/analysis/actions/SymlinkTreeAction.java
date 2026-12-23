@@ -48,7 +48,7 @@ import javax.annotation.Nullable;
 @Immutable
 public final class SymlinkTreeAction extends AbstractAction implements RichDataProducingAction {
 
-  private static final String GUID = "7a16371c-cd4a-494d-b622-963cd89f5212";
+  private static final String GUID = "0fb22826-e20c-4f16-8f8d-7239d7a8667a";
 
   private final Artifact inputManifest;
   private final Artifact outputManifest;

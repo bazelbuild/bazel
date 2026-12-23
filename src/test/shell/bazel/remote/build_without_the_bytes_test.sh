@@ -612,6 +612,25 @@ EOF
   || fail "Expected toplevel output bazel-bin/a/foo.txt to be downloaded"
 }
 
+function test_minimal_build_with_links_stages_readable_manifest() {
+  add_rules_shell MODULE.bazel
+  cat > BUILD <<'EOF'
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+sh_binary(name = "app", srcs = ["app.sh"], data = ["data.txt"])
+EOF
+  touch data.txt
+  echo '#!/bin/sh' > app.sh
+  chmod +x app.sh
+
+  bazel build --remote_executor="grpc://localhost:${worker_port}" \
+    --remote_download_minimal --file_write_strategy=remote \
+    --experimental_remotable_source_manifests --build_runfile_links \
+    //:app || fail "failed to build app"
+
+  local manifest="bazel-bin/app${EXE_EXT}.runfiles/MANIFEST"
+  grep -q '^_main/data[.]txt ' "$manifest" || fail "$manifest has no entry for data.txt"
+}
+
 function test_download_toplevel_test_rule() {
   # Test that using --remote_download_toplevel downloads test.log and test.xml
   # for a test or coverage command, but the test binary is only downloaded for
