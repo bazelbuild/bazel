@@ -31,7 +31,6 @@ import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Iterables;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
@@ -65,6 +64,7 @@ import io.reactivex.rxjava3.subjects.AsyncSubject;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
@@ -181,8 +181,38 @@ public class RemoteExecutionCache extends CombinedCache implements MerkleTreeUpl
       Map<Digest, Message> additionalInputs,
       boolean force)
       throws IOException, InterruptedException {
+    ensureTreePresent(context, merkleTree, additionalInputs, force).finish();
+  }
+
+  /**
+   * Finishes any uploads that need the tree before returning. If all its blobs are known to be
+   * present, only the action and command may remain. Otherwise, include them in the tree's
+   * FindMissingBlobs request to avoid a second round trip.
+   */
+  InputUpload ensureTreePresent(
+      RemoteActionExecutionContext context,
+      MerkleTree.Uploadable merkleTree,
+      Map<Digest, Message> additionalInputs,
+      boolean force)
+      throws IOException, InterruptedException {
+    var digests = new ArrayList<Digest>();
+    MerkleTree.Uploadable treeToUpload;
+    try (SilentCloseable c = Profiler.instance().profile("collect digests")) {
+      for (Digest digest : merkleTree.allDigests()) {
+        if (force || !Boolean.FALSE.equals(findMissingCache.getFinished(digest))) {
+          digests.add(digest);
+        }
+      }
+      treeToUpload = digests.isEmpty() ? null : merkleTree;
+      digests.addAll(additionalInputs.keySet());
+    }
+
     Flowable<TransferResult> uploads =
-        createUploadTasks(context, merkleTree, additionalInputs, force)
+        Flowable.fromIterable(digests)
+            .flatMapMaybe(
+                digest ->
+                    maybeCreateUploadTask(context, treeToUpload, additionalInputs, digest, force))
+            .collect(toImmutableList())
             .flatMapPublisher(
                 result ->
                     Flowable.using(
@@ -198,16 +228,29 @@ public class RemoteExecutionCache extends CombinedCache implements MerkleTreeUpl
                             }
                           }
                         }));
+    var upload = new InputUpload(mergeBulkTransfer(uploads));
+    if (treeToUpload == null) {
+      return upload;
+    }
+    upload.finish();
+    return InputUpload.DONE;
+  }
 
-    try {
-      mergeBulkTransfer(uploads).blockingAwait();
-    } catch (RuntimeException e) {
-      Throwable cause = e.getCause();
-      if (cause != null) {
-        Throwables.throwIfInstanceOf(cause, InterruptedException.class);
-        Throwables.throwIfInstanceOf(cause, IOException.class);
+  /** An upload that can be finished after releasing the input-tree permit. */
+  record InputUpload(Completable work) {
+    static final InputUpload DONE = new InputUpload(Completable.complete());
+
+    void finish() throws IOException, InterruptedException {
+      try {
+        work.blockingAwait();
+      } catch (RuntimeException e) {
+        Throwable cause = e.getCause();
+        if (cause != null) {
+          Throwables.throwIfInstanceOf(cause, InterruptedException.class);
+          Throwables.throwIfInstanceOf(cause, IOException.class);
+        }
+        throw e;
       }
-      throw e;
     }
   }
 
@@ -267,14 +310,15 @@ public class RemoteExecutionCache extends CombinedCache implements MerkleTreeUpl
   private ListenableFuture<Void> uploadBlob(
       RemoteActionExecutionContext context,
       Digest digest,
-      MerkleTree.Uploadable merkleTree,
+      @Nullable MerkleTree.Uploadable merkleTree,
       Map<Digest, Message> additionalInputs,
       boolean force) {
-    var upload = merkleTree.upload(this, context, digest, force);
-    if (upload.isPresent()) {
-      return upload.get();
+    if (merkleTree != null) {
+      var upload = merkleTree.upload(this, context, digest, force);
+      if (upload.isPresent()) {
+        return upload.get();
+      }
     }
-
     Message message = additionalInputs.get(digest);
     if (message != null) {
       return remoteCacheClient.uploadBlob(context, digest, message.toByteString(), force);
@@ -294,29 +338,9 @@ public class RemoteExecutionCache extends CombinedCache implements MerkleTreeUpl
     Completable completion;
   }
 
-  private Single<List<UploadTask>> createUploadTasks(
-      RemoteActionExecutionContext context,
-      MerkleTree.Uploadable merkleTree,
-      Map<Digest, Message> additionalInputs,
-      boolean force) {
-    var allDigests = Iterables.concat(merkleTree.allDigests(), additionalInputs.keySet());
-    if (Iterables.isEmpty(allDigests)) {
-      return Single.just(ImmutableList.of());
-    }
-    return Single.using(
-        () -> Profiler.instance().profile("collect digests"),
-        ignored ->
-            Flowable.fromIterable(allDigests)
-                .flatMapMaybe(
-                    digest ->
-                        maybeCreateUploadTask(context, merkleTree, additionalInputs, digest, force))
-                .collect(toImmutableList()),
-        SilentCloseable::close);
-  }
-
   private Maybe<UploadTask> maybeCreateUploadTask(
       RemoteActionExecutionContext context,
-      MerkleTree.Uploadable merkleTree,
+      @Nullable MerkleTree.Uploadable merkleTree,
       Map<Digest, Message> additionalInputs,
       Digest digest,
       boolean force) {

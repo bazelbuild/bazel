@@ -2115,16 +2115,20 @@ public class RemoteExecutionService {
     checkState(!shutdown.get(), "shutdown");
     checkState(mayBeExecutedRemotely(action.getSpawn()), "spawn can't be executed remotely");
 
+    // Return from the frame holding the temporary tree before waiting on a command-only upload.
+    // When Merkle-tree discarding is disabled, RemoteAction continues to own its original tree.
+    uploadInputTree(action, force).finish();
+  }
+
+  private RemoteExecutionCache.InputUpload uploadInputTree(RemoteAction action, boolean force)
+      throws IOException, ExecException, InterruptedException {
     RemoteExecutionCache remoteExecutionCache = (RemoteExecutionCache) combinedCache;
     // Upload the command and all the inputs into the remote cache.
     Map<Digest, Message> additionalInputs = Maps.newHashMapWithExpectedSize(2);
     additionalInputs.put(action.getActionKey().digest(), action.getAction());
     additionalInputs.put(action.getCommandHash(), action.getCommand());
 
-    // As uploading depends on having the full input root in memory, limit
-    // concurrency. This prevents memory exhaustion. We assume that
-    // ensureInputsPresent() provides enough parallelism to saturate the
-    // network connection.
+    // Limit concurrency while an upload still needs the input tree.
     maybeAcquire(inputUploadSemaphore, ProfilerTask.UPLOAD_TIME);
     try {
       MerkleTree.Uploadable merkleTree;
@@ -2149,7 +2153,7 @@ public class RemoteExecutionService {
                         : MerkleTreeComputer.BlobPolicy.KEEP);
       }
 
-      remoteExecutionCache.ensureInputsPresent(
+      return remoteExecutionCache.ensureTreePresent(
           action
               .getRemoteActionExecutionContext()
               .withWriteCachePolicy(CachePolicy.REMOTE_CACHE_ONLY), // Only upload to remote cache
