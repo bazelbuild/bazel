@@ -379,9 +379,8 @@ public final class BuildConfigurationKeyProducer<C>
       BuildOptions transitionedOptions,
       BuildOptions baselineConfiguration,
       @Nullable Label label) {
-    boolean flagsChanged = false;
     boolean allFeatureFlagValuesArePresent = allFeatureFlagValuesArePresent(transitionedOptions);
-    BuildOptions.Builder optionsBuilder = transitionedOptions.toBuilder();
+    BuildOptions.Builder optionsBuilder = null;
     for (Map.Entry<Label, Object> flagEntry : transitionedOptions.getStarlarkOptions().entrySet()) {
       Object flagValue = flagEntry.getValue();
       if (flagValue == FeatureFlagValue.UnknownValue.INSTANCE) {
@@ -404,17 +403,19 @@ public final class BuildConfigurationKeyProducer<C>
         }
         if (!Objects.equals(flagValue, baselineValue)
             && !isInScope(label, scope.scopeDefinition())) {
+          if (optionsBuilder == null) {
+            optionsBuilder = transitionedOptions.toBuilder();
+          }
           if (baselineValue == null) {
             optionsBuilder.removeStarlarkOption(flagLabel);
           } else {
             optionsBuilder.addStarlarkOption(flagLabel, baselineValue);
           }
-          flagsChanged = true;
         }
       }
     }
 
-    if (!flagsChanged) {
+    if (optionsBuilder == null) {
       return transitionedOptions;
     }
 
