@@ -1261,35 +1261,12 @@ public final class SkyframeActionExecutor {
           try (SilentCloseable outerLock =
               rewoundActionSynchronizer.enterActionPreparation(action, wasRewound)) {
             if (actionFileSystemType().shouldDoEagerActionPrep()) {
-              try (SilentCloseable d =
-                  Profiler.instance().profile(ProfilerTask.INFO, "action.prepare")) {
-                // This call generally deletes any files at locations that are declared outputs of
-                // the action, although some actions perform additional work, while others
-                // intentionally keep previous outputs in place.
-                action.prepare(
-                    actionExecutionContext.getExecRoot(),
-                    actionExecutionContext.getPathResolver(),
-                    outputService.bulkDeleter(),
-                    useArchivedTreeArtifacts(action));
-              } catch (IOException e) {
-                logger.atWarning().withCause(e).log(
-                    "failed to delete output files before executing action: '%s'", action);
-                throw toActionExecutionException(
-                    "failed to delete output files before executing action",
-                    e,
-                    action,
-                    null,
-                    Code.ACTION_OUTPUTS_DELETION_FAILURE);
-              }
+              prepareLocalOutputs(action, actionExecutionContext);
             }
 
             if (actionFileSystemType().inMemoryFileSystem()) {
-              // There's nothing to delete when the action file system is used, but we must ensure
-              // that the output directories for stdout and stderr exist.
               setupActionFsFileOutErr(actionExecutionContext.getFileOutErr(), action);
               createActionFsOutputDirectories(action, actionExecutionContext.getPathResolver());
-            } else {
-              createOutputDirectories(action);
             }
 
             try (SilentCloseable innerLock =
@@ -1604,11 +1581,6 @@ public final class SkyframeActionExecutor {
     }
   }
 
-  /**
-   * Create output directories for an ActionFS. The action-local filesystem starts empty, so we
-   * expect the output directory creation to always succeed. There can be no interference from state
-   * left behind by prior builds or other actions intra-build.
-   */
   private void createActionFsOutputDirectories(
       Action action, ArtifactPathResolver artifactPathResolver) throws ActionExecutionException {
     try {
@@ -1625,9 +1597,27 @@ public final class SkyframeActionExecutor {
     }
   }
 
-  private void createOutputDirectories(Action action) throws ActionExecutionException {
+  private void prepareLocalOutputs(Action action, ActionExecutionContext actionExecutionContext)
+      throws ActionExecutionException, InterruptedException {
     try {
-      outputDirectoryHelper.createOutputDirectories(action.getOutputs());
+      var outputs = action.getOutputs();
+      boolean includeArchives = useArchivedTreeArtifacts(action);
+      boolean hasTreeOutputs =
+          outputDirectoryHelper.createOutputParentDirectories(
+              includeArchives ? Artifact.includingArchivedTreeArtifacts(outputs) : outputs);
+      try (SilentCloseable d = Profiler.instance().profile(ProfilerTask.INFO, "action.prepare")) {
+        // This call generally deletes any files at locations that are declared outputs of
+        // the action, although some actions perform additional work, while others
+        // intentionally keep previous outputs in place.
+        action.prepare(
+            actionExecutionContext.getExecRoot(),
+            actionExecutionContext.getPathResolver(),
+            outputService.bulkDeleter(),
+            includeArchives);
+      }
+      if (hasTreeOutputs && !actionFileSystemType().inMemoryFileSystem()) {
+        outputDirectoryHelper.createTreeArtifactDirectories(outputs);
+      }
     } catch (CreateOutputDirectoryException e) {
       throw toActionExecutionException(
           String.format(
@@ -1636,6 +1626,15 @@ public final class SkyframeActionExecutor {
           action,
           /* actionOutput= */ null,
           Code.ACTION_OUTPUT_DIRECTORY_CREATION_FAILURE);
+    } catch (IOException e) {
+      logger.atWarning().withCause(e).log(
+          "failed to delete output files before executing action: '%s'", action);
+      throw toActionExecutionException(
+          "failed to delete output files before executing action",
+          e,
+          action,
+          null,
+          Code.ACTION_OUTPUTS_DELETION_FAILURE);
     }
   }
 
