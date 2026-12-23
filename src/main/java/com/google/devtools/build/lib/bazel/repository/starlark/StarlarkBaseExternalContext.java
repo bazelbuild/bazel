@@ -421,7 +421,11 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
         throw new EvalException(e);
       }
     }
-    return headers.buildOrThrow();
+    // Don't use buildOrThrow(): distinct URL strings (e.g., differing only in scheme/host case or
+    // an empty port) can parse to equal URI keys, and buildOrThrow()'s IllegalArgumentException
+    // includes the formatted Authorization header values in its message. Keep the last entry with
+    // buildKeepingLast() to match UrlRewriter.updateAuthHeaders.
+    return headers.buildKeepingLast();
   }
 
   private static Map<String, Dict<?, ?>> getAuthContents(Dict<?, ?> x, String what)
