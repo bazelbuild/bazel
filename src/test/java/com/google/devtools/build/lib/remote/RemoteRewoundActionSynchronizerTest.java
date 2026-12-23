@@ -32,6 +32,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
+import com.google.devtools.build.lib.actions.ActionInputMap;
 import com.google.devtools.build.lib.actions.ActionLookupData;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.ActionLookupValue;
@@ -437,10 +438,7 @@ public final class RemoteRewoundActionSynchronizerTest {
     runfile.setGeneratingActionKey(ActionLookupData.create(owner, 0));
     Action producer = newAction(ImmutableList.of(runfile), ImmutableList.of());
     mockActions(owner, ImmutableList.of(producer));
-    InputMetadataProvider metadataProvider =
-        mockTopLevelMetadataProvider(
-            /* runfiles= */ ImmutableList.of(runfile),
-            /* remoteArtifacts= */ ImmutableList.of(runfile));
+    InputMetadataProvider metadataProvider = topLevelMetadataProvider(runfile);
     when(actionInputFetcher.prefetchFiles(any(), any(), any(), any(), any(), any()))
         .thenReturn(immediateVoidFuture());
     RemoteImportantOutputHandler handler = newImportantOutputHandler(runfile);
@@ -481,10 +479,7 @@ public final class RemoteRewoundActionSynchronizerTest {
     Action unrelatedProducer = newAction(ImmutableList.of(unrelated), ImmutableList.of());
     mockActions(
         owner, ImmutableList.of(importantOutputProducer, runfileProducer, unrelatedProducer));
-    InputMetadataProvider metadataProvider =
-        mockTopLevelMetadataProvider(
-            /* runfiles= */ ImmutableList.of(runfile),
-            /* remoteArtifacts= */ ImmutableList.of(importantOutput, runfile));
+    InputMetadataProvider metadataProvider = topLevelMetadataProvider(runfile, importantOutput);
     // The processing holds its locks while the download is pending.
     SettableFuture<Void> download = SettableFuture.create();
     when(actionInputFetcher.prefetchFiles(any(), any(), any(), any(), any(), any()))
@@ -1161,23 +1156,29 @@ public final class RemoteRewoundActionSynchronizerTest {
     when(graph.getValue(owner)).thenReturn(ownerValue);
   }
 
-  /**
-   * Returns a metadata provider that, just like the one {@code CompletionFunction} passes to the
-   * {@link RemoteImportantOutputHandler}, provides a runfiles tree containing the given runfiles
-   * and remote metadata for the given artifacts.
-   */
-  private static InputMetadataProvider mockTopLevelMetadataProvider(
-      ImmutableList<Artifact> runfiles, ImmutableList<Artifact> remoteArtifacts) throws Exception {
-    RunfilesTree runfilesTree = mock(RunfilesTree.class);
-    when(runfilesTree.getArtifacts())
-        .thenReturn(NestedSetBuilder.wrap(Order.STABLE_ORDER, runfiles));
-    InputMetadataProvider metadataProvider = mock(InputMetadataProvider.class);
-    when(metadataProvider.getRunfilesTrees()).thenReturn(ImmutableList.of(runfilesTree));
-    FileArtifactValue remoteMetadata = FileArtifactValue.createForRemoteFile(new byte[32], 1, 1);
-    for (Artifact artifact : remoteArtifacts) {
-      when(metadataProvider.getInputMetadata(artifact)).thenReturn(remoteMetadata);
+  private static InputMetadataProvider topLevelMetadataProvider(
+      Artifact runfile, Artifact... otherOutputs) {
+    var metadata = FileArtifactValue.createForRemoteFile(new byte[32], 1, 1);
+    var inputs = new ActionInputMap(2 + otherOutputs.length);
+    inputs.put(runfile, metadata);
+    for (Artifact artifact : otherOutputs) {
+      inputs.put(artifact, metadata);
     }
-    return metadataProvider;
+    var treeArtifact =
+        ActionsTestUtil.createRunfilesArtifact(runfile.getRoot(), "out/app.runfiles");
+    RunfilesTree tree = mock(RunfilesTree.class);
+    when(tree.getExecPath()).thenReturn(treeArtifact.getExecPath());
+    inputs.putRunfilesMetadata(
+        treeArtifact,
+        new RunfilesArtifactValue(
+            tree,
+            ImmutableList.of(runfile),
+            ImmutableList.of(metadata),
+            ImmutableList.of(),
+            ImmutableList.of(),
+            ImmutableList.of(),
+            ImmutableList.of()));
+    return inputs;
   }
 
   /**
