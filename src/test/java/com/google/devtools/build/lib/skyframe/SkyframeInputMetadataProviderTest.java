@@ -45,6 +45,27 @@ import org.junit.runners.JUnit4;
 
 @RunWith(JUnit4.class)
 public class SkyframeInputMetadataProviderTest extends FoundationTestCase {
+  @Test
+  public void workspaceStatusDiscoveryReadsFileMetadataFromArtifactKey() throws Exception {
+    var owner = WorkspaceStatusValue.BUILD_INFO_KEY;
+    var stableStatus =
+        DerivedArtifact.create(
+            ArtifactRoot.asDerivedRoot(root.asPath(), RootType.OUTPUT, "out"),
+            PathFragment.create("out/stable-status.txt"),
+            owner);
+    stableStatus.setGeneratingActionKey(ActionLookupData.createUnshareable(owner, 0));
+    var metadata = FileArtifactValue.createForVirtualActionInput(new byte[] {42}, 1);
+    var evaluator = mock(MemoizingEvaluator.class);
+    when(evaluator.getExistingValue(stableStatus)).thenReturn(metadata);
+
+    var provider =
+        new SkyframeInputMetadataProvider(
+            evaluator, new StaticInputMetadataProvider(ImmutableMap.of()), "out");
+    try (var unused = provider.withSkyframeAllowed(mock(SkyFunction.Environment.class))) {
+      assertThat(provider.getInputMetadataChecked(stableStatus)).isSameInstanceAs(metadata);
+    }
+  }
+
   // The behavior this test verifies (that SkyValues are memoized over multiple restarts) is not
   // actually necessary for the SkyframeInputMetadataProvider, but only due to a pretty brittle
   // combination of happenstances: action rewinding may remove a value from the graph at any time
