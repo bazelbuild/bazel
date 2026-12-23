@@ -56,6 +56,7 @@ import com.google.devtools.build.lib.packages.Provider;
 import com.google.devtools.build.lib.packages.TargetUtils;
 import com.google.devtools.build.lib.packages.Type;
 import com.google.devtools.build.lib.packages.Type.LabelClass;
+import com.google.devtools.build.lib.skyframe.IncrementalArtifactConflictFinder;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -297,9 +298,10 @@ public final class RuleConfiguredTargetBuilder {
       return null;
     }
 
-    if (ruleContext.getConflictFinder() != null) {
+    IncrementalArtifactConflictFinder conflictFinder = ruleContext.getConflictFinder();
+    if (conflictFinder != null) {
       for (ActionAnalysisMetadata action : actions) {
-        ruleContext.getConflictFinder().conflictCheckPerAction(action);
+        conflictFinder.conflictCheckPerAction(action);
       }
     }
     return new RuleConfiguredTarget(ruleContext, providers, actions);

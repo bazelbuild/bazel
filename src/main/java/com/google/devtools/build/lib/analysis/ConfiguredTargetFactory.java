@@ -786,9 +786,10 @@ public final class ConfiguredTargetFactory {
             aspect.getParameters(),
             ruleClassProvider.getToolsRepository());
 
-    if (ruleContext.getConflictFinder() != null && configuredAspect != null) {
+    IncrementalArtifactConflictFinder conflictFinder = ruleContext.getConflictFinder();
+    if (conflictFinder != null && configuredAspect != null) {
       for (ActionAnalysisMetadata action : configuredAspect.getActions()) {
-        ruleContext.getConflictFinder().conflictCheckPerAction(action);
+        conflictFinder.conflictCheckPerAction(action);
       }
     }
     if (configuredAspect == null) {
