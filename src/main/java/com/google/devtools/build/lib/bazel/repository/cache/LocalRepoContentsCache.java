@@ -33,6 +33,7 @@ import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -72,9 +73,9 @@ public final class LocalRepoContentsCache {
    * <p>Since deleting entire directories could take a bit of time, we create a trash directory
    * where we move the garbage directories to (which should be very fast). Then we can delete this
    * trash directory altogether at the end. This makes the GC process safe against being interrupted
-   * in the middle (any undeleted trash will get deleted by the next GC). Also be sure to name this
-   * trashDir something that couldn't ever be a predeclared inputs hash (starting with an underscore
-   * should suffice).
+   * in the middle (any undeleted trash is the first thing the next GC deletes). Also be sure to
+   * name this trashDir something that couldn't ever be a predeclared inputs hash (starting with an
+   * underscore should suffice).
    */
   public static final String TRASH_PATH = "_trash";
 
@@ -226,21 +227,21 @@ public final class LocalRepoContentsCache {
       public void run() throws InterruptedException, IdleTaskException {
         try {
           Preconditions.checkState(path != null);
-          runGc(maxAge);
-          // Another server may stage the marker file of a repo in the trash dir while moving the
-          // repo into the cache, which only requires the shared lock. Trash entries have unique
-          // names, so deleting only those listed under the exclusive lock leaves such a marker
-          // file alone.
-          Collection<Path> trashEntries;
-          try (var lock = FileSystemLock.tryGet(path.getRelative(LOCK_PATH), LockMode.EXCLUSIVE)) {
-            trashEntries = path.getChild(TRASH_PATH).getDirectoryEntries();
-          }
-          for (Path trashEntry : trashEntries) {
-            if (Thread.interrupted()) {
-              throw new InterruptedException();
+          // Going through all entries can take a while and a new command interrupts it. Delete what
+          // an interrupted run moved to the trash first, so that a server that is never idle for
+          // long enough to finish still frees disk space.
+          IOException leftoverFailure = deleteTrash(listTrash());
+          // A leftover may stay undeletable, for example if it belongs to another user of a shared
+          // cache. Report that only at the end, so that it doesn't stop every later run.
+          try {
+            throwIfFailed(deleteTrash(runGc(maxAge)));
+          } catch (IOException e) {
+            if (leftoverFailure != null) {
+              e.addSuppressed(leftoverFailure);
             }
-            trashEntry.deleteTree();
+            throw e;
           }
+          throwIfFailed(leftoverFailure);
         } catch (IOException e) {
           throw new IdleTaskException(e);
         }
@@ -248,13 +249,56 @@ public final class LocalRepoContentsCache {
     };
   }
 
-  private void runGc(Duration maxAge) throws InterruptedException, IOException {
+  private Collection<Path> listTrash() throws InterruptedException, IOException {
+    Path trashDir = ensureTrashDir();
+    // Another server may stage the marker file of a repo in the trash dir while moving the repo
+    // into the cache, which only requires the shared lock. Trash entries have unique names, so
+    // deleting only those listed under the exclusive lock leaves such a marker file alone.
+    try (var lock = FileSystemLock.tryGet(path.getRelative(LOCK_PATH), LockMode.EXCLUSIVE)) {
+      return trashDir.getDirectoryEntries();
+    }
+  }
+
+  private static void throwIfFailed(@Nullable IOException failure) throws IOException {
+    if (failure != null) {
+      throw failure;
+    }
+  }
+
+  /**
+   * Deletes all given entries it can. Returns the first failure, with the others as suppressed
+   * exceptions, or null if there was none.
+   */
+  @Nullable
+  private static IOException deleteTrash(Collection<Path> trashEntries)
+      throws InterruptedException {
+    IOException failure = null;
+    for (Path trashEntry : trashEntries) {
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      try {
+        trashEntry.deleteTree();
+      } catch (IOException e) {
+        if (failure == null) {
+          failure = e;
+        } else {
+          failure.addSuppressed(e);
+        }
+      }
+    }
+    return failure;
+  }
+
+  /** Moves garbage to the trash dir and returns the paths of what it moved there. */
+  private Collection<Path> runGc(Duration maxAge) throws InterruptedException, IOException {
     path.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
     Instant cutoff =
         maxAge.isZero()
             ? Instant.MIN
             : Instant.ofEpochSecond(0, path.getLastModifiedTimeNanos()).minus(maxAge);
     Path trashDir = ensureTrashDir();
+    var trashed = new ArrayList<Path>();
     HashFunction sha256 = DigestHashFunction.SHA256.getHashFunction();
 
     for (Dirent dirent : path.readdir(Symlinks.NOFOLLOW)) {
@@ -290,11 +334,14 @@ public final class LocalRepoContentsCache {
             recordedInputsFile.delete();
             var repoDir = CandidateRepo.fromRecordedInputsFile(recordedInputsFile).contentsDir;
             // Use a UUID to avoid clashes.
-            repoDir.renameTo(trashDir.getChild(UUID.randomUUID().toString()));
+            Path trashEntry = trashDir.getChild(UUID.randomUUID().toString());
+            repoDir.renameTo(trashEntry);
+            trashed.add(trashEntry);
           }
         }
       }
     }
+    return trashed;
   }
 
   private static long getLastModifiedTimeOrZero(Path path) {
