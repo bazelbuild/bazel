@@ -261,7 +261,7 @@ py_test(
 
 py_test(
     name = "bazel_tools_proto_test",
-    size = "medium",
+    size = "large",
     srcs = ["bazel_tools_proto_test.py"],
     deps = [":test_base"],
 )

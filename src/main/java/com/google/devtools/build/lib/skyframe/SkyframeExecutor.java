@@ -481,11 +481,13 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   // This is set once every build and set to null at the end of each.
   @Nullable private Supplier<Boolean> mergedSkyframeAnalysisExecutionSupplier;
 
-  // Reset after each build.
-  @Nullable private IncrementalArtifactConflictFinder incrementalArtifactConflictFinder;
+  // Reset after each build. Volatile because Skymeld clears this on a worker thread when analysis
+  // finishes while other worker threads may still read it.
+  @Nullable private volatile IncrementalArtifactConflictFinder incrementalArtifactConflictFinder;
 
-  // Reset after each build.
-  private ConflictCheckingMode conflictCheckingModeInThisBuild = NONE;
+  // Reset after each build. Volatile because Skymeld resets this to NONE on a worker thread when
+  // analysis finishes while other worker threads may still read it.
+  private volatile ConflictCheckingMode conflictCheckingModeInThisBuild = NONE;
   private ConsumedArtifactsTracker consumedArtifactsTracker;
   // end: Skymeld-only
 
@@ -2903,13 +2905,13 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
   /** Clear the incremental conflict finding states to save memory. */
   public void clearIncrementalArtifactConflictFindingStates() {
+    conflictCheckingModeInThisBuild = NONE;
     // Create a local ref for shutting down, in case there's a race.
     IncrementalArtifactConflictFinder localRef = incrementalArtifactConflictFinder;
+    incrementalArtifactConflictFinder = null;
     if (localRef != null) {
       localRef.shutdown();
     }
-    incrementalArtifactConflictFinder = null;
-    conflictCheckingModeInThisBuild = NONE;
   }
 
   @Nullable
