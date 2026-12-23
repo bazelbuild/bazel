@@ -431,7 +431,9 @@ public final class SimpleLogHandler extends Handler {
     try {
       String message = getFormatter().format(record);
       openOutputIfNeeded();
-      output.write(message);
+      if (output.isOpen()) {
+        output.write(message);
+      }
     } catch (Exception e) {
       reportError(null, e, ErrorManager.WRITE_FAILURE);
       // Failing to log is non-fatal. Continue to try to rotate the log if necessary, which may fix
@@ -442,7 +444,7 @@ public final class SimpleLogHandler extends Handler {
     }
 
     try {
-      if (rotateLimitBytes > 0) {
+      if (rotateLimitBytes > 0 && output.isOpen()) {
         output.closeIfByteCountAtleast(rotateLimitBytes);
         openOutputIfNeeded();
       }

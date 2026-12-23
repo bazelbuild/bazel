@@ -17,6 +17,12 @@ package com.google.devtools.build.lib.util;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.only;
+import static org.mockito.Mockito.verify;
 
 import com.google.common.base.Strings;
 import com.google.devtools.build.lib.util.SimpleLogHandler.HandlerQuerier;
@@ -40,6 +46,7 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.Optional;
 import java.util.TimeZone;
+import java.util.logging.ErrorManager;
 import java.util.logging.FileHandler;
 import java.util.logging.Formatter;
 import java.util.logging.Level;
@@ -329,6 +336,31 @@ public final class SimpleLogHandlerTest {
     handler.close();
 
     assertThat(Files.size(logPath.get())).isGreaterThan(0L);
+  }
+
+  @Test
+  public void failedOpenWithRotationEnabled_recoversOnNextPublish() throws Exception {
+    Path blockedDirectory = tmp.newFile().toPath();
+    SimpleLogHandler handler =
+        SimpleLogHandler.builder()
+            .setPrefix(blockedDirectory.resolve("log").toString())
+            .setRotateLimitBytes(1024)
+            .build();
+    ErrorManager errors = mock(ErrorManager.class);
+    handler.setErrorManager(errors);
+    try {
+      handler.publish(new LogRecord(Level.SEVERE, "directory blocked"));
+      verify(errors, only())
+          .error(anyString(), isA(IOException.class), eq(ErrorManager.OPEN_FAILURE));
+
+      Files.delete(blockedDirectory);
+      handler.publish(new LogRecord(Level.SEVERE, "directory available"));
+      handler.flush();
+      Path log = handler.getCurrentLogFilePath().orElseThrow();
+      assertThat(Files.readString(log)).contains("directory available");
+    } finally {
+      handler.close();
+    }
   }
 
   @Test
