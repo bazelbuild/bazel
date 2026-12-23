@@ -429,7 +429,7 @@ public final class RunfilesSupport {
     PathFragment relativePath = owningExecutable.getOutputDirRelativePath();
     String basename = relativePath.getBaseName();
     PathFragment inputManifestPath = relativePath.replaceName(basename + INPUT_MANIFEST_EXT);
-    return context.getDerivedArtifact(inputManifestPath, context.getBinDirectory());
+    return context.getDerivedArtifact(inputManifestPath, owningExecutable.getRoot());
   }
 
   /**
@@ -550,7 +550,7 @@ public final class RunfilesSupport {
 
     BuildConfigurationValue config = context.getConfiguration();
     Artifact outputManifest =
-        context.getDerivedArtifact(outputManifestPath, context.getBinDirectory());
+        context.getDerivedArtifact(outputManifestPath, runfilesTreeArtifact.getRoot());
     context
         .getAnalysisEnvironment()
         .registerAction(
@@ -597,7 +597,7 @@ public final class RunfilesSupport {
     PathFragment manifestPath =
         rootRelativePath.replaceName(rootRelativePath.getBaseName() + ".symlink_tree_manifest");
     Artifact inputManifest =
-        ruleContext.getDerivedArtifact(manifestPath, ruleContext.getBinDirectory());
+        ruleContext.getDerivedArtifact(manifestPath, runfilesTreeArtifact.getRoot());
     Artifact runfilesManifest =
         createRunfilesAction(
             ruleContext, runfiles, runfilesTreeArtifact, buildRunfilesLinks, inputManifest, null);

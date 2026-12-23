@@ -301,6 +301,7 @@ java_library(
         ":precomputed_value",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
+        "//src/main/java/com/google/devtools/build/lib/analysis/actions:symlink_tree_action",
         "//src/main/java/com/google/devtools/build/lib/concurrent",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
