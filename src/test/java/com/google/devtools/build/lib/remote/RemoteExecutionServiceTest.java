@@ -307,6 +307,60 @@ public class RemoteExecutionServiceTest {
   }
 
   @Test
+  public void buildRemoteAction_interruptedWhileAnotherThreadAsksForCapabilities_throws()
+      throws Exception {
+    var requested = new CountDownLatch(1);
+    var mayAnswer = new CountDownLatch(1);
+    when(executor.getServerCapabilities())
+        .thenAnswer(
+            _ -> {
+              requested.countDown();
+              mayAnswer.await();
+              return remoteExecutorCapabilities;
+            });
+    RemoteExecutionService service = newRemoteExecutionService();
+    Spawn firstSpawn = newSpawn(ImmutableMap.of(), ImmutableSet.of());
+    // The platform is only read after the Merkle tree has been built, whose computation can be
+    // interrupted, too, and right before the capabilities are needed.
+    var platformRead = new CountDownLatch(1);
+    Spawn secondSpawn = spy(newSpawn(ImmutableMap.of(), ImmutableSet.of()));
+    doAnswer(
+            invocation -> {
+              platformRead.countDown();
+              return invocation.callRealMethod();
+            })
+        .when(secondSpawn)
+        .getExecutionPlatform();
+    var first =
+        new TestThread(
+            () -> {
+              var unused =
+                  service.buildRemoteAction(firstSpawn, newSpawnExecutionContext(firstSpawn));
+            });
+    var second =
+        new TestThread(
+            () ->
+                assertThrows(
+                    InterruptedException.class,
+                    () ->
+                        service.buildRemoteAction(
+                            secondSpawn, newSpawnExecutionContext(secondSpawn))));
+
+    first.start();
+    requested.await();
+    try {
+      second.start();
+      platformRead.await();
+      second.interrupt();
+
+      second.joinAndAssertState(SECONDS.toMillis(30));
+    } finally {
+      mayAnswer.countDown();
+    }
+    first.joinAndAssertState(WAIT_TIMEOUT_MILLISECONDS);
+  }
+
+  @Test
   public void buildRemoteAction_withRegularFileAsOutput() throws Exception {
     PathFragment execPath = execRoot.getRelative("path/to/tree").asFragment();
     Spawn spawn =

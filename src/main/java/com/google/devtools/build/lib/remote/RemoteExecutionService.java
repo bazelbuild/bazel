@@ -160,9 +160,11 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
+import javax.annotation.concurrent.GuardedBy;
 
 /**
  * A layer between spawn execution and remote execution exposing primitive operations for remote
@@ -211,6 +213,12 @@ public class RemoteExecutionService {
   @Nullable private final Scrubber scrubber;
   private final Set<Digest> knownMissingCasDigests;
   private final Predicate<ActionAnalysisMetadata> wasRewound;
+
+  /**
+   * Held while {@link #useOutputPaths} is initialized. Not a monitor, as a thread that waits for
+   * another thread's request for the capabilities must be interruptible, too.
+   */
+  private final ReentrantLock useOutputPathsLock = new ReentrantLock();
 
   private Boolean useOutputPaths;
 
@@ -470,12 +478,18 @@ public class RemoteExecutionService {
 
   private boolean useOutputPaths() throws InterruptedException {
     if (this.useOutputPaths == null) {
-      initUseOutputPaths();
+      useOutputPathsLock.lockInterruptibly();
+      try {
+        initUseOutputPaths();
+      } finally {
+        useOutputPathsLock.unlock();
+      }
     }
     return this.useOutputPaths;
   }
 
-  private synchronized void initUseOutputPaths() throws InterruptedException {
+  @GuardedBy("useOutputPathsLock")
+  private void initUseOutputPaths() throws InterruptedException {
     // If this has already been initialized, return
     if (this.useOutputPaths != null) {
       return;
