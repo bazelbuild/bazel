@@ -4241,11 +4241,17 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       throws InterruptedException, AbruptExitException {
 
     ExternalFilesKnowledge externalFilesKnowledge = externalFilesHelper.getExternalFilesKnowledge();
+    EnumSet<FileType> fileTypesToCheck = EnumSet.noneOf(FileType.class);
+    if (checkExternalOtherFiles && !externalFilesKnowledge.trackedPaths.isEmpty()) {
+      fileTypesToCheck.add(FileType.EXTERNAL_OTHER);
+    }
+    if (checkOutputFiles) {
+      fileTypesToCheck.add(FileType.OUTPUT);
+    }
     if (!pathEntriesWithoutDiffInformation.isEmpty()
-        || (checkOutputFiles && externalFilesKnowledge.anyOutputFilesSeen)
         || (checkExternalRepositoryFiles && allowExternalRepositories)
         || (checkExternalRepositoryFiles && externalFilesKnowledge.anyFilesInExternalReposSeen)
-        || (checkExternalOtherFiles && externalFilesKnowledge.tooManyExternalOtherFilesSeen)) {
+        || (!fileTypesToCheck.isEmpty() && externalFilesKnowledge.exceedsTrackingLimit())) {
       // We freshly compute knowledge of the presence of external files in the skyframe graph. We
       // use a fresh ExternalFilesHelper instance and only set the real instance's knowledge *after*
       // we are done with the graph scan, lest an interrupt during the graph scan causes us to
@@ -4269,7 +4275,6 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       Set<Root> diffPackageRootsUnderWhichToCheck =
           getDiffPackageRootsUnderWhichToCheck(pathEntriesWithoutDiffInformation);
 
-      EnumSet<FileType> fileTypesToCheck = EnumSet.noneOf(FileType.class);
       Iterable<SkyValueDirtinessChecker> dirtinessCheckers = ImmutableList.of();
 
       if (!diffPackageRootsUnderWhichToCheck.isEmpty()) {
@@ -4280,16 +4285,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
                     new MissingDiffDirtinessChecker(diffPackageRootsUnderWhichToCheck)));
       }
       if (checkExternalRepositoryFiles) {
-        fileTypesToCheck = EnumSet.of(FileType.EXTERNAL_REPO);
-      }
-      if (checkExternalOtherFiles
-          && (externalFilesKnowledge.tooManyExternalOtherFilesSeen
-              || !externalFilesKnowledge.externalOtherFilesSeen.isEmpty())) {
-        fileTypesToCheck.add(FileType.EXTERNAL_OTHER);
-      }
-      // See the comment for FileType.OUTPUT for why we need to consider output files here.
-      if (checkOutputFiles) {
-        fileTypesToCheck.add(FileType.OUTPUT);
+        fileTypesToCheck.add(FileType.EXTERNAL_REPO);
       }
       ExternalDirtinessChecker externalDirtinessChecker = null;
       if (!fileTypesToCheck.isEmpty()) {
@@ -4326,15 +4322,16 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
           diffPackageRootsUnderWhichToCheck,
           batchDirtyResult,
           /* numSourceFilesCheckedIfDiffWasMissing= */ batchDirtyResult.getNumKeysChecked());
-      // We use the knowledge gained during the graph scan that just completed. Otherwise, naively,
-      // once an external file gets into the Skyframe graph, we'll overly-conservatively always
-      // think the graph needs to be scanned.
-      externalFilesHelper.setExternalFilesKnowledge(
-          tmpExternalFilesHelper.getExternalFilesKnowledge());
-    } else if (checkExternalOtherFiles
-        && !externalFilesKnowledge.externalOtherFilesSeen.isEmpty()) {
+      if (externalDirtinessChecker != null) {
+        // Forget paths no longer in the graph only after a successful external scan.
+        externalFilesHelper.setExternalFilesKnowledge(
+            tmpExternalFilesHelper.getExternalFilesKnowledge());
+      }
+    } else if (!fileTypesToCheck.isEmpty() && !externalFilesKnowledge.trackedPaths.isEmpty()) {
       logger.atInfo().log(
-          "About to scan %d external files", externalFilesKnowledge.externalOtherFilesSeen.size());
+          "About to scan %d tracked paths for %s",
+          externalFilesKnowledge.trackedPaths.size(),
+          fileTypesToCheck);
       FilesystemValueChecker fsvc =
           new FilesystemValueChecker(
               tsgm,
@@ -4345,24 +4342,22 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
               fsvcThreads);
       ImmutableBatchDirtyResult batchDirtyResult;
       try (SilentCloseable c = Profiler.instance().profile("fsvc.getDirtyExternalKeys")) {
-        Map<SkyKey, SkyValue> externalDirtyNodes = new ConcurrentHashMap<>();
-        for (RootedPath path : externalFilesKnowledge.externalOtherFilesSeen) {
+        Map<SkyKey, SkyValue> trackedValues = new HashMap<>();
+        for (RootedPath path : externalFilesKnowledge.trackedPaths) {
           SkyKey key = FileStateValue.key(path);
           SkyValue value = memoizingEvaluator.getExistingValue(key);
           if (value != null) {
-            externalDirtyNodes.put(key, value);
+            trackedValues.put(key, value);
           }
           key = DirectoryListingStateValue.key(path);
           value = memoizingEvaluator.getExistingValue(key);
           if (value != null) {
-            externalDirtyNodes.put(key, value);
+            trackedValues.put(key, value);
           }
         }
         batchDirtyResult =
             fsvc.getDirtyKeys(
-                externalDirtyNodes,
-                new ExternalDirtinessChecker(
-                    externalFilesHelper, EnumSet.of(FileType.EXTERNAL_OTHER)));
+                trackedValues, new ExternalDirtinessChecker(externalFilesHelper, fileTypesToCheck));
       }
       handleChangedFiles(
           ImmutableList.of(), batchDirtyResult, batchDirtyResult.getNumKeysChecked());

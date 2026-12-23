@@ -55,16 +55,7 @@ public class ExternalFilesHelper {
   private final int maxNumExternalFilesToLog;
   private final Supplier<Path> repoContentsCachePathSupplier;
   private final AtomicInteger numExternalFilesLogged = new AtomicInteger(0);
-  private static final int MAX_EXTERNAL_FILES_TO_TRACK = 2500;
-
-  // These variables are set to true from multiple threads, but only read in the main thread.
-  // So volatility or an AtomicBoolean is not needed.
-  private boolean anyOutputFilesSeen = false;
-  private boolean tooManyExternalOtherFilesSeen = false;
-  private boolean anyFilesInExternalReposSeen = false;
-
-  // This is the set of EXTERNAL_OTHER files.
-  private Set<RootedPath> externalOtherFilesSeen = Sets.newConcurrentHashSet();
+  private ExternalFilesKnowledge externalFilesKnowledge = new ExternalFilesKnowledge();
 
   private ExternalFilesHelper(
       AtomicReference<PathPackageLocator> pkgLocator,
@@ -221,39 +212,27 @@ public class ExternalFilesHelper {
    */
   static class NonexistentImmutableExternalFileException extends Exception {}
 
-  static class ExternalFilesKnowledge {
-    final boolean anyOutputFilesSeen;
-    final Set<RootedPath> externalOtherFilesSeen;
-    final boolean anyFilesInExternalReposSeen;
-    final boolean tooManyExternalOtherFilesSeen;
+  static final class ExternalFilesKnowledge {
+    // Allow for one path per cached repository as well as paths watched by repository rules.
+    static final int MAX_TRACKED_PATHS = 10_000;
 
-    private ExternalFilesKnowledge(
-        boolean anyOutputFilesSeen,
-        Set<RootedPath> externalOtherFilesSeen,
-        boolean anyFilesInExternalReposSeen,
-        boolean tooManyExternalOtherFilesSeen) {
-      this.anyOutputFilesSeen = anyOutputFilesSeen;
-      this.externalOtherFilesSeen = externalOtherFilesSeen;
-      this.anyFilesInExternalReposSeen = anyFilesInExternalReposSeen;
-      this.tooManyExternalOtherFilesSeen = tooManyExternalOtherFilesSeen;
+    // Written by evaluator or filesystem checker threads, inspected between evaluations.
+    boolean anyFilesInExternalReposSeen;
+    final Set<RootedPath> trackedPaths = Sets.newConcurrentHashSet();
+
+    boolean exceedsTrackingLimit() {
+      return trackedPaths.size() > MAX_TRACKED_PATHS;
     }
   }
 
   @ThreadCompatible
   ExternalFilesKnowledge getExternalFilesKnowledge() {
-    return new ExternalFilesKnowledge(
-        anyOutputFilesSeen,
-        externalOtherFilesSeen,
-        anyFilesInExternalReposSeen,
-        tooManyExternalOtherFilesSeen);
+    return externalFilesKnowledge;
   }
 
   @ThreadCompatible
   void setExternalFilesKnowledge(ExternalFilesKnowledge externalFilesKnowledge) {
-    anyOutputFilesSeen = externalFilesKnowledge.anyOutputFilesSeen;
-    externalOtherFilesSeen = externalFilesKnowledge.externalOtherFilesSeen;
-    anyFilesInExternalReposSeen = externalFilesKnowledge.anyFilesInExternalReposSeen;
-    tooManyExternalOtherFilesSeen = externalFilesKnowledge.tooManyExternalOtherFilesSeen;
+    this.externalFilesKnowledge = externalFilesKnowledge;
   }
 
   ExternalFilesHelper cloneWithFreshExternalFilesKnowledge() {
@@ -267,26 +246,20 @@ public class ExternalFilesHelper {
 
   public FileType getAndNoteFileType(RootedPath rootedPath) {
     FileType fileType = detectFileType(rootedPath);
-    if (fileType == FileType.EXTERNAL_OTHER) {
-      if (externalOtherFilesSeen.size() >= MAX_EXTERNAL_FILES_TO_TRACK) {
-        tooManyExternalOtherFilesSeen = true;
-      } else {
-        externalOtherFilesSeen.add(rootedPath);
+    switch (fileType) {
+      case OUTPUT, EXTERNAL_OTHER, REPO_CONTENTS_CACHE_DIRS -> {
+        // Even a cache directory can become an ordinary path if --repo_contents_cache moves.
+        if (!externalFilesKnowledge.exceedsTrackingLimit()) {
+          externalFilesKnowledge.trackedPaths.add(rootedPath);
+        }
       }
-    }
-    if (FileType.EXTERNAL_REPO == fileType) {
-      anyFilesInExternalReposSeen = true;
-    }
-    if (FileType.OUTPUT == fileType) {
-      anyOutputFilesSeen = true;
+      case EXTERNAL_REPO -> externalFilesKnowledge.anyFilesInExternalReposSeen = true;
+      case INTERNAL, BUNDLED -> {}
     }
     return fileType;
   }
 
-  /**
-   * Returns the classification of a path, and updates this instance's state regarding what kinds of
-   * paths have been seen.
-   */
+  /** Returns the classification of a path. */
   private FileType detectFileType(RootedPath rootedPath) {
     if (rootedPath.getRoot().getFileSystem() instanceof BundledFileSystem) {
       return FileType.BUNDLED;
