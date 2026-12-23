@@ -272,6 +272,33 @@ public class RetryingInputStreamTest {
   }
 
   @Test
+  @SuppressWarnings("unchecked")
+  public void reconnect_withInitialContentRange_resumesAtAbsoluteOffsetAndPreservesEnd()
+      throws Exception {
+    when(initialConnection.getHeaderField("Content-Range"))
+        .thenReturn("bytes 1048576-3145727/3145728");
+    RetryingInputStream stream = new RetryingInputStream(delegate, initialConnection, reconnector);
+    when(delegate.read()).thenReturn(1).thenThrow(new SocketTimeoutException());
+    when(reconnector.connect(any(Throwable.class), any(ImmutableMap.class)))
+        .thenReturn(connection);
+    when(connection.getHeaderField("Content-Range"))
+        .thenReturn("bytes 1048577-3145727/3145728");
+    when(connection.getInputStream()).thenReturn(newDelegate);
+    when(newDelegate.read()).thenReturn(2);
+
+    assertThat(stream.read()).isEqualTo(1);
+    assertThat(stream.read()).isEqualTo(2);
+
+    verify(reconnector)
+        .connect(
+            any(Throwable.class),
+            eq(ImmutableMap.of("Range", ImmutableList.of("bytes=1048577-3145727"))));
+    verify(delegate, times(2)).read();
+    verify(delegate).close();
+    verify(newDelegate).read();
+  }
+
+  @Test
   public void reconnect_invalidContentRange_throws() throws Exception {
     when(delegate.read()).thenReturn(1).thenThrow(new SocketTimeoutException());
     when(reconnector.connect(any(), any())).thenReturn(connection);
