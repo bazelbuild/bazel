@@ -1721,7 +1721,10 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     try {
       execTransition = getStarlarkExecTransition(buildOptions, eventHandler);
     } catch (StarlarkExecTransitionLoadingException e) {
-      throw new InvalidConfigurationException(e);
+      DetailedExitCode infraExitCode = e.getInfrastructureDetailedExitCode();
+      throw infraExitCode != null
+          ? new InvalidConfigurationException(infraExitCode, e)
+          : new InvalidConfigurationException(e);
     }
     // Get the current target platform and use it as the exec platform.
     // This value isn't actually important as long as it exists and is stable.
@@ -2402,7 +2405,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
                 Map.Entry<SkyKey, ErrorInfo> firstError =
                     Iterables.get(result.errorMap().entrySet(), 0);
                 ErrorInfo error = firstError.getValue();
-                Throwable e = error.getException();
+                Exception e = error.getException();
                 // Wrap loading failed exceptions
                 if (e != null) {
                   // If it's a BzlLoadFailedException, rethrow it directly.
@@ -2487,6 +2490,10 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       // implements DetailedException).
       if (e instanceof DetailedException detailedException) {
         throw new InvalidConfigurationException(detailedException.getDetailedExitCode(), e);
+      }
+      DetailedExitCode infraExitCode = DetailedException.findInfrastructureDetailedExitCode(e);
+      if (infraExitCode != null) {
+        throw new InvalidConfigurationException(infraExitCode, e);
       }
       // If we get here, e is non-null and not a DetailedException, so wrap it and throw.
       throw new InvalidConfigurationException(Code.PLATFORM_MAPPING_EVALUATION_FAILURE, e);

@@ -99,6 +99,7 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheRea
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainContextUtil;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
 import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContext;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.OrderedSetMultimap;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
@@ -193,7 +194,7 @@ final class AspectFunction implements SkyFunction {
   }
 
   static class State implements SkyKeyComputeState, UnloadedToolchainContextsProducer.ResultSink {
-    @Nullable InitialValues initialValues;
+    @Nullable private InitialValues initialValues;
 
     final DependencyResolver.State computeDependenciesState;
 
@@ -440,7 +441,13 @@ final class AspectFunction implements SkyFunction {
         if (starlarkExecTransition == null) {
           return null; // Need Skyframe deps.
         }
-      } catch (StarlarkExecTransitionLoadingException | InterruptedException e) {
+      } catch (StarlarkExecTransitionLoadingException e) {
+        DetailedExitCode infraExitCode = e.getInfrastructureDetailedExitCode();
+        throw infraExitCode != null
+            ? new AspectCreationException(
+                e.getMessage(), key.getLabel(), configuration, infraExitCode)
+            : new AspectCreationException(e.getMessage(), key.getLabel(), configuration);
+      } catch (InterruptedException e) {
         throw new AspectCreationException(e.getMessage(), key.getLabel(), configuration);
       }
 

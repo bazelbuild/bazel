@@ -87,6 +87,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe:configured_target_and_data",
         "//src/main/java/com/google/devtools/build/lib/skyframe:configured_target_key",
         "//src/main/java/com/google/devtools/build/lib/skyframe:configured_value_creation_exception",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:detailed_exceptions",
         "//src/main/java/com/google/devtools/build/lib/skyframe:load_aspects_key",
         "//src/main/java/com/google/devtools/build/lib/skyframe:load_aspects_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe:package_value",

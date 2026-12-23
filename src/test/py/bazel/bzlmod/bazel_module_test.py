@@ -62,13 +62,6 @@ class BazelModuleTest(test_base.TestBase):
             'build --java_language_version=8',
             'build --tool_java_language_version=8',
             'build --lockfile_mode=update',
-            (  # fmt: skip pylint: disable=line-too-long
-                'build'
-                ' --extra_toolchains=@bazel_tools//tools/python:autodetecting_toolchain'
-            ),
-            # TODO(bazel-team): Remove once rules_python exports runtime_env_toolchain_interpreter.sh
-            # See https://github.com/bazel-contrib/rules_python/pull/3471
-            'build --noincompatible_no_implicit_file_export',
         ],
     )
 

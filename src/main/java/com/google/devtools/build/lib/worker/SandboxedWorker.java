@@ -84,7 +84,7 @@ final class SandboxedWorker extends SingleplexWorker {
             workDir,
             workerKey.getExecRoot(),
             hardenedSandboxOptions != null
-                ? ImmutableList.of(PathFragment.create(tmpDirPath.getPathString()))
+                ? ImmutableList.of(tmpDirPath.asFragment())
                 : ImmutableList.of(),
             useInMemoryTracking);
     this.hardenedSandboxOptions = hardenedSandboxOptions;

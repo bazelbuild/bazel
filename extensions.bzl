@@ -46,7 +46,14 @@ _RUST_BOOTSTRAP_ARTIFACTS = {
     "https://static.crates.io/crates/syn/syn-2.0.119.crate": "sha256-hygxtkLRoHmZqWKjUe01uVXqLPyPOGIJHiokCoTxcpc=",
     "https://static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate": "sha256-osdU1sM3laHDJHJ0KOWn3ttbBhlfmJC9vLp2DT4kZWM=",
     # Crates.io archives required by `@crates` targets linked into Bazel.
+    "https://static.crates.io/crates/itoa/itoa-1.0.18.crate": "sha256-j0KmDL35qX9dIwXwiofcTgkwjRJ20oyGnGhNd3doVoI=",
     "https://static.crates.io/crates/libc/libc-0.2.186.crate": "sha256-aKuRAX/hbGIkhoQOTIPJo3r+/5eL0jm1KT1h7OWH3mY=",
+    "https://static.crates.io/crates/memchr/memchr-2.8.3.crate": "sha256-z4uvHFXmL/ys56nwb0vZzT8MS+sCLTs2cla5G4dRPZg=",
+    "https://static.crates.io/crates/serde/serde-1.0.228.crate": "sha256-mo6U6n83i9Msu9NxmKSpFDYYDFu0ckEeSLXsLiEkrp4=",
+    "https://static.crates.io/crates/serde_core/serde_core-1.0.228.crate": "sha256-QdOFx9TKWOWfxzKvJcOYO2eshSwaJQAK/hF13kWLZ60=",
+    "https://static.crates.io/crates/serde_derive/serde_derive-1.0.228.crate": "sha256-1UDyINMYcXPaIg+IWrZmCDZ7ZXTpJQEak1Pkut2pHXk=",
+    "https://static.crates.io/crates/serde_json/serde_json-1.0.149.crate": "sha256-g/wDlHPFWVrOhg2MT6+iIP9HSz/Gv9tCkzJ/GjfpTYY=",
+    "https://static.crates.io/crates/zmij/zmij-1.0.21.crate": "sha256-uISO5n7Miu268+QSIhev+JJjkjG+/GobWNKf/0wsq6o=",
 }
 
 ### Dependencies for building Bazel

@@ -28,14 +28,14 @@ bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "protobuf", repo_name = "com_google_protobuf")
 bazel_dep(name = "re2", version = "2025-11-05.bcr.1")
-bazel_dep(name = "rules_cc", version = "0.2.30")
+bazel_dep(name = "rules_cc", version = "0.2.31")
 bazel_dep(name = "rules_go", version = "0.62.0")
 bazel_dep(name = "rules_graalvm", version = "0.12.0")
 bazel_dep(name = "rules_java", version = "10.0.0")
 bazel_dep(name = "rules_jvm_external")
 bazel_dep(name = "rules_license", version = "1.0.0")
 bazel_dep(name = "rules_pkg", version = "1.4.0")
-bazel_dep(name = "rules_python", version = "2.2.0")
+bazel_dep(name = "rules_python", version = "2.5.2")
 bazel_dep(name = "rules_rs", version = "0.2.4")
 bazel_dep(name = "rules_shell", version = "0.8.0")
 bazel_dep(name = "rules_testing", version = "0.9.0")
@@ -176,15 +176,6 @@ single_version_override(
         "//third_party:rules_jvm_external_6.8_exec_jar_tools.patch",
     ],
     version = "6.8",
-)
-
-single_version_override(
-    module_name = "rules_python",
-    patch_strip = 1,
-    patches = [
-        "//third_party:rules_python_2.2.0_quoting.patch",
-    ],
-    version = "2.2.0",
 )
 
 single_version_override(
@@ -468,6 +459,16 @@ python.toolchain(
     python_version = "3.11",
 )
 
+# rules_python's default version, which integration tests use. Required for
+# visibility in //src:test_repos.
+use_repo(
+    python,
+    "python_3_14_aarch64-apple-darwin",
+    "python_3_14_x86_64-apple-darwin",
+    "python_3_14_x86_64-pc-windows-msvc",
+    "python_3_14_x86_64-unknown-linux-gnu",
+)
+
 pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
 pip.parse(
     hub_name = "bazel_pip_dev_deps",
@@ -608,6 +609,7 @@ use_repo(
 # =========================================
 
 bazel_dep(name = "bazel_ci_rules", version = "2.1.2")
+bazel_dep(name = "lcov", version = "2.6")
 bazel_dep(name = "rules_fuzzing", version = "0.8.0")
 bazel_dep(name = "wabt", version = "1.0.37.bcr.2")
 

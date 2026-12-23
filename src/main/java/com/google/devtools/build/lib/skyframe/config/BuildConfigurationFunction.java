@@ -33,6 +33,8 @@ import com.google.devtools.build.lib.analysis.starlark.StarlarkTransition.Transi
 import com.google.devtools.build.lib.analysis.test.TestConfiguration;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.packages.RuleClassProvider;
+import com.google.devtools.build.lib.skyframe.DetailedException;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -119,8 +121,11 @@ public final class BuildConfigurationFunction implements SkyFunction {
       return (StarlarkBuildSettingsDetailsValue)
           env.getValueOrThrow(key, TransitionException.class);
     } catch (TransitionException e) {
+      DetailedExitCode infraExitCode = DetailedException.findInfrastructureDetailedExitCode(e);
       throw new BuildConfigurationFunctionException(
-          new InvalidConfigurationException(e.getMessage(), e));
+          infraExitCode != null
+              ? new InvalidConfigurationException(infraExitCode, e)
+              : new InvalidConfigurationException(e.getMessage(), e));
     }
   }
 

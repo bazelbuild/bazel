@@ -17,6 +17,21 @@ package net.starlark.java.eval;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
+import java.lang.reflect.Type;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.starlark.java.annot.StarlarkBuiltin;
+import net.starlark.java.syntax.StarlarkType;
+import net.starlark.java.syntax.TypeContext;
+import net.starlark.java.syntax.Types;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -89,5 +104,414 @@ public final class StarlarkClassTest {
 
     assertThrows(IllegalArgumentException.class, () -> Starlark.expandTabs("\t", 0));
     assertThrows(IllegalArgumentException.class, () -> Starlark.expandTabs("\t", -1));
+  }
+
+  // Test data for tests of Starlark.getStarlarkTypeFromJavaType() below.
+
+  @StarlarkBuiltin(name = "TestBuiltin", doc = "")
+  private interface TestBuiltin extends StarlarkValue {}
+
+  @StarlarkBuiltin(name = "GenericBuiltin", doc = "")
+  private interface GenericBuiltin<T> extends StarlarkValue {}
+
+  @StarlarkBuiltin(name = "GenericSeqBuiltin", doc = "")
+  private interface GenericSeqBuiltin<T extends String> extends Sequence<T> {}
+
+  @StarlarkBuiltin(name = "WildcardNestedIterableBuiltin", doc = "")
+  private interface WildcardNestedIterableBuiltin
+      extends StarlarkIterable<Sequence<? extends String>> {}
+
+  private interface GenericStructure<T> extends Structure {}
+
+  private static final class UnannotatedStarlarkValue implements StarlarkValue {}
+
+  private static final class StringArrayList extends ArrayList<String> {}
+
+  private static final class StringIntHashMap extends HashMap<String, StarlarkInt> {}
+
+  private static final class GenericHashMap<K extends String, V extends StarlarkInt>
+      extends HashMap<K, V> {}
+
+  private static final class SelfList extends ArrayList<SelfList> {}
+
+  private static final class SelfMap extends HashMap<String, SelfMap> {}
+
+  private static final class SelfSet extends HashSet<SelfSet> {}
+
+  private static final class MutList1 extends ArrayList<MutList2> {}
+
+  private static final class MutList2 extends ArrayList<MutList1> {}
+
+  private static final class NodeList<T> extends ArrayList<NodeList<T>> {}
+
+  private static final class CycleThroughSequenceList
+      extends ArrayList<Sequence<CycleThroughSequenceList>> {}
+
+  @SuppressWarnings("unused")
+  private interface GenericTypeFixtures<
+      U,
+      S extends String,
+      I extends StarlarkInt,
+      B extends TestBuiltin,
+      C extends S,
+      SeqT extends Sequence<? extends String>,
+      LstT extends StarlarkList<? extends String>,
+      SelfT extends Sequence<SelfT>,
+      Mut1T extends Sequence<Mut2T>,
+      Mut2T extends Sequence<Mut1T>,
+      MultiT extends TestBuiltin & Comparable<MultiT>> {
+    U unboundedTypeVar();
+
+    S stringTypeVar();
+
+    B builtinTypeVar();
+
+    C chainedTypeVar();
+
+    SeqT sequenceBoundTypeVar();
+
+    LstT mutableListBoundTypeVar();
+
+    SelfT selfRecursiveTypeVar();
+
+    Mut1T mutuallyRecursiveTypeVar();
+
+    MultiT multiBoundTypeVar();
+
+    Sequence<?> seqWildcard();
+
+    Sequence<? extends String> seqExtendsString();
+
+    Sequence<? extends TestBuiltin> seqExtendsBuiltin();
+
+    Sequence<? extends S> seqExtendsStringTypeVar();
+
+    Sequence<? super String> seqSuperString();
+
+    Sequence<Sequence<? extends String>> seqOfSeqExtendsString();
+
+    StarlarkIterable<?> iterableWildcard();
+
+    StarlarkIterable<? extends String> iterableExtendsString();
+
+    StarlarkIterable<? super String> iterableSuperString();
+
+    StarlarkList<String> listOfString();
+
+    StarlarkList<Object> listOfObject();
+
+    StarlarkList<?> listWildcard();
+
+    StarlarkList<? extends String> listExtendsString();
+
+    StarlarkList<? super String> listSuperString();
+
+    StarlarkList<S> listOfStringTypeVar();
+
+    StarlarkList<U> listOfUnboundedTypeVar();
+
+    Dict<String, StarlarkInt> dictOfStringInt();
+
+    Dict<?, ?> dictWildcard();
+
+    Dict<String, ?> dictStringWildcard();
+
+    Dict<? extends String, ? extends StarlarkInt> dictExtends();
+
+    Dict<S, I> dictOfTypeVars();
+
+    StarlarkSet<String> setOfString();
+
+    StarlarkSet<?> setWildcard();
+
+    StarlarkSet<? extends String> setExtendsString();
+
+    StarlarkSet<S> setOfStringTypeVar();
+
+    Sequence<StarlarkList<? extends String>> seqOfListExtendsString();
+
+    Sequence<StarlarkList<S>> seqOfListOfTypeVar();
+
+    StarlarkList<StarlarkList<? extends String>> listOfListExtendsString();
+
+    StarlarkList<Sequence<? extends String>> listOfSeqExtendsString();
+
+    StarlarkList<Sequence<S>> listOfSeqOfTypeVar();
+
+    StarlarkList<Sequence<? extends S>> listOfSeqExtendsTypeVar();
+
+    GenericBuiltin<String> genericBuiltinOfString();
+
+    GenericBuiltin<?> genericBuiltinWildcard();
+
+    GenericBuiltin<S> genericBuiltinOfTypeVar();
+
+    GenericStructure<String> genericStructureOfString();
+
+    S[] genericArray();
+
+    Iterable<String> javaIterableOfString();
+
+    Collection<String> javaCollectionOfString();
+
+    Comparable<String> javaComparableOfString();
+
+    List<String> javaListOfString();
+
+    ImmutableList<String> immutableListOfString();
+
+    ImmutableList<?> immutableListWildcard();
+
+    ImmutableList<? extends String> immutableListExtendsString();
+
+    ImmutableList<S> immutableListOfTypeVar();
+
+    Map<String, StarlarkInt> javaMapOfStringInt();
+
+    ImmutableMap<String, StarlarkInt> immutableMapOfStringInt();
+
+    Map<?, ?> javaMapWildcard();
+
+    Map<String, ?> javaMapStringWildcard();
+
+    Set<String> javaSetOfString();
+
+    ImmutableSet<String> immutableSetOfString();
+
+    Set<? extends String> javaSetExtendsString();
+
+    NodeList<String> nodeListOfString();
+
+    NodeList<?> nodeListWildcard();
+
+    ImmutableList<Sequence<? extends String>> immutableListOfSeqExtendsString();
+
+    ImmutableList<Sequence<S>> immutableListOfSeqOfTypeVar();
+
+    Map<String, StarlarkIterable<? extends String>> javaMapOfIterableExtendsString();
+
+    Set<Sequence<? extends String>> javaSetOfSeqExtendsString();
+
+    ImmutableList<ImmutableList<String>> nestedImmutableList();
+
+    Map<SelfList, SelfList> mapOfSelfList();
+  }
+
+  private static Type fixtureType(String methodName) throws NoSuchMethodException {
+    return GenericTypeFixtures.class.getMethod(methodName).getGenericReturnType();
+  }
+
+  @Test
+  public void getStarlarkTypeFromJavaType_typeVariables() throws Exception {
+    StarlarkType testBuiltinType = Starlark.getStarlarkTypeFromJavaType(TestBuiltin.class);
+
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("unboundedTypeVar")))
+        .isEqualTo(Types.ANY);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("stringTypeVar")))
+        .isEqualTo(Types.STR);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("builtinTypeVar")))
+        .isEqualTo(testBuiltinType);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("chainedTypeVar")))
+        .isEqualTo(Types.STR);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("sequenceBoundTypeVar")))
+        .isEqualTo(Types.sequence(Types.STR));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("mutableListBoundTypeVar")))
+        .isEqualTo(Types.list(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("selfRecursiveTypeVar")))
+        .isEqualTo(Types.sequence(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("mutuallyRecursiveTypeVar")))
+        .isEqualTo(Types.sequence(Types.sequence(Types.ANY)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("multiBoundTypeVar")))
+        .isEqualTo(Types.ANY);
+  }
+
+  @Test
+  public void getStarlarkTypeFromJavaType_wildcardsInCovariantContainers() throws Exception {
+    StarlarkType testBuiltinType = Starlark.getStarlarkTypeFromJavaType(TestBuiltin.class);
+
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("seqWildcard")))
+        .isEqualTo(Types.sequence(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("seqExtendsString")))
+        .isEqualTo(Types.sequence(Types.STR));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("seqExtendsBuiltin")))
+        .isEqualTo(Types.sequence(testBuiltinType));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("seqExtendsStringTypeVar")))
+        .isEqualTo(Types.sequence(Types.STR));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("seqSuperString")))
+        .isEqualTo(Types.sequence(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("seqOfSeqExtendsString")))
+        .isEqualTo(Types.sequence(Types.sequence(Types.STR)));
+
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("iterableWildcard")))
+        .isEqualTo(Types.ITERABLE_OF_ANY);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("iterableExtendsString")))
+        .isEqualTo(Types.iterable(Types.STR));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("iterableSuperString")))
+        .isEqualTo(Types.ITERABLE_OF_ANY);
+
+    assertThat(Starlark.getStarlarkTypeFromJavaType(Sequence.class))
+        .isEqualTo(Types.sequence(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(StarlarkIterable.class))
+        .isEqualTo(Types.ITERABLE_OF_ANY);
+  }
+
+  @Test
+  public void getStarlarkTypeFromJavaType_mutableContainerInvariance() throws Exception {
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("listOfString")))
+        .isEqualTo(Types.list(Types.STR));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("listOfObject")))
+        .isEqualTo(Types.list(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("listWildcard")))
+        .isEqualTo(Types.list(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("listExtendsString")))
+        .isEqualTo(Types.list(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("listSuperString")))
+        .isEqualTo(Types.list(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("listOfStringTypeVar")))
+        .isEqualTo(Types.list(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("listOfUnboundedTypeVar")))
+        .isEqualTo(Types.list(Types.ANY));
+
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("dictOfStringInt")))
+        .isEqualTo(Types.dict(Types.STR, Types.INT));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("dictWildcard")))
+        .isEqualTo(Types.dict(Types.ANY, Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("dictStringWildcard")))
+        .isEqualTo(Types.dict(Types.STR, Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("dictExtends")))
+        .isEqualTo(Types.dict(Types.ANY, Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("dictOfTypeVars")))
+        .isEqualTo(Types.dict(Types.ANY, Types.ANY));
+
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("setOfString")))
+        .isEqualTo(Types.set(Types.STR));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("setWildcard")))
+        .isEqualTo(Types.set(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("setExtendsString")))
+        .isEqualTo(Types.set(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("setOfStringTypeVar")))
+        .isEqualTo(Types.set(Types.ANY));
+
+    // Nested combinations of covariant and invariant containers.
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("seqOfListExtendsString")))
+        .isEqualTo(Types.sequence(Types.list(Types.ANY)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("seqOfListOfTypeVar")))
+        .isEqualTo(Types.sequence(Types.list(Types.ANY)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("listOfListExtendsString")))
+        .isEqualTo(Types.list(Types.list(Types.ANY)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("listOfSeqExtendsString")))
+        .isEqualTo(Types.list(Types.sequence(Types.STR)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("listOfSeqOfTypeVar")))
+        .isEqualTo(Types.list(Types.sequence(Types.ANY)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("listOfSeqExtendsTypeVar")))
+        .isEqualTo(Types.list(Types.sequence(Types.ANY)));
+  }
+
+  @Test
+  public void getStarlarkTypeFromJavaType_otherParameterizedTypesAndJavaCollections()
+      throws Exception {
+    StarlarkType genericBuiltinType = Starlark.getStarlarkTypeFromJavaType(GenericBuiltin.class);
+    assertThat(genericBuiltinType.typeRepr()).isEqualTo("GenericBuiltin");
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("genericBuiltinOfString")))
+        .isEqualTo(genericBuiltinType);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("genericBuiltinWildcard")))
+        .isEqualTo(genericBuiltinType);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("genericBuiltinOfTypeVar")))
+        .isEqualTo(genericBuiltinType);
+
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("genericStructureOfString")))
+        .isEqualTo(Types.ANY_STRUCT);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(UnannotatedStarlarkValue.class))
+        .isEqualTo(Types.OBJECT);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("genericArray")))
+        .isEqualTo(Types.ANY);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("javaIterableOfString")))
+        .isEqualTo(Types.ANY);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(Iterable.class)).isEqualTo(Types.ANY);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("javaCollectionOfString")))
+        .isEqualTo(Types.ANY);
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("javaComparableOfString")))
+        .isEqualTo(Types.ANY);
+
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("javaListOfString")))
+        .isEqualTo(Types.list(Types.STR));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("immutableListOfString")))
+        .isEqualTo(Types.list(Types.STR));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(StringArrayList.class))
+        .isEqualTo(Types.list(Types.STR));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("immutableListWildcard")))
+        .isEqualTo(Types.list(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("immutableListExtendsString")))
+        .isEqualTo(Types.list(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("immutableListOfTypeVar")))
+        .isEqualTo(Types.list(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("immutableListOfSeqExtendsString")))
+        .isEqualTo(Types.list(Types.sequence(Types.STR)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("immutableListOfSeqOfTypeVar")))
+        .isEqualTo(Types.list(Types.sequence(Types.ANY)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(List.class)).isEqualTo(Types.list(Types.ANY));
+
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("javaMapOfStringInt")))
+        .isEqualTo(Types.dict(Types.STR, Types.INT));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("immutableMapOfStringInt")))
+        .isEqualTo(Types.dict(Types.STR, Types.INT));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(StringIntHashMap.class))
+        .isEqualTo(Types.dict(Types.STR, Types.INT));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("javaMapWildcard")))
+        .isEqualTo(Types.dict(Types.ANY, Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("javaMapStringWildcard")))
+        .isEqualTo(Types.dict(Types.STR, Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("javaMapOfIterableExtendsString")))
+        .isEqualTo(Types.dict(Types.STR, Types.iterable(Types.STR)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(GenericHashMap.class))
+        .isEqualTo(Types.dict(Types.ANY, Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(Map.class))
+        .isEqualTo(Types.dict(Types.ANY, Types.ANY));
+
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("javaSetOfString")))
+        .isEqualTo(Types.set(Types.STR));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("immutableSetOfString")))
+        .isEqualTo(Types.set(Types.STR));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("javaSetExtendsString")))
+        .isEqualTo(Types.set(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("javaSetOfSeqExtendsString")))
+        .isEqualTo(Types.set(Types.sequence(Types.STR)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(Set.class)).isEqualTo(Types.set(Types.ANY));
+
+    // Builtin auto-type supertype resolution through bounded type variables and nested wildcards.
+    TypeContext typeContext = CallUtils.getBuiltinManager(StarlarkSemantics.DEFAULT);
+    assertThat(
+            Starlark.getStarlarkTypeFromJavaType(GenericSeqBuiltin.class)
+                .getSupertypes(typeContext))
+        .containsExactly(Types.sequence(Types.STR));
+    assertThat(
+            Starlark.getStarlarkTypeFromJavaType(WildcardNestedIterableBuiltin.class)
+                .getSupertypes(typeContext))
+        .containsExactly(Types.iterable(Types.sequence(Types.STR)));
+  }
+
+  @Test
+  public void getStarlarkTypeFromJavaType_recursiveJavaCollections() throws Exception {
+    assertThat(Starlark.getStarlarkTypeFromJavaType(SelfList.class))
+        .isEqualTo(Types.list(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(SelfMap.class))
+        .isEqualTo(Types.dict(Types.STR, Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(SelfSet.class)).isEqualTo(Types.set(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(MutList1.class))
+        .isEqualTo(Types.list(Types.list(Types.ANY)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("nodeListOfString")))
+        .isEqualTo(Types.list(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("nodeListWildcard")))
+        .isEqualTo(Types.list(Types.ANY));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(NodeList.class))
+        .isEqualTo(Types.list(Types.list(Types.ANY)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(CycleThroughSequenceList.class))
+        .isEqualTo(Types.list(Types.sequence(Types.ANY)));
+    // Non-cyclic nested collections and sibling occurrences of a cyclic type must not falsely hit
+    // cycle detection.
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("nestedImmutableList")))
+        .isEqualTo(Types.list(Types.list(Types.STR)));
+    assertThat(Starlark.getStarlarkTypeFromJavaType(fixtureType("mapOfSelfList")))
+        .isEqualTo(Types.dict(Types.list(Types.ANY), Types.list(Types.ANY)));
   }
 }

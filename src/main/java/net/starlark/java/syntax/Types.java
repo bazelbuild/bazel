@@ -1838,7 +1838,7 @@ public final class Types {
   /**
    * Abstract iterable type implementing common functionality. Exists to be subclassed.
    *
-   * <p>{@code AbstractCollectionType}'s default {@link #assignableFromHook} always returns false if
+   * <p>{@code AbstractIterableType}'s default {@link #assignableFromHook} always returns false if
    * {@code t} is not an rvalue-subtype of this and not of the same Java class as this. Therefore,
    * subclasses having multiple Java classes corresponding to the same Starlark type family may need
    * to override {@link #assignableFromHook}.

@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.runtime.StarlarkOptionsParser;
 import com.google.devtools.build.lib.skyframe.PackageValue;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -143,7 +144,17 @@ public final class ParsedFlagsFunction implements SkyFunction {
         }
         BuildSetting setting = associatedRule.getRuleClassObject().getBuildSetting();
         if (setting != null && !setting.isFlag()) {
-          Boolean isVisible = checkPackageVisibility(env, settingTarget, consumerPkg);
+          Boolean isVisible;
+          try {
+            isVisible = checkPackageVisibility(env, settingTarget, consumerPkg);
+          } catch (NoSuchPackageException e) {
+            throw new ParsedFlagsFunctionException(
+                new OptionsParsingException(
+                    String.format(
+                        "Failed to check visibility of build setting '%s': %s",
+                        settingTarget.getLabel(), e.getMessage()),
+                    e));
+          }
           if (isVisible == null) {
             return null;
           }
@@ -180,7 +191,7 @@ public final class ParsedFlagsFunction implements SkyFunction {
   @Nullable
   private static Boolean checkPackageVisibility(
       Environment env, Target settingTarget, PackageIdentifier consumerPkg)
-      throws InterruptedException {
+      throws InterruptedException, NoSuchPackageException {
     // Canonical visibility checking requires ConfiguredTarget, which doesn't exist yet
     // during flag parsing before configuration creation. We resolve PackageGroups
     // directly via Skyframe PackageValues instead.
@@ -229,6 +240,9 @@ public final class ParsedFlagsFunction implements SkyFunction {
         try {
           pkgValue = (PackageValue) lookupResult.getOrThrow(pkgId, NoSuchPackageException.class);
         } catch (NoSuchPackageException e) {
+          if (e.getDetailedExitCode().getExitCode().isInfrastructureFailure()) {
+            throw e;
+          }
           continue;
         }
         if (pkgValue == null) {
@@ -288,8 +302,11 @@ public final class ParsedFlagsFunction implements SkyFunction {
         }
         return pkg.getPackage().getTarget(asLabel.getName());
       } catch (NoSuchPackageException | NoSuchTargetException e) {
-        throw new TargetParsingException(
-            String.format("Failed to load %s", name), e, DEPENDENCY_NOT_FOUND);
+        DetailedExitCode exitCode = e.getDetailedExitCode();
+        throw exitCode.getExitCode().isInfrastructureFailure()
+            ? new TargetParsingException(String.format("Failed to load %s", name), e, exitCode)
+            : new TargetParsingException(
+                String.format("Failed to load %s", name), e, DEPENDENCY_NOT_FOUND);
       }
     }
   }

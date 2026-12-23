@@ -29,6 +29,8 @@ import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.bugreport.BugReporter;
+import com.google.devtools.build.lib.buildeventstream.BuildToolLogs.LogFileEntry;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.Reporter;
@@ -950,5 +952,57 @@ public final class BlazeCommandDispatcherTest {
       env.getEventBus().register(this);
       return resultSupplier.get();
     }
+  }
+
+  @Test
+  public void profilerSetsProfileOnCommandEnvironmentAndBuildSummaryStatsModule() throws Exception {
+    BuildSummaryStatsModule buildSummaryStatsModule = new BuildSummaryStatsModule();
+    AtomicReference<InstrumentationOutput> observedProfile = new AtomicReference<>();
+    initializeRuntimeInternal(
+        buildSummaryStatsModule,
+        new BlazeModule() {
+          @Override
+          public void beforeCommand(CommandEnvironment env) {
+            observedProfile.set(env.getProfile());
+          }
+        });
+    BuildResult buildResult = new BuildResult(/* startTimeMillis= */ 1000L);
+    buildResult.setStopTime(2000L);
+    AtomicReference<BuildResult> currentBuildResult = new AtomicReference<>(buildResult);
+    @Command(name = "profiletest", shortDescription = "", help = "")
+    final class ProfileTestCommand implements BlazeCommand {
+      @Override
+      public BlazeCommandResult exec(CommandEnvironment env, OptionsParsingResult options) {
+        buildSummaryStatsModule.buildComplete(currentBuildResult.get());
+        return BlazeCommandResult.success();
+      }
+    }
+    runtime.overrideCommands(ImmutableList.of(new ProfileTestCommand()));
+    BlazeCommandDispatcher dispatch = new BlazeCommandDispatcher(runtime);
+
+    BlazeCommandResult result =
+        dispatch.exec(
+            asList("profiletest", "--experimental_generate_json_trace_profile"), "test", outErr);
+
+    assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
+    assertThat(observedProfile.get()).isNotNull();
+    assertThat(
+            buildResult.getBuildToolLogCollection().getLocalFiles().stream()
+                .map(LogFileEntry::name)
+                .toList())
+        .contains("command.profile.gz");
+    assertThat(scratch.dir("output_base").getChild("command.profile.gz").isSymbolicLink()).isTrue();
+
+    BuildResult secondBuildResult = new BuildResult(/* startTimeMillis= */ 1000L);
+    secondBuildResult.setStopTime(2000L);
+    currentBuildResult.set(secondBuildResult);
+
+    BlazeCommandResult secondResult =
+        dispatch.exec(
+            asList("profiletest", "--noexperimental_generate_json_trace_profile"), "test", outErr);
+
+    assertThat(secondResult.getExitCode()).isEqualTo(ExitCode.SUCCESS);
+    assertThat(observedProfile.get()).isNull();
+    assertThat(secondBuildResult.getBuildToolLogCollection().getLocalFiles()).isEmpty();
   }
 }

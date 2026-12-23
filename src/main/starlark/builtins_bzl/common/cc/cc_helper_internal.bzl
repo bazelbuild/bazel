@@ -25,6 +25,7 @@ CREATE_COMPILE_ACTION_API_ALLOWLISTED_PACKAGES = [
     ("", "third_party/crubit"),
     ("", "tools/build_defs/clif"),
     ("", "third_party/bazel_rules/rules_cc"),
+    ("", "devtools/c/carbon/rules"),
 ]
 
 # LINT.ThenChange(@rules_cc//cc/private/visibility.bzl:create_compile_action_api_allowlisted_packages)

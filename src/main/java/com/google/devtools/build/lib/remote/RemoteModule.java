@@ -53,6 +53,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader
 import com.google.devtools.build.lib.buildeventstream.LocalFilesArtifactUploader;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
@@ -1105,6 +1106,24 @@ public final class RemoteModule extends BlazeModule {
   }
 
   @Override
+  public void buildComplete(BuildResult result) {
+    if (result.wasInterrupted() && actionContextProvider != null) {
+      actionContextProvider.onBuildInterrupted();
+    }
+    if (result.getSuccess() && env != null) {
+      BuildRequestOptions buildRequestOptions =
+          env.getOptions().getOptions(BuildRequestOptions.class);
+      if (buildRequestOptions != null
+          && buildRequestOptions.getPerformAnalysisPhase()
+          && buildRequestOptions.getPerformExecutionPhase()) {
+        // If build succeeded, clear knownMissingCasDigests in case there are missing digests from
+        // other targets from previous builds which are not relevant anymore.
+        knownMissingCasDigests.clear();
+      }
+    }
+  }
+
+  @Override
   public void afterCommand() {
     Preconditions.checkNotNull(blockWaitingModule, "blockWaitingModule must not be null");
     Preconditions.checkNotNull(env, "env must not be null");
@@ -1452,6 +1471,11 @@ public final class RemoteModule extends BlazeModule {
   @VisibleForTesting
   RemoteActionContextProvider getActionContextProvider() {
     return actionContextProvider;
+  }
+
+  @VisibleForTesting
+  Set<Digest> getKnownMissingCasDigests() {
+    return knownMissingCasDigests;
   }
 
   @VisibleForTesting

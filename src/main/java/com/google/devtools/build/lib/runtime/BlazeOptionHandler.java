@@ -39,6 +39,7 @@ import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.Command.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.TargetPatterns;
+import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -486,7 +487,8 @@ public final class BlazeOptionHandler {
                 new OptionsParsingException(
                     String.format(
                         "%s. Did you mean %s=%s?", e.getMessage(), args.get(i), args.get(i + 1)),
-                    e.getInvalidArgument());
+                    e.getInvalidArgument(),
+                    e);
             ;
           }
         }
@@ -676,6 +678,10 @@ public final class BlazeOptionHandler {
       error = Event.error(e.getMessage());
     }
     eventHandler.handle(error);
+    DetailedExitCode infraExitCode = DetailedException.findInfrastructureDetailedExitCode(e);
+    if (infraExitCode != null) {
+      return infraExitCode;
+    }
     return createDetailedExitCode(logMessage + ": " + e.getMessage(), failureCode);
   }
 

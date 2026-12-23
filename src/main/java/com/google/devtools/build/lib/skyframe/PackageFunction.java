@@ -904,8 +904,7 @@ public abstract class PackageFunction implements SkyFunction {
         continue;
       }
       List<PackageLookupValue.Key> subpackagePackageLookupKeys = new ArrayList<>();
-      String labelName = label.getName();
-      PathFragment labelAsRelativePath = PathFragment.create(labelName).getParentDirectory();
+      PathFragment labelAsRelativePath = dir.relativeTo(pkgDir);
       PathFragment subpackagePath = pkgDir;
       for (String segment : labelAsRelativePath.segments()) {
         // Please note that the order from the shallowest path to the deepest is preserved.

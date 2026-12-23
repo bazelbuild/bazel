@@ -51,7 +51,6 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.buildtool.CommandPrecompleteEvent;
 import com.google.devtools.build.lib.buildtool.OutputDirectoryLinksUtils;
-import com.google.devtools.build.lib.buildtool.buildevent.ProfilerStartedEvent;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.cmdline.LabelNameDeduper;
@@ -377,7 +376,8 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
   }
 
   /** Configure profiling based on the provided options. */
-  ProfilerStartedEvent initProfiler(
+  @Nullable
+  InstrumentationOutput initProfiler(
       boolean tracerEnabled,
       ExtendedEventHandler eventHandler,
       BlazeWorkspace workspace,
@@ -560,7 +560,7 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
       eventHandler.handle(Event.error("Error while creating profile file: " + e.getMessage()));
       profile = null;
     }
-    return new ProfilerStartedEvent(profile);
+    return profile;
   }
 
   public FileSystem getFileSystem() {

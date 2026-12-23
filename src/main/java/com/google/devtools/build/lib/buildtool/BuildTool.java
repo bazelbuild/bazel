@@ -57,7 +57,6 @@ import com.google.devtools.build.lib.buildtool.buildevent.BuildInterruptedEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.NoExecutionEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.ReleaseReplaceableBuildEvent;
-import com.google.devtools.build.lib.buildtool.buildevent.UpdateOptionsEvent;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.events.Event;
@@ -91,6 +90,7 @@ import com.google.devtools.build.lib.server.FailureDetails.BuildConfiguration.Co
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.RemoteAnalysisCaching;
 import com.google.devtools.build.lib.skyframe.BuildResultListener;
+import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.RepositoryMappingValue.RepositoryMappingResolutionException;
 import com.google.devtools.build.lib.skyframe.SequencedSkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.SkyframeBuildView.BuildDriverKeyTestContext;
@@ -366,7 +366,7 @@ public class BuildTool {
                 /* replaceable= */ false);
         env.setCanonicalCommandLineEvent(canonicalCommandLineEvent);
         env.getEventBus().post(canonicalCommandLineEvent);
-        env.getEventBus().post(new UpdateOptionsEvent(optionsParser));
+        env.setUpdatedOptions(optionsParser);
         maybeSetStopOnFirstFailure(optionsParser, result);
       } else {
         // No PROJECT.scl flag updates. Release the original CanonicalCommandLineEvent for posting.
@@ -1169,6 +1169,7 @@ public class BuildTool {
         String message = "build interrupted";
         detailedExitCode = InterruptedFailureDetails.detailedExitCode(message);
         env.getReporter().handle(Event.error(message));
+        result.setInterrupted();
         env.getEventBus().post(new BuildInterruptedEvent());
       } else {
         result.setCatastrophe();
@@ -1218,14 +1219,17 @@ public class BuildTool {
                   .build());
       reportExceptionError(e);
     } catch (OptionsParsingException e) {
+      DetailedExitCode infraExitCode = DetailedException.findInfrastructureDetailedExitCode(e);
       detailedExitCode =
-          DetailedExitCode.of(
-              FailureDetail.newBuilder()
-                  .setMessage(Strings.nullToEmpty(e.getMessage()))
-                  .setCommand(
-                      FailureDetails.Command.newBuilder()
-                          .setCode(FailureDetails.Command.Code.OPTIONS_PARSE_FAILURE))
-                  .build());
+          infraExitCode != null
+              ? infraExitCode
+              : DetailedExitCode.of(
+                  FailureDetail.newBuilder()
+                      .setMessage(Strings.nullToEmpty(e.getMessage()))
+                      .setCommand(
+                          FailureDetails.Command.newBuilder()
+                              .setCode(FailureDetails.Command.Code.OPTIONS_PARSE_FAILURE))
+                      .build());
       reportExceptionError(e);
     }
     // Don't add a `catch (Throwable throwable)` or similar here. The purpose of this method is to

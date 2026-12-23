@@ -1049,19 +1049,19 @@ public final class StaticTypeCheckTest {
             "True: bool",
             "None: None; is a reified type",
             "hash: (str, /) -> int",
-            "bool: ([object], /) -> bool; is a reified type",
-            "getattr: (object, str, [object], /) -> Any",
-            "hasattr: (object, str, /) -> bool",
-            "repr: (object, /) -> str",
-            "str: (object, /) -> str; is a reified type",
-            "type: (object, /) -> str",
+            "bool: ([Any], /) -> bool; is a reified type",
+            "getattr: (Any, str, [Any], /) -> Any",
+            "hasattr: (Any, str, /) -> bool",
+            "repr: (Any, /) -> str",
+            "str: (Any, /) -> str; is a reified type",
+            "type: (Any, /) -> str",
             "float: ([bool | float | int | str], /) -> float; is a reified type",
             "int: (bool | float | int | str, /, base: [int]) -> int; is a reified type",
-            "dir: (object, /) -> list[str]",
-            "all: (Iterable[object], /) -> bool",
-            "any: (Iterable[object], /) -> bool",
+            "dir: (Any, /) -> list[str]",
+            "all: (Iterable[Any], /) -> bool",
+            "any: (Iterable[Any], /) -> bool",
             "range: (int, [int], [int], /) -> Sequence[int]",
-            "len: (Iterable[object] | str, /) -> int");
+            "len: (Iterable[Any] | str, /) -> int");
   }
 
   @Test
@@ -1329,11 +1329,11 @@ public final class StaticTypeCheckTest {
     SELF_REFERENTIAL(
         SelfReferentialIndexable.class,
         /* expectedMembershipKey= */ Starlark.getStarlarkTypeFromJavaType(
-            SelfReferentialIndexable.class, /* objectIsAny= */ false),
+            SelfReferentialIndexable.class),
         /* expectedIndexKey= */ Starlark.getStarlarkTypeFromJavaType(
-            SelfReferentialIndexable.class, /* objectIsAny= */ false),
+            SelfReferentialIndexable.class),
         /* expectedIndexReturn= */ Starlark.getStarlarkTypeFromJavaType(
-            SelfReferentialIndexable.class, /* objectIsAny= */ false)),
+            SelfReferentialIndexable.class)),
     MEMBERSHIP_ONLY(
         MembershipOnlyBuiltin.class,
         /* expectedMembershipKey= */ Types.STR,
@@ -1382,8 +1382,7 @@ public final class StaticTypeCheckTest {
   public void starlarkOperator_indexAndMembership(@TestParameter StarlarkOperatorTestCase testCase)
       throws Exception {
     TypeContext typeContext = CallUtils.getBuiltinManager(StarlarkSemantics.DEFAULT);
-    StarlarkType type =
-        Starlark.getStarlarkTypeFromJavaType(testCase.clazz, /* objectIsAny= */ false);
+    StarlarkType type = Starlark.getStarlarkTypeFromJavaType(testCase.clazz);
     // RHS types for `in` and `not in`, and argument types for `[]`, with which we probe
     // testCase.clazz's StarlarkBuiltinAutoType. Depending on testCase.expected* fields, the use of
     // some of the probe types will be expected to succeed, and of others, to fail.
@@ -1393,8 +1392,7 @@ public final class StaticTypeCheckTest {
             Types.INT,
             Types.BOOL,
             Types.ANY,
-            Starlark.getStarlarkTypeFromJavaType(
-                SelfReferentialIndexable.class, /* objectIsAny= */ false));
+            Starlark.getStarlarkTypeFromJavaType(SelfReferentialIndexable.class));
 
     for (StarlarkType keyType : probeKeyTypes) {
       if (testCase.expectedMembershipKey != null

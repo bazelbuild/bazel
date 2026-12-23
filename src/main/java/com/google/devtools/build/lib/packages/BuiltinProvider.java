@@ -58,7 +58,7 @@ public abstract class BuiltinProvider<T extends Info> implements Provider, TypeC
     this.key = new Key(name, getClass());
     this.name = name;
     this.valueClass = valueClass;
-    this.valueType = Starlark.getStarlarkTypeFromJavaType(valueClass, /* objectIsAny= */ false);
+    this.valueType = Starlark.getStarlarkTypeFromJavaType(valueClass);
   }
 
   public Class<T> getValueClass() {
