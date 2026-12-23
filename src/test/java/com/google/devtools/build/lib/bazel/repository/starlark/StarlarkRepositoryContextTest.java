@@ -20,6 +20,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -72,9 +73,12 @@ import com.google.devtools.build.skyframe.SkyFunction;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
+import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -887,5 +891,99 @@ public final class StarlarkRepositoryContextTest {
           .hasMessageThat()
           .contains("Cannot write outside of the repository directory");
     }
+  }
+
+  @Test
+  public void download_caseVariantDuplicateAuthUrls_keepsLastEntry() throws Exception {
+    setUpContextForRule("test");
+    when(downloader.startDownload(
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(boolean.class)))
+        .thenReturn(new CompletableFuture<>());
+
+    Dict<String, Dict<String, Object>> auth =
+        Dict.<String, Dict<String, Object>>builder()
+            .put(
+                "HTTPS://FOO.EXAMPLE.ORG/x",
+                Dict.<String, Object>builder()
+                    .put("type", "basic")
+                    .put("login", "foouser")
+                    .put("password", "foopass")
+                    .buildImmutable())
+            .put(
+                "https://foo.example.org/x",
+                Dict.<String, Object>builder()
+                    .put("type", "basic")
+                    .put("login", "foouser")
+                    .put("password", "foopass")
+                    .buildImmutable())
+            .put(
+                "HTTPS://BAR.EXAMPLE.ORG/y",
+                Dict.<String, Object>builder()
+                    .put("type", "basic")
+                    .put("login", "firstuser")
+                    .put("password", "firstpass")
+                    .buildImmutable())
+            .put(
+                "https://bar.example.org/y",
+                Dict.<String, Object>builder()
+                    .put("type", "basic")
+                    .put("login", "seconduser")
+                    .put("password", "secondpass")
+                    .buildImmutable())
+            .buildImmutable();
+
+    Object unused =
+        context.download(
+            /* url= */ "https://foo.example.org/x",
+            /* output= */ "output",
+            /* sha256= */ "",
+            /* executable= */ false,
+            /* allowFail= */ false,
+            /* canonicalId= */ "id",
+            /* authUnchecked= */ auth,
+            /* headersUnchecked= */ Dict.<String, Dict<String, Object>>builder().buildImmutable(),
+            /* integrity= */ "",
+            /* block= */ false,
+            /* thread= */ thread);
+
+    String expectedFoo =
+        "Basic "
+            + Base64.getEncoder()
+                .encodeToString("foouser:foopass".getBytes(StandardCharsets.UTF_8));
+    String expectedBar =
+        "Basic "
+            + Base64.getEncoder()
+                .encodeToString("seconduser:secondpass".getBytes(StandardCharsets.UTF_8));
+    ImmutableMap<URI, Map<String, List<String>>> expectedAuthHeaders =
+        ImmutableMap.of(
+            URI.create("https://foo.example.org/x"),
+            ImmutableMap.of("Authorization", ImmutableList.of(expectedFoo)),
+            URI.create("https://bar.example.org/y"),
+            ImmutableMap.of("Authorization", ImmutableList.of(expectedBar)));
+    verify(downloader)
+        .startDownload(
+            any(),
+            any(),
+            any(),
+            eq(expectedAuthHeaders),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(boolean.class));
   }
 }
