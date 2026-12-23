@@ -372,11 +372,20 @@ public final class RepositoryFetchFunction implements SkyFunction {
               env.getListener());
         }
         if (repoContentsCache.isEnabled() && replantSymlinksResult.safeForLocalCache()) {
-          CandidateRepo newCacheEntry;
+          CandidateRepo cacheEntry = null;
           try {
-            newCacheEntry =
-                repoContentsCache.moveToCache(
-                    repoRoot, digestWriter.markerPath, digestWriter.predeclaredInputHash);
+            // Another server may have added the same repo since the lookup above. A forced fetch
+            // always adds what it fetched.
+            if (shouldUseCachedRepoContents(env, repoDefinition)) {
+              cacheEntry =
+                  repoContentsCache.useIdenticalEntry(
+                      repoRoot, digestWriter.markerPath, digestWriter.predeclaredInputHash);
+            }
+            if (cacheEntry == null) {
+              cacheEntry =
+                  repoContentsCache.moveToCache(
+                      repoRoot, digestWriter.markerPath, digestWriter.predeclaredInputHash);
+            }
           } catch (IOException e) {
             throw new RepositoryFunctionException(
                 new IOException(
@@ -385,7 +394,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
                     e),
                 Transience.TRANSIENT);
           }
-          Path cachedRepoDir = newCacheEntry.contentsDir();
+          Path cachedRepoDir = cacheEntry.contentsDir();
           RootedPath cachedRepoDirRootedPath =
               RootedPath.toRootedPath(
                   Root.absoluteRoot(cachedRepoDir.getFileSystem()), cachedRepoDir);
