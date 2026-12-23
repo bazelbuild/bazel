@@ -2279,6 +2279,35 @@ expected = {
     "https://foo.example.org/x": _FOO,
     "https://foo.example.org:99999999999/f": _FOO,
 }
+EOF
+  cat > verify.bzl <<'EOF'
+load("@auth//:data.bzl", "auth")
+load("//:expected.bzl", "expected")
+load("//:urls.bzl", "urls")
+
+def check_equal_expected():
+  for url in urls:
+    if auth.get(url) != expected.get(url):
+      print("Computed value for %r: %s" % (url, auth.get(url)))
+      print("Expected value for %r: %s" % (url, expected.get(url)))
+  if auth == expected:
+    return "OK"
+  else:
+    return "BAD"
+EOF
+  cat > BUILD <<'EOF'
+load("//:verify.bzl", "check_equal_expected")
+genrule(
+  name = "check_expected",
+  outs = ["check_expected.txt"],
+  cmd = "echo %s > $@" % (check_equal_expected(),)
+)
+EOF
+  bazel build //:check_expected &> $TEST_log || fail "Expected success"
+  grep 'OK' `bazel info bazel-bin`/check_expected.txt \
+       || fail "Authentication merged incorrectly"
+  expect_log "WARNING: Found machine in \.netrc for URL https://QUX\.EXAMPLE\.ORG/f, but no password\."
+}
 
 function test_use_netrc() {
     # Test the starlark utility function use_netrc.
