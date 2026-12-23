@@ -214,8 +214,9 @@ public abstract class BuildEventServiceOptions extends OptionsBase {
       effectTags = {OptionEffectTag.UNKNOWN},
       help =
           """
-          Connect to the Build Event Service through a proxy. Currently this flag can only be
-          used to configure a Unix domain socket (`unix:/path/to/socket`).
+          Connect to the Build Event Service through a proxy: a Unix domain socket
+          (`unix:/path/to/socket`), or an HTTP proxy (`http://[user:password@]host[:port]`) that
+          Bazel asks to `CONNECT` to the service. See `--remote_proxy`.
           """)
   public abstract String getBesProxy();
 
