@@ -128,11 +128,9 @@ public class LegacyIncludeScanner implements IncludeScanner {
       PathFragment name = inclusion.getInclusion().pathFragment;
 
       // A framework header must begin with a framework name, followed by a path separator, followed
-      // by the rest of the header path.  We do not currently support include_next of framework
-      // headers.
+      // by the rest of the header path.
       boolean searchFrameworkIncludePaths =
           !frameworkIncludePaths.isEmpty()
-              && !inclusion.getInclusion().kind.isNext()
               && !name.containsUplevelReferences()
               && PathFragment.containsSeparator(name.getPathString());
 
@@ -145,7 +143,13 @@ public class LegacyIncludeScanner implements IncludeScanner {
           inclusion.getContextKind() == Kind.QUOTE ? quoteIncludePaths : includePaths;
       int alsoSearchFrameworkAtIndex =
           inclusion.getContextKind() == Kind.QUOTE ? quoteIncludePathsFrameworkIndex : 0;
-      alsoSearchFrameworkAtIndex = Math.max(alsoSearchFrameworkAtIndex, searchStart);
+      int frameworkSearchStart = 0;
+      if (searchStart < 0) {
+        // The previous inclusion was found on a framework path, see locateOnFrameworkPaths. The
+        // framework paths after it and the include paths that follow the framework paths remain.
+        frameworkSearchStart = -searchStart - 1;
+        searchStart = alsoSearchFrameworkAtIndex;
+      }
       boolean viewedIllegalOutput = false;
       for (int i = searchStart; i < paths.size(); ++i) {
         if (i == alsoSearchFrameworkAtIndex && searchFrameworkIncludePaths) {
@@ -157,7 +161,8 @@ public class LegacyIncludeScanner implements IncludeScanner {
                   relHeaderPath,
                   headerData,
                   onlyCheckGenerated,
-                  viewedIllegalOutput);
+                  viewedIllegalOutput,
+                  frameworkSearchStart);
           if (result.path != null) {
             return result;
           }
@@ -237,6 +242,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
      * @param relHeaderPath the path of the framework header, relative to the framework
      * @param onlyCheckGenerated if true, only search for generated output files
      * @param viewedIllegalOutput whether the scanner has viewed an illegal output file.
+     * @param searchStart the position on the framework search path to start searching from
      * @return a tuple of the found file, the context path position of the input inclusion, and
      *     whether the scan touched illegal output files
      */
@@ -245,8 +251,9 @@ public class LegacyIncludeScanner implements IncludeScanner {
         PathFragment relHeaderPath,
         IncludeScanningHeaderData headerData,
         boolean onlyCheckGenerated,
-        boolean viewedIllegalOutput) {
-      for (int i = 0; i < frameworkIncludePaths.size(); ++i) {
+        boolean viewedIllegalOutput,
+        int searchStart) {
+      for (int i = searchStart; i < frameworkIncludePaths.size(); ++i) {
         PathFragment includePath = frameworkIncludePaths.get(i);
 
         // Construct the full framework path path/to/foo.framework.
@@ -321,9 +328,9 @@ public class LegacyIncludeScanner implements IncludeScanner {
           // includes can be processed.
           artifact = artifactFactory.getSourceArtifact(foundHeaderPath, absoluteRoot);
         }
-        // Reset contextPathPos to 0 so that include_next in a framework header searches the include
-        // paths from the beginning.
-        return LocateOnPathResult.create(artifact, 0, viewedIllegalOutput);
+        // Framework path i gets the position -(i + 2), as -1 stands for top-level sources, so that
+        // include_next in a framework header continues on the framework paths after it.
+        return LocateOnPathResult.create(artifact, -(i + 2), viewedIllegalOutput);
       }
       // Not found.
       return LocateOnPathResult.createNotFound(viewedIllegalOutput);
@@ -880,8 +887,15 @@ public class LegacyIncludeScanner implements IncludeScanner {
 
       // If nothing has been found, get an inclusion from the cache. This will automatically search
       // on the include paths and populate the cache if necessary.
-      if (includeFile == null) {
+      if (includeFile == null || !headerData.isLegalHeader(includeFile)) {
         LocateOnPathResult result = inclusionCache.lookup(inclusion, headerData);
+        // A header that is not legal does not become an input, so the compiler doesn't see it and
+        // keeps searching. Do the same by resuming the search after that header, as for an
+        // #include_next in it, which keeps the cached lookups independent of the action.
+        while (result.path != null && !headerData.isLegalHeader(result.path)) {
+          result =
+              inclusionCache.lookup(inclusion.asIncludeNext(result.includePosition), headerData);
+        }
         includeFile = result.path;
         contextPathPos = result.includePosition;
         contextKind = inclusion.getContextKind();
@@ -890,7 +904,6 @@ public class LegacyIncludeScanner implements IncludeScanner {
       // Recursively process the found file (if not yet done).
       if (includeFile != null
           && !isIllegalOutputFile(includeFile.getExecPath(), headerData)
-          && headerData.isLegalHeader(includeFile)
           && visitedInclusions.add(
               new ArtifactWithInclusionContext(includeFile, contextKind, contextPathPos))) {
         visited.add(includeFile);
