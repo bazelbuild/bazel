@@ -363,6 +363,11 @@ public class WorkerTestUtils {
       public void invalidateWorker(Worker worker) throws InterruptedException {}
 
       @Override
+      public Worker replaceWorker(Worker worker) {
+        return worker;
+      }
+
+      @Override
       public void reset() {}
 
       @Override

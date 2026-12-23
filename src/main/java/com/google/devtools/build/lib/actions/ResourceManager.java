@@ -147,6 +147,22 @@ public class ResourceManager implements ResourceEstimator {
       worker = null;
       this.close();
     }
+
+    /**
+     * Destroys the worker, whose sandbox couldn't be prepared because of {@code e}, and returns a
+     * new worker that takes its place. The handle keeps its resources.
+     */
+    public Worker replaceWorker(IOException e) throws IOException, InterruptedException {
+      // Multiplex workers share the status of their process, which keeps running for the others.
+      if (!worker.getWorkerKey().isMultiplex()) {
+        worker.getStatus().maybeUpdateStatus(Status.PENDING_KILL_DUE_TO_IO_EXCEPTION);
+      }
+      logger.atInfo().withCause(e).log(
+          "Replacing %s worker (id %d), whose sandbox couldn't be prepared",
+          worker.getWorkerKey().getMnemonic(), worker.getWorkerId());
+      worker = manager.workerPool.replaceWorker(worker);
+      return worker;
+    }
   }
 
   private final ThreadLocal<Boolean> threadLocked =
