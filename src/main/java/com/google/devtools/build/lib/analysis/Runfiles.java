@@ -16,7 +16,6 @@ package com.google.devtools.build.lib.analysis;
 
 import static com.google.devtools.build.lib.actions.ActionKeyContext.describeNestedSetFingerprint;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
@@ -28,6 +27,7 @@ import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.CommandLineItem;
+import com.google.devtools.build.lib.actions.RunfilesLayout;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.nestedset.Depset;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
@@ -40,11 +40,11 @@ import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerializat
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.SerializationConstant;
 import com.google.devtools.build.lib.starlarkbuildapi.RunfilesApi;
 import com.google.devtools.build.lib.util.Fingerprint;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
-import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
@@ -94,7 +94,7 @@ public final class Runfiles implements RunfilesApi {
   private static final PathFragment REPO_MAPPING_PATH_FRAGMENT =
       PathFragment.create("_repo_mapping");
 
-  private static final PathFragment MAIN_REPO_DIR_NAME_FRAGMENT =
+  private static final PathFragment WORKSPACE =
       PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME);
 
   private static final CommandLineItem.ExceptionlessMapFn<SymlinkEntry>
@@ -252,59 +252,6 @@ public final class Runfiles implements RunfilesApi {
     return emptyFilesSupplier.getExtraPaths(manifestKeys);
   }
 
-  @VisibleForTesting
-  static Map<PathFragment, Artifact> filterListForObscuringSymlinks(
-      RunfilesConflictReceiver receiver, Map<PathFragment, Artifact> workingManifest) {
-    Map<PathFragment, Artifact> newManifest =
-        Maps.newHashMapWithExpectedSize(workingManifest.size());
-    Set<PathFragment> noFurtherObstructions = new HashSet<>();
-    ArrayList<PathFragment> parents = new ArrayList<>();
-
-    outer:
-    for (Map.Entry<PathFragment, Artifact> entry : workingManifest.entrySet()) {
-      PathFragment source = entry.getKey();
-      Artifact symlink = entry.getValue();
-      // drop nested entries; warn if this changes anything
-      parents.clear();
-      PathFragment prefix = source;
-      while (prefix.isMultiSegment()) {
-        prefix = prefix.getParentDirectory();
-        if (noFurtherObstructions.contains(prefix)) {
-          break;
-        }
-        parents.add(prefix);
-        Artifact ancestor = workingManifest.get(prefix);
-        if (ancestor != null) {
-          // This is an obscuring symlink, so just drop it and move on if there's no reporter.
-          if (receiver == RunfilesConflictReceiver.NO_OP) {
-            continue outer;
-          }
-          PathFragment suffix = source.relativeTo(prefix);
-          PathFragment viaAncestor = ancestor.getExecPath().getRelative(suffix);
-          PathFragment expected = symlink.getExecPath();
-          if (!viaAncestor.equals(expected)) {
-            receiver.prefixConflict(
-                "runfiles symlink "
-                    + source
-                    + " -> "
-                    + expected
-                    + " obscured by "
-                    + prefix
-                    + " -> "
-                    + ancestor.getExecPath());
-          }
-          continue outer;
-        }
-      }
-      // Indexed loop avoids allocating an Iterator instance for each entry.
-      for (int i = 0; i < parents.size(); i++) {
-        noFurtherObstructions.add(parents.get(i));
-      }
-      newManifest.put(entry.getKey(), entry.getValue());
-    }
-    return newManifest;
-  }
-
   /**
    * Returns the symlinks as a map from {@link PathFragment} to {@link Artifact}.
    *
@@ -350,68 +297,266 @@ public final class Runfiles implements RunfilesApi {
       RunfilesConflictReceiver receiver,
       @Nullable Artifact repoMappingManifest,
       @Nullable ArtifactRoot originatingTargetRoot) {
-    Map<PathFragment, Artifact> manifest = new LinkedHashMap<>();
-    for (SymlinkEntry entry : symlinks.toList()) {
-      checkAndPut(manifest, receiver, entry.getPath(), entry.getArtifact(), originatingTargetRoot);
+    return resolve(receiver, repoMappingManifest, originatingTargetRoot, /* materialize= */ true)
+        .root;
+  }
+
+  RunfilesLayout getLayout(
+      RunfilesConflictReceiver receiver,
+      @Nullable Artifact repoMappingManifest,
+      @Nullable ArtifactRoot originatingTargetRoot) {
+    var manifest =
+        resolve(receiver, repoMappingManifest, originatingTargetRoot, /* materialize= */ false);
+    return new RunfilesLayout(manifest.workspace, manifest.root);
+  }
+
+  @FunctionalInterface
+  private interface Put {
+    @CanIgnoreReturnValue
+    @Nullable
+    Artifact put(PathFragment path, @Nullable Artifact value);
+  }
+
+  private static final PathFragment UP = LabelConstants.EXTERNAL_RUNFILES_PATH_PREFIX;
+  private static final String PREFIX = WORKSPACE.getPathString() + "/";
+  // On Windows, stripping '../' can change how the next segment is interpreted as a drive.
+  private static final boolean SPLIT_EXTERNAL_PATHS = OS.getCurrent() != OS.WINDOWS;
+
+  // While resolving links, workspace stores the original paths in the main repo, and root
+  // stores the external paths without their common "../" prefix. A raw path can only
+  // obscure paths in its own map. Once resolved, the maps partition the final sorted
+  // manifest at "_main/". We need to join the two only for materialization.
+  private static final class Manifest {
+    final TreeMap<PathFragment, Artifact> root = new TreeMap<>();
+    final TreeMap<PathFragment, Artifact> workspace = new TreeMap<>();
+    boolean needOriginalOrder = !SPLIT_EXTERNAL_PATHS;
+    boolean sawWorkspace;
+
+    @Nullable
+    Artifact putExternal(PathFragment path, @Nullable Artifact file) {
+      // Aliases like ../_main/foo -> _main/foo can compete with main-repo links.
+      needOriginalOrder |= path.startsWith(WORKSPACE);
+      return root.put(path, file);
     }
-    for (Artifact artifact : artifacts.toList()) {
-      checkAndPut(manifest, receiver, artifact.getRunfilesPath(), artifact, originatingTargetRoot);
+
+    @Nullable
+    Artifact put(PathFragment path, @Nullable Artifact file) {
+      if (SPLIT_EXTERNAL_PATHS && path.startsWith(UP)) {
+        return putExternal(path.subFragment(1), file);
+      }
+      needOriginalOrder |= path.isEmpty() || path.isAbsolute();
+      return workspace.put(path, file);
     }
 
-    manifest = filterListForObscuringSymlinks(receiver, manifest);
-
-    // TODO(bazel-team): Create /dev/null-like Artifact to avoid nulls?
-    for (PathFragment extraPath : emptyFilesSupplier.getExtraPaths(manifest.keySet())) {
-      manifest.put(extraPath, null);
+    @Nullable
+    Artifact putRoot(PathFragment path, @Nullable Artifact file) {
+      return SPLIT_EXTERNAL_PATHS && path.getPathString().startsWith(PREFIX)
+          ? workspace.put(path.subFragment(1), file)
+          : root.put(path, file);
     }
 
-    // Copy manifest map to another manifest map, prepending the workspace name to every path.
-    // E.g. for workspace "myworkspace", the runfile entry "mylib.so"->"/path/to/mylib.so" becomes
-    // "myworkspace/mylib.so"->"/path/to/mylib.so".
-    PathFragment workspaceName = MAIN_REPO_DIR_NAME_FRAGMENT;
-    boolean sawWorkspaceName = false;
-    SortedMap<PathFragment, Artifact> finalManifest = new TreeMap<>();
+    @Nullable
+    Artifact get(PathFragment path) {
+      return SPLIT_EXTERNAL_PATHS && path.startsWith(UP)
+          ? root.get(path.subFragment(1))
+          : workspace.get(path);
+    }
 
-    for (Map.Entry<PathFragment, Artifact> entry : manifest.entrySet()) {
-      // Artifacts in the manifest map were already checked for nested runfiles trees, so we can add
-      // them directly to finalManifest without calling checkAndAdd again.
-      PathFragment path = entry.getKey();
-      if (path.startsWith(LabelConstants.EXTERNAL_RUNFILES_PATH_PREFIX)) {
-        // Always add the non-legacy .runfiles/repo/whatever path.
-        PathFragment externalPath = path.subFragment(1);
-        sawWorkspaceName |= externalPath.startsWith(workspaceName);
-        finalManifest.put(externalPath, entry.getValue());
-      } else {
-        sawWorkspaceName = true;
-        finalManifest.put(
-            workspacePathInterner.intern(workspaceName.getRelative(path)), entry.getValue());
+    // Report in the original namespace. Only called for paths with a known obscurer.
+    void report(RunfilesConflictReceiver receiver, PathFragment path) {
+      var prefix = path;
+      while (prefix.isMultiSegment()) {
+        prefix = prefix.getParentDirectory();
+        var ancestor = get(prefix);
+        if (ancestor != null) {
+          var expected = get(path).getExecPath();
+          if (!ancestor.getExecPath().getRelative(path.relativeTo(prefix)).equals(expected)) {
+            receiver.prefixConflict(
+                "runfiles symlink "
+                    + path
+                    + " -> "
+                    + expected
+                    + " obscured by "
+                    + prefix
+                    + " -> "
+                    + ancestor.getExecPath());
+          }
+          return;
+        }
+      }
+      throw new IllegalStateException("no prefix of " + path);
+    }
+
+    // If two raw names translate to the same final path, replay in the original hash
+    // order so that the same artifact wins.
+    void restore(Map<PathFragment, Artifact> retained) {
+      workspace.clear();
+      root.clear();
+      retained.forEach(
+          (p, a) -> {
+            if (p.startsWith(UP)) {
+              var external = p.subFragment(1);
+              sawWorkspace |= external.startsWith(WORKSPACE);
+              putRoot(external, a);
+            } else {
+              sawWorkspace = true;
+              if (SPLIT_EXTERNAL_PATHS && !p.isEmpty() && !p.isAbsolute()) {
+                workspace.put(p, a);
+              } else {
+                putRoot(workspacePathInterner.intern(WORKSPACE.getRelative(p)), a);
+              }
+            }
+          });
+    }
+
+    void materialize() {
+      for (var it = workspace.entrySet().iterator(); it.hasNext(); ) {
+        var pair = it.next();
+        root.put(workspacePathInterner.intern(WORKSPACE.getRelative(pair.getKey())), pair.getValue());
+        it.remove();
       }
     }
+  }
 
-    for (SymlinkEntry entry : rootSymlinks.toList()) {
-      sawWorkspaceName |= entry.getPath().startsWith(workspaceName);
-      checkAndPut(
-          finalManifest, receiver, entry.getPath(), entry.getArtifact(), originatingTargetRoot);
+  private static Set<PathFragment> obscured(
+      SortedMap<PathFragment, Artifact> inputs, boolean external) {
+    // In string order, "a", "a-b", "a/c", keep "a" pending past "a-b".
+    var pending = new ArrayDeque<String>();
+    Set<PathFragment> obscured = new HashSet<>();
+    for (var p : inputs.keySet()) {
+      var s = p.getPathString();
+      if (!external && s.length() == p.getDriveStrLength()) {
+        continue;
+      }
+      while (!pending.isEmpty() && !s.startsWith(pending.peek())) {
+        pending.pop();
+      }
+      if (!pending.isEmpty()
+          && (pending.peek().isEmpty() || s.charAt(pending.peek().length()) == '/')
+          // A drive-relative path like "C:" is not an ancestor of "C:/child".
+          && pending.peek().length() >= p.getDriveStrLength()) {
+        obscured.add(p);
+      } else {
+        pending.push(s);
+      }
     }
+    return obscured;
+  }
 
+  private void resolveNonRootLinks(Manifest result, RunfilesConflictReceiver receiver) {
+    var main = obscured(result.workspace, false);
+    var external = obscured(result.root, true);
+
+    boolean report =
+        (receiver != RunfilesConflictReceiver.NO_OP && !(main.isEmpty() && external.isEmpty()));
+    Map<PathFragment, Artifact> retained =
+        result.needOriginalOrder || emptyFilesSupplier != DUMMY_EMPTY_FILES_SUPPLIER
+            ? Maps.newHashMapWithExpectedSize(result.root.size() + result.workspace.size())
+            : null;
+    // Diagnostics follow input order. Empty-file suppliers see the filtered original paths.
+    if (report || retained != null) {
+      Set<PathFragment> reported = new HashSet<>();
+      addInputs(
+          (p, unused) -> {
+            boolean hidden =
+                SPLIT_EXTERNAL_PATHS && p.startsWith(UP)
+                    ? external.contains(p.subFragment(1))
+                    : main.contains(p);
+            if (hidden) {
+              if (report && reported.add(p)) {
+                result.report(receiver, p);
+              }
+            } else if (retained != null) {
+              retained.put(p, result.get(p));
+            }
+            return null;
+          },
+          /* putExternal= */ null,
+          RunfilesConflictReceiver.NO_OP,
+          /* originatingTargetRoot= */ null);
+    }
+    main.forEach(result.workspace::remove);
+    external.forEach(result.root::remove);
+    if (retained != null) {
+      for (var path : emptyFilesSupplier.getExtraPaths(retained.keySet())) {
+        retained.put(path, null);
+        if (!result.needOriginalOrder) {
+          // An extra path can itself introduce an alias.
+          result.put(path, null);
+        }
+      }
+      if (result.needOriginalOrder) {
+        result.restore(retained);
+      }
+    }
+    result.sawWorkspace |= !result.workspace.isEmpty();
+  }
+
+  private Manifest resolve(
+      RunfilesConflictReceiver receiver,
+      @Nullable Artifact repoMappingManifest,
+      @Nullable ArtifactRoot originatingTargetRoot,
+      boolean materialize) {
+    var result = new Manifest();
+    addInputs(
+        result::put,
+        SPLIT_EXTERNAL_PATHS ? result::putExternal : null,
+        receiver,
+        originatingTargetRoot);
+    resolveNonRootLinks(result, receiver);
+
+    // Root symlinks and repo mappings take precedence and are not filtered for obscuring.
+    if (materialize || morePrefixedLinksThan(result.workspace.size())) {
+      result.materialize();
+    }
+    Put put = result.workspace.isEmpty() ? result.root::put : result::putRoot;
+    for (var link : rootSymlinks.toList()) {
+      result.sawWorkspace |= link.getPath().startsWith(WORKSPACE);
+      checkAndPut(put, receiver, link.getPath(), link.getArtifact(), originatingTargetRoot);
+    }
     if (repoMappingManifest != null) {
       checkAndPut(
-          finalManifest,
-          receiver,
-          REPO_MAPPING_PATH_FRAGMENT,
-          repoMappingManifest,
-          originatingTargetRoot);
+          put, receiver, REPO_MAPPING_PATH_FRAGMENT, repoMappingManifest, originatingTargetRoot);
     }
-
-    if (!sawWorkspaceName) {
-      // If we haven't seen it and we have seen other files, add the workspace name directory. It
-      // might not be there if all of the runfiles are from other repos (and then running from
-      // x.runfiles/ws will fail, because ws won't exist). We can't tell Runfiles to create a
-      // directory, so instead this creates a hidden file inside the desired directory.
-      finalManifest.put(workspaceName.getRelative(".runfile"), null);
+    if (!result.sawWorkspace) {
+      // Ensure tools can chdir to the workspace even when all their files are external.
+      put.put(WORKSPACE.getRelative(".runfile"), null);
     }
+    return result;
+  }
 
-    return finalManifest;
+  // When most entries are root symlinks, hash their existing full names rather than stripping
+  // the workspace prefix from many of them to avoid adding it to a few ordinary files.
+  private boolean morePrefixedLinksThan(int relative) {
+    var roots = rootSymlinks.toList();
+    if (relative != 0 && roots.size() > relative) {
+      for (var link : roots) {
+        if (link.getPath().getPathString().startsWith(PREFIX) && --relative < 0) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private void addInputs(
+      Put put,
+      @Nullable Put putExternal,
+      RunfilesConflictReceiver receiver,
+      @Nullable ArtifactRoot originatingTargetRoot) {
+    for (SymlinkEntry entry : symlinks.toList()) {
+      checkAndPut(put, receiver, entry.getPath(), entry.getArtifact(), originatingTargetRoot);
+    }
+    for (Artifact artifact : artifacts.toList()) {
+      if (putExternal != null) {
+        PathFragment external = artifact.getExternalRlocationPath();
+        if (external != null) {
+          checkAndPut(putExternal, receiver, external, artifact, originatingTargetRoot);
+          continue;
+        }
+      }
+      checkAndPut(put, receiver, artifact.getRunfilesPath(), artifact, originatingTargetRoot);
+    }
   }
 
   /** Returns the root symlinks. */
@@ -492,7 +637,7 @@ public final class Runfiles implements RunfilesApi {
   }
 
   private static void checkAndPut(
-      Map<PathFragment, Artifact> map,
+      Put map,
       RunfilesConflictReceiver receiver,
       PathFragment path,
       @Nullable Artifact artifact,
