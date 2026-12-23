@@ -1120,11 +1120,13 @@ public final class Profiler {
   public final class AsyncProfiler implements SilentCloseable {
     @Nullable private final Lane lane;
     private final long startTimeNanos;
+    private final ProfilerTask type;
     private final String description;
 
-    private AsyncProfiler(String prefix, String description) {
+    private AsyncProfiler(String prefix, ProfilerTask type, String description) {
       this.lane = multiLaneGenerator.acquire(prefix);
-      this.startTimeNanos = clock.nanoTime();
+      this.startTimeNanos = lane == null ? 0 : clock.nanoTime();
+      this.type = type;
       this.description = description;
     }
 
@@ -1179,8 +1181,16 @@ public final class Profiler {
 
     @Override
     public void close() {
-      completeTask(lane.id, startTimeNanos, ProfilerTask.INFO, description);
-      multiLaneGenerator.release(lane);
+      if (lane == null) {
+        return;
+      }
+      try {
+        if (isProfiling(type)) {
+          completeTask(lane.id, startTimeNanos, type, description);
+        }
+      } finally {
+        multiLaneGenerator.release(lane);
+      }
     }
   }
 
@@ -1191,6 +1201,11 @@ public final class Profiler {
    * @param description the description of task.
    */
   public AsyncProfiler profileAsync(String prefix, String description) {
-    return new AsyncProfiler(prefix, description);
+    return new AsyncProfiler(prefix, ProfilerTask.INFO, description);
+  }
+
+  /** Profiles one task that may finish on another thread. */
+  public SilentCloseable profileAsync(String prefix, ProfilerTask type, String description) {
+    return isProfiling(type) ? new AsyncProfiler(prefix, type, description) : NOP;
   }
 }

@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.profiler.Profiler;
+import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.remote.RemoteServerCapabilities.ServerCapabilitiesRequirement;
 import com.google.devtools.build.lib.remote.common.RemoteExecutionCapabilitiesException;
 import com.google.devtools.build.lib.remote.grpc.ChannelConnectionFactory;
@@ -121,7 +122,10 @@ public class GoogleChannelConnectionFactory
   private ListenableFuture<ServerCapabilities> getAndVerifyServerCapabilities(
       ManagedChannel channel) {
     if (getAndVerifyServerCapabilitiesStarted.compareAndSet(false, true)) {
-      var s = Profiler.instance().profile("getAndVerifyServerCapabilities");
+      var s =
+          Profiler.instance()
+              .profileAsync(
+                  "remote capabilities", ProfilerTask.INFO, "getAndVerifyServerCapabilities");
       var future =
           Futures.transformAsync(
               checkNotNull(remoteServerCapabilities).get(channel),
