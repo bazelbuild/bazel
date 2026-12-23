@@ -44,6 +44,7 @@ java_library(
             "RunfilesRepoMappingManifestTest.java",
             "SourceManifestActionTest.java",
             "SymbolicMacroTest.java",
+            "WorkspaceStatusActionTest.java",
         ],
     ),
     deps = [
@@ -448,6 +449,17 @@ java_test(
     ],
 )
 
+java_test(
+    name = "WorkspaceStatusActionTest",
+    srcs = ["WorkspaceStatusActionTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/analysis:workspace_status_action",
+        "//src/main/java/com/google/devtools/common/options:options_internal",
+        "//third_party:junit4",
+        "//third_party:truth",
+    ],
+)
+
 test_suite(
     name = "AllAnalysisTests",
     tests = [
@@ -463,5 +475,6 @@ test_suite(
         ":RuleConfiguredTargetTest",
         ":SourceManifestActionTest",
         ":SymbolicMacroTest",
+        ":WorkspaceStatusActionTest",
     ],
 )
