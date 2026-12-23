@@ -24,6 +24,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -82,29 +83,36 @@ final class WorkerExecRoot {
         Iterables.concat(workerFiles, inputs.getFiles().keySet(), inputs.getSymlinks().keySet()),
         outputs);
 
-    // If we have information about the previous contents of the sandbox, update it to reflect
-    // filesystem changes that have happened in the interim, to speed up the cleanup process below.
-    // TODO(tjgq): Consider doing this asynchronously in between worker invocations.
-    if (sandboxContents != null) {
-      SandboxHelpers.updateContentMap(
-          workDir.getParentDirectory(), sandboxContentsTimestamp, sandboxContents);
-    }
+    try {
+      // If we have information about the previous contents of the sandbox, update it to reflect
+      // filesystem changes that have happened in the interim, to speed up the cleanup process
+      // below.
+      // TODO(tjgq): Consider doing this asynchronously in between worker invocations.
+      if (sandboxContents != null) {
+        SandboxHelpers.updateContentMap(
+            workDir.getParentDirectory(), sandboxContentsTimestamp, sandboxContents);
+      }
 
-    // Then do a full traversal of the parent directory of `workDir`. This will use what we computed
-    // above, delete anything unnecessary and update `inputsToCreate`/`dirsToCreate` if something is
-    // can be left without changes (e.g., a symlink that already points to the right destination).
-    // The traversal starts at the parent directory because that is where the sandbox contents map
-    // is rooted; `workDir` is its only entry.
-    SandboxHelpers.cleanExisting(
-        workDir.getParentDirectory(),
-        inputs,
-        inputsToCreate,
-        dirsToCreate,
-        workDir,
-        treeDeleter,
-        execRoot,
-        sandboxContents,
-        workerFiles);
+      // Then do a full traversal of the parent directory of `workDir`. This will use what we
+      // computed above, delete anything unnecessary and update `inputsToCreate`/`dirsToCreate` if
+      // something is can be left without changes (e.g., a symlink that already points to the right
+      // destination). The traversal starts at the parent directory because that is where the
+      // sandbox contents map is rooted; `workDir` is its only entry.
+      SandboxHelpers.cleanExisting(
+          workDir.getParentDirectory(),
+          inputs,
+          inputsToCreate,
+          dirsToCreate,
+          workDir,
+          treeDeleter,
+          execRoot,
+          sandboxContents,
+          workerFiles);
+    } catch (InterruptedIOException e) {
+      throw e;
+    } catch (IOException e) {
+      throw new StaleSandboxException(e);
+    }
 
     // Finally, create anything that is still missing. This is non-strict only for historical
     // reasons, we haven't seen what would break if we make it strict.
