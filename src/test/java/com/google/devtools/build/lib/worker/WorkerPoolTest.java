@@ -15,10 +15,13 @@ package com.google.devtools.build.lib.worker;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.worker.WorkerTestUtils.createWorkerKey;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -34,6 +37,8 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import com.google.devtools.common.options.Options;
+import java.io.IOException;
+import java.util.concurrent.CompletableFuture;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -367,5 +372,49 @@ public class WorkerPoolTest {
     workerPool.close();
     verify(factoryMock).destroyWorker(workerKey, worker1);
     verify(factoryMock).destroyWorker(workerKey, worker2);
+  }
+
+  @Test
+  public void testReplace_createsNewWorkerEvenIfOthersAreIdle() throws Exception {
+    WorkerKey workerKey = createWorkerKey(fileSystem, "mnem", false);
+    Worker worker1 = workerPool.borrowWorker(workerKey);
+    Worker worker2 = workerPool.borrowWorker(workerKey);
+    workerPool.returnWorker(workerKey, worker2);
+
+    // Other requests can use the pool while the worker is destroyed.
+    doAnswer(
+            invocation ->
+                CompletableFuture.supplyAsync(() -> workerPool.hasAvailableQuota(workerKey))
+                    .get(30, SECONDS))
+        .when(factoryMock)
+        .destroyWorker(workerKey, worker1);
+
+    Worker worker3 = workerPool.replaceWorker(worker1);
+
+    assertThat(worker3.getWorkerId()).isEqualTo(3);
+    verify(factoryMock).destroyWorker(workerKey, worker1);
+    verify(factoryMock, never()).destroyWorker(workerKey, worker2);
+    assertThat(workerPool.getIdleWorkers()).containsExactly(2);
+    assertThat(workerPool.getNumActive(workerKey)).isEqualTo(1);
+    assertThat(workerPool.getMaxTotalPerKey(workerKey)).isEqualTo(2);
+    workerPool.returnWorker(workerKey, worker3);
+    assertThat(workerPool.getIdleWorkers()).containsExactly(2, 3);
+    assertThat(workerPool.getNumActive(workerKey)).isEqualTo(0);
+  }
+
+  @Test
+  public void testReplace_keepsWorkerActiveIfNoNewOneCanBeCreated() throws Exception {
+    WorkerKey workerKey = createWorkerKey(fileSystem, "mnem", false);
+    Worker worker = workerPool.borrowWorker(workerKey);
+    IOException failure = new IOException("disk full");
+    doThrow(failure).when(factoryMock).create(any());
+
+    IOException e = assertThrows(IOException.class, () -> workerPool.replaceWorker(worker));
+
+    assertThat(e).isSameInstanceAs(failure);
+    verify(factoryMock, never()).destroyWorker(any(), any());
+    assertThat(workerPool.getNumActive(workerKey)).isEqualTo(1);
+    workerPool.returnWorker(workerKey, worker);
+    assertThat(workerPool.getIdleWorkers()).containsExactly(1);
   }
 }
