@@ -166,7 +166,13 @@ public abstract class CompressedTarFunction implements Decompressor {
                 //   case-sensitive filesystem). GNU tar, for example, will drop the new link entry.
                 //   BSD tar on MacOS X (by default case-insensitive) errors and aborts extraction.
               } else {
-                if (filePath.exists()) {
+                if (filePath.exists(Symlinks.NOFOLLOW)) {
+                  if (filePath.isDirectory(Symlinks.NOFOLLOW)) {
+                    throw new IOException(
+                        String.format(
+                            "Failed to extract %s, cannot replace directory with hard link",
+                            strippedRelativePath));
+                  }
                   filePath.delete();
                   // Deleting filePath can remove a symlink used to resolve lastDirectory.
                   lastDirectory = null;
