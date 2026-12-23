@@ -45,20 +45,25 @@ import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.causes.Cause;
 import com.google.devtools.build.lib.causes.LabelCause;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.collect.nestedset.ArtifactNestedSetKey;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.SourceArtifactBatches;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler.Postable;
 import com.google.devtools.build.lib.profiler.GoogleAutoProfilerUtils;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.skyframe.ArtifactFunction.MissingArtifactValue;
 import com.google.devtools.build.lib.skyframe.ArtifactFunction.SourceArtifactException;
+import com.google.devtools.build.lib.skyframe.ArtifactNestedSetFunction.ArtifactNestedSetEvalException;
 import com.google.devtools.build.lib.skyframe.MetadataConsumerForMetrics.FilesMetricConsumer;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindException;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindStrategy;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindStrategy.RewindPlanResult;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Pair;
+import com.google.devtools.build.skyframe.MemoizingEvaluator;
+import com.google.devtools.build.skyframe.NodeEntry;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -66,6 +71,7 @@ import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import net.starlark.java.syntax.Location;
 
@@ -124,6 +130,7 @@ public final class CompletionFunction<
         throws InterruptedException;
   }
 
+  private final Supplier<MemoizingEvaluator> evaluator;
   private final PathResolverFactory pathResolverFactory;
   private final Completor<ValueT, ResultT, KeyT> completor;
   private final SkyframeActionExecutor skyframeActionExecutor;
@@ -132,12 +139,14 @@ public final class CompletionFunction<
   private final BugReporter bugReporter;
 
   CompletionFunction(
+      Supplier<MemoizingEvaluator> evaluator,
       PathResolverFactory pathResolverFactory,
       Completor<ValueT, ResultT, KeyT> completor,
       SkyframeActionExecutor skyframeActionExecutor,
       FilesMetricConsumer topLevelArtifactsMetric,
       ActionRewindStrategy actionRewindStrategy,
       BugReporter bugReporter) {
+    this.evaluator = checkNotNull(evaluator);
     this.pathResolverFactory = checkNotNull(pathResolverFactory);
     this.completor = checkNotNull(completor);
     this.skyframeActionExecutor = checkNotNull(skyframeActionExecutor);
@@ -159,8 +168,12 @@ public final class CompletionFunction<
     ValueT value = valueAndArtifactsToBuild.first;
     ArtifactsToBuild artifactsToBuild = valueAndArtifactsToBuild.second;
 
-    ImmutableList<Artifact> allArtifacts = artifactsToBuild.getAllArtifacts().toList();
-    SkyframeLookupResult inputDeps = env.getValuesAndExceptions(Artifact.keys(allArtifacts));
+    NestedSet<Artifact> outputs = artifactsToBuild.getAllArtifacts();
+    ImmutableList<Artifact> allArtifacts = outputs.toList();
+    OutputDeps deps = requestOutputs(outputs, allArtifacts, env);
+    if (deps == null) {
+      return null;
+    }
 
     boolean allArtifactsAreImportant = artifactsToBuild.areAllOutputGroupsImportant();
 
@@ -187,9 +200,7 @@ public final class CompletionFunction<
     FilesMetricConsumer currentConsumer = new FilesMetricConsumer();
     for (Artifact input : allArtifacts) {
       try {
-        SkyValue artifactValue =
-            inputDeps.getOrThrow(
-                Artifact.key(input), ActionExecutionException.class, SourceArtifactException.class);
+        SkyValue artifactValue = deps.getValue(input);
         if (artifactValue == null) {
           continue;
         }
@@ -323,6 +334,93 @@ public final class CompletionFunction<
     topLevelArtifactsMetric.mergeIn(currentConsumer);
 
     return completor.getResult();
+  }
+
+  @Nullable
+  private OutputDeps requestOutputs(
+      NestedSet<Artifact> outputs, ImmutableList<Artifact> artifacts, Environment env)
+      throws InterruptedException {
+    if (env.inErrorBubbling()) {
+      return OutputDeps.requestDirectly(artifacts, env);
+    }
+    var sources = SourceArtifactBatches.partition(outputs, artifacts);
+    if (sources.isEmpty()) {
+      return OutputDeps.requestDirectly(artifacts, env);
+    }
+
+    // Rewinding a generating action need not dirty all its consumers. Request producers
+    // directly so Skyframe checks their versions when verifying this completion clean.
+    var producers = ImmutableSet.<SkyKey>builder();
+    for (Artifact artifact : artifacts) {
+      if (!artifact.isSourceArtifact()) {
+        producers.add(Artifact.key(artifact));
+      }
+    }
+    var keys = Iterables.concat(sources, producers.build());
+    var lookup = env.getValuesAndExceptions(keys);
+    boolean pendingBatch = false;
+    for (SkyKey key : keys) {
+      try {
+        SkyValue value =
+            lookup.getOrThrow(
+                key,
+                ActionExecutionException.class,
+                SourceArtifactException.class,
+                ArtifactNestedSetEvalException.class);
+        if (value instanceof MissingArtifactValue
+            || value == ArtifactNestedSetValue.SOME_MISSING) {
+          return OutputDeps.requestDirectly(artifacts, env);
+        }
+        pendingBatch |= value == null && key instanceof ArtifactNestedSetKey;
+      } catch (ActionExecutionException
+          | SourceArtifactException
+          | ArtifactNestedSetEvalException e) {
+        // Request every artifact for diagnostics and to report partially built output groups.
+        return OutputDeps.requestDirectly(artifacts, env);
+      }
+    }
+    MemoizingEvaluator sourceEvaluator = evaluator.get();
+    if (pendingBatch && hasKnownSourceError(artifacts, sourceEvaluator)) {
+      // A direct request reports the error before Skyframe schedules any pending producers
+      // under --nokeep_going, even if the batch containing the source has never been evaluated.
+      return OutputDeps.requestDirectly(artifacts, env);
+    }
+    return env.valuesMissing() ? null : new OutputDeps(lookup, sourceEvaluator);
+  }
+
+  private static boolean hasKnownSourceError(
+      ImmutableList<Artifact> artifacts, MemoizingEvaluator evaluator) throws InterruptedException {
+    for (Artifact artifact : artifacts) {
+      if (!artifact.isSourceArtifact()) {
+        continue;
+      }
+      NodeEntry entry = evaluator.getExistingEntryAtCurrentlyEvaluatingVersion(artifact);
+      if (entry != null && entry.isDone()) {
+        SkyValue value = entry.getValue();
+        if (value == null || value instanceof MissingArtifactValue) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private record OutputDeps(SkyframeLookupResult lookup, @Nullable MemoizingEvaluator sources) {
+    static OutputDeps requestDirectly(ImmutableList<Artifact> artifacts, Environment env)
+        throws InterruptedException {
+      return new OutputDeps(env.getValuesAndExceptions(Artifact.keys(artifacts)), null);
+    }
+
+    @Nullable
+    SkyValue getValue(Artifact artifact)
+        throws InterruptedException, ActionExecutionException, SourceArtifactException {
+      if (sources != null && artifact.isSourceArtifact()) {
+        // Every source request has finished successfully, and sources cannot be rewound.
+        return checkNotNull(sources.getExistingValue(artifact), artifact);
+      }
+      return lookup.getOrThrow(
+          Artifact.key(artifact), ActionExecutionException.class, SourceArtifactException.class);
+    }
   }
 
   private void postFailedEvent(
