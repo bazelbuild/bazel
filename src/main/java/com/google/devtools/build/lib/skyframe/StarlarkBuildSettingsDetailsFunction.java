@@ -22,6 +22,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.ProjectResolutionException;
+import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.Scope;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue.CustomExecScopeValue;
@@ -742,10 +743,9 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
   }
 
   private static Object getDefault(Rule rule) {
-    Object value = rule.getAttr(STARLARK_BUILD_SETTING_DEFAULT_ATTR_NAME);
-    return rule.getRuleClassObject().getBuildSetting().allowsMultiple()
-        ? ImmutableList.of(value)
-        : value;
+    return configuredValue(
+        rule.getRuleClassObject().getBuildSetting(),
+        rule.getAttr(STARLARK_BUILD_SETTING_DEFAULT_ATTR_NAME));
   }
 
   @Nullable
@@ -755,8 +755,12 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
       return null;
     }
     BuildSetting buildSetting = rule.getRuleClassObject().getBuildSetting();
-    Object value = attrs.get("on_leave_scope", buildSetting.getType());
-    return buildSetting.allowsMultiple() ? ImmutableList.of(value) : value;
+    return configuredValue(buildSetting, attrs.get("on_leave_scope", buildSetting.getType()));
+  }
+
+  private static Object configuredValue(BuildSetting buildSetting, Object attributeValue) {
+    return BuildOptions.canonicalizeStarlarkOption(
+        buildSetting.allowsMultiple() ? ImmutableList.of(attributeValue) : attributeValue);
   }
 
   private static final class StarlarkBuildSettingsDetailsException extends SkyFunctionException {

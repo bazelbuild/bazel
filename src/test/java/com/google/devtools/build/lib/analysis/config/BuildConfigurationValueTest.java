@@ -33,6 +33,7 @@ import com.google.devtools.common.options.Options;
 import com.google.devtools.common.options.OptionsClass;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import net.starlark.java.eval.StarlarkList;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -651,7 +652,7 @@ public final class BuildConfigurationValueTest extends ConfigurationTestCase {
     assertThat(execOptions.getStarlarkOptions())
         .containsEntry(
             Label.parseCanonicalUnchecked("//test:flag"),
-            allowsMultiple ? ImmutableList.of(expected) : expected);
+            allowsMultiple ? StarlarkList.immutableOf(expected) : expected);
     if (!setReferencedFlag) {
       assertThat(targetOptions.getStarlarkOptions())
           .doesNotContainKey(Label.parseCanonicalUnchecked("//other:flag"));
@@ -731,7 +732,8 @@ public final class BuildConfigurationValueTest extends ConfigurationTestCase {
     if (onLeaveScopeIsDefault) {
       assertThat(execOptions.getStarlarkOptions()).doesNotContainKey(flag);
     } else {
-      assertThat(execOptions.getStarlarkOptions()).containsEntry(flag, ImmutableList.of("exec"));
+      assertThat(execOptions.getStarlarkOptions())
+          .containsEntry(flag, StarlarkList.immutableOf("exec"));
     }
   }
 
