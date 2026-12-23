@@ -110,7 +110,7 @@ class TestWrapperTest(test_base.TestBase):
             '    name = "undecl_test",',
             '    srcs = ["undecl_test.py"],',
             '    data = ["dummy.ico", "dummy.dat"],',
-            '    deps = ["@bazel_tools//tools/python/runfiles"],',
+            '    deps = ["@rules_python//python/runfiles"],',
             ')',
             'py_test(',
             '    name = "annot_test",',
@@ -174,7 +174,7 @@ class TestWrapperTest(test_base.TestBase):
 
     self.ScratchFile(
         'foo/undecl_test.py', [
-            'from bazel_tools.tools.python.runfiles import runfiles',
+            'from python.runfiles import runfiles',
             'import os',
             'import shutil',
             '',
