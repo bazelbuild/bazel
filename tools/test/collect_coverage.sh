@@ -149,6 +149,12 @@ if [[ "$SPLIT_COVERAGE_POST_PROCESSING" == "1" && "$IS_COVERAGE_SPAWN" == "1" ]]
 fi
 # TODO(bazel-team): cd should be avoided.
 cd $ROOT
+if [[ "${BAZEL_LLVM_NATIVE_COMBINED_COVERAGE:-}" == "1" ]]; then
+  source "$(dirname "$(resolve_links "${BASH_SOURCE[0]}")")/llvm_coverage.sh" || exit 1
+  llvm_collect_native_coverage "${LLVM_PROFDATA:-}" "${LLVM_COV:-}" \
+    "$COVERAGE_MANIFEST" "$COVERAGE_DIR" "$COVERAGE_OUTPUT_FILE"
+  exit $?
+fi
 # Call the C++ code coverage collection script.
 if [[ -n "$GENERATE_LLVM_LCOV" && "$CC_CODE_COVERAGE_SCRIPT" ]]; then
     if ! eval "${CC_CODE_COVERAGE_SCRIPT}" && test -z "${IGNORE_COVERAGE_COLLECTION_FAILURES:-}"; then

@@ -24,6 +24,7 @@ import com.google.devtools.build.lib.analysis.starlark.annotations.StarlarkConfi
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.starlarkbuildapi.test.CoverageConfigurationApi;
+import com.google.devtools.common.options.EnumConverter;
 import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
 import com.google.devtools.common.options.OptionEffectTag;
@@ -35,9 +36,44 @@ import javax.annotation.Nullable;
 @RequiresOptions(options = {CoreOptions.class, CoverageConfiguration.CoverageOptions.class})
 public class CoverageConfiguration extends Fragment implements CoverageConfigurationApi {
 
+  /** Format of the combined coverage report. */
+  public enum ReportType {
+    NONE,
+    LCOV,
+    LLVM,
+  }
+
+  public static class ReportTypeConverter extends EnumConverter<ReportType> {
+    public ReportTypeConverter() {
+      super(ReportType.class, "combined coverage report type");
+    }
+  }
+
   /** Command-line options. */
   @OptionsClass
   public abstract static class CoverageOptions extends FragmentOptions {
+
+    @Option(
+        name = "combined_report",
+        converter = ReportTypeConverter.class,
+        documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
+        effectTags = {OptionEffectTag.AFFECTS_OUTPUTS, OptionEffectTag.LOADING_AND_ANALYSIS},
+        defaultValue = "lcov",
+        help = "Specifies the combined coverage report format: none, lcov, or llvm.")
+    public abstract ReportType getCombinedReport();
+
+    public abstract void setCombinedReport(ReportType value);
+
+    @Override
+    public CoverageOptions getNormalized() {
+      // Disabling the combined report does not change how individual LCOV tests are built.
+      if (getCombinedReport() != ReportType.NONE) {
+        return this;
+      }
+      CoverageOptions normalized = (CoverageOptions) clone();
+      normalized.setCombinedReport(ReportType.LCOV);
+      return normalized;
+    }
 
     @Option(
         name = "coverage_output_generator",
@@ -89,6 +125,10 @@ public class CoverageConfiguration extends Fragment implements CoverageConfigura
     return coverageOptions != null;
   }
 
+  public boolean isLlvmCoverageEnabled() {
+    return coverageOptions != null && coverageOptions.getCombinedReport() == ReportType.LLVM;
+  }
+
   @Override
   @StarlarkConfigurationField(
       name = "output_generator",
@@ -106,6 +146,8 @@ public class CoverageConfiguration extends Fragment implements CoverageConfigura
     if (coverageOptions == null) {
       return null;
     }
-    return coverageOptions.getCoverageReportGenerator();
+    return isLlvmCoverageEnabled()
+        ? Label.parseCanonicalUnchecked("@bazel_tools//tools/test:llvm_coverage_report_generator")
+        : coverageOptions.getCoverageReportGenerator();
   }
 }

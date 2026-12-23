@@ -21,6 +21,7 @@ import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.analysis.FilesToRunProvider;
 import com.google.devtools.build.lib.analysis.TransitiveInfoCollection;
 import com.google.devtools.build.lib.analysis.TransitiveInfoProvider;
+import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.packages.TestTimeout;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
@@ -62,7 +63,17 @@ public final class TestProvider implements TransitiveInfoProvider {
     record CoverageParams(
         ImmutableList<Artifact> coverageArtifacts,
         FilesToRunProvider coverageReportGenerator,
-        ActionOwner actionOwner) {}
+        ActionOwner actionOwner,
+        @Nullable LlvmCoverageInputs llvmInputs) {}
+
+    /** The declared inputs and toolchain for one test's native LLVM coverage. */
+    @AutoCodec
+    public record LlvmCoverageInputs(
+        Artifact manifest,
+        NestedSet<Artifact> metadataFiles,
+        NestedSet<Artifact> supportFiles,
+        String profdata,
+        String cov) {}
 
     private final int runs;
     private final int shards;
@@ -137,6 +148,11 @@ public final class TestProvider implements TransitiveInfoProvider {
     /** Returns the coverageArtifacts. */
     public ImmutableList<Artifact> getCoverageArtifacts() {
       return coverageParams != null ? coverageParams.coverageArtifacts() : ImmutableList.of();
+    }
+
+    @Nullable
+    public LlvmCoverageInputs getLlvmCoverageInputs() {
+      return coverageParams != null ? coverageParams.llvmInputs() : null;
     }
 
     /**

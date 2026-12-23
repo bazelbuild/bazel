@@ -14,58 +14,19 @@
 
 package com.google.devtools.build.lib.bazel.coverage;
 
-import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.analysis.test.CoverageConfiguration.CoverageOptions;
+import com.google.devtools.build.lib.analysis.test.CoverageConfiguration.ReportType;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportArtifacts;
 import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.runtime.BlazeModule;
-import com.google.devtools.common.options.EnumConverter;
-import com.google.devtools.common.options.Option;
-import com.google.devtools.common.options.OptionDocumentationCategory;
-import com.google.devtools.common.options.OptionEffectTag;
-import com.google.devtools.common.options.OptionsBase;
-import com.google.devtools.common.options.OptionsClass;
 import com.google.devtools.common.options.OptionsProvider;
 import javax.annotation.Nullable;
 
 /** Adds support for coverage report generation. */
 public class BazelCoverageReportModule extends BlazeModule {
-
-  /** Options that affect coverage report generation. */
-  @OptionsClass
-  public abstract static class Options extends OptionsBase {
-
-    @Option(
-        name = "combined_report",
-        converter = ReportTypeConverter.class,
-        documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
-        effectTags = {OptionEffectTag.UNKNOWN},
-        defaultValue = "lcov",
-        help =
-            "Specifies desired cumulative coverage report type. At this point only LCOV "
-                + "is supported.")
-    public abstract ReportType getCombinedReport();
-  }
-
-  /** Possible values for the --combined_report option. */
-  public enum ReportType {
-    NONE,
-    LCOV,
-  }
-
-  /** Converter for the --combined_report option. */
-  public static class ReportTypeConverter extends EnumConverter<ReportType> {
-    public ReportTypeConverter() {
-      super(ReportType.class, "combined coverage report type");
-    }
-  }
-
-  @Override
-  public ImmutableList<Class<? extends OptionsBase>> getCommandOptions(String commandName) {
-    return commandName.equals("build") ? ImmutableList.of(Options.class) : ImmutableList.of();
-  }
 
   @Override
   public void buildComplete(BuildResult result) {
@@ -73,20 +34,43 @@ public class BazelCoverageReportModule extends BlazeModule {
     if (artifacts == null) {
       return;
     }
+    String format = artifacts.nativeProfile() == null ? "lcov" : "json";
     result
         .getBuildToolLogCollection()
-        .addLocalFile("coverage_report.lcov", artifacts.coverageReport().getPath())
-        .addLocalFile("baseline_report.lcov", artifacts.baselineReport().getPath());
+        .addLocalFile("coverage_report." + format, artifacts.coverageReport().getPath())
+        .addLocalFile("baseline_report." + format, artifacts.baselineReport().getPath());
+    if (artifacts.nativeProfile() != null) {
+      result
+          .getBuildToolLogCollection()
+          .addLocalFile("coverage_report.profdata", artifacts.nativeProfile().getPath());
+    }
   }
 
   @Override
   @Nullable
   public CoverageReportActionFactory getCoverageReportFactory(OptionsProvider commandOptions) {
-    Options options = commandOptions.getOptions(Options.class);
+    CoverageOptions options = commandOptions.getOptions(CoverageOptions.class);
     if (options == null || options.getCombinedReport() == ReportType.NONE) {
       return null;
     }
-    Preconditions.checkArgument(options.getCombinedReport() == ReportType.LCOV);
+    if (options.getCombinedReport() == ReportType.LLVM) {
+      return (eventHandler,
+          directories,
+          configuredTargets,
+          targetsToTest,
+          artifactFactory,
+          actionKeyContext,
+          actionLookupKey) ->
+          new CoverageReportActionBuilder()
+              .createLlvmCoverageActionsWrapper(
+                  eventHandler,
+                  directories,
+                  configuredTargets,
+                  targetsToTest,
+                  artifactFactory,
+                  actionKeyContext,
+                  actionLookupKey);
+    }
     return (eventHandler,
         directories,
         configuredTargets,

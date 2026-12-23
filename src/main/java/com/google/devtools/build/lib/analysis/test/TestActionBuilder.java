@@ -44,6 +44,7 @@ import com.google.devtools.build.lib.analysis.platform.ToolchainTypeInfo;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions.CancelConcurrentTests;
 import com.google.devtools.build.lib.analysis.test.TestProvider.TestParams;
 import com.google.devtools.build.lib.analysis.test.TestProvider.TestParams.CoverageParams;
+import com.google.devtools.build.lib.analysis.test.TestProvider.TestParams.LlvmCoverageInputs;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
@@ -255,6 +256,10 @@ public final class TestActionBuilder {
 
     // If the test rule does not provide InstrumentedFilesProvider, there's not much that we can do.
     final boolean collectCodeCoverage = config.isCodeCoverageEnabled() && instrumentedFiles != null;
+    CoverageConfiguration coverageConfiguration = config.getFragment(CoverageConfiguration.class);
+    boolean llvmCoverage =
+        coverageConfiguration != null && coverageConfiguration.isLlvmCoverageEnabled();
+    LlvmCoverageInputs llvmInputs = null;
 
     TestTargetProperties testProperties =
         new TestTargetProperties(
@@ -365,7 +370,26 @@ public final class TestActionBuilder {
       inputsBuilder.add(instrumentedFileManifest);
       // TODO(ulfjack): Is this even ever set? If yes, does this cost us a lot of memory?
       coverageTestEnv.putAll(instrumentedFiles.getCoverageEnvironment());
+      if (llvmCoverage) {
+        String profdata = coverageTestEnv.get("LLVM_PROFDATA");
+        String cov = coverageTestEnv.get("LLVM_COV");
+        if (profdata == null || cov == null) {
+          ruleContext.ruleError("--combined_report=llvm requires an LLVM coverage toolchain");
+        } else {
+          coverageTestEnv.put("BAZEL_LLVM_NATIVE_COMBINED_COVERAGE", "1");
+          llvmInputs =
+              new LlvmCoverageInputs(
+                  instrumentedFileManifest,
+                  metadataFiles,
+                  instrumentedFiles.getCoverageSupportFiles(),
+                  profdata,
+                  cov);
+        }
+      }
     } else {
+      if (llvmCoverage) {
+        ruleContext.ruleError("--combined_report=llvm requires instrumented coverage targets");
+      }
       executionSettings =
           new TestTargetExecutionSettings(
               ruleContext,
@@ -495,7 +519,8 @@ public final class TestActionBuilder {
       if (reportGenerator.getExecutable() == null) {
         ruleContext.ruleError("--coverage_report_generator does not refer to an executable target");
       }
-      coverageParams = new CoverageParams(coverageArtifacts.build(), reportGenerator, actionOwner);
+      coverageParams =
+          new CoverageParams(coverageArtifacts.build(), reportGenerator, actionOwner, llvmInputs);
     }
 
     return new TestParams(
