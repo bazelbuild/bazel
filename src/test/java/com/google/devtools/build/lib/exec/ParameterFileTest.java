@@ -50,6 +50,17 @@ public class ParameterFileTest extends FoundationTestCase {
   }
 
   @Test
+  public void testWindowsSingleLinePreservesArgumentBoundaries() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ParameterFile.writeParameterFile(
+        out,
+        ImmutableList.of("/I", "C:\\Program Files\\SDK\\", "", "next"),
+        ParameterFileType.WINDOWS_SINGLE_LINE);
+    assertThat(out.toString(StandardCharsets.UTF_8))
+        .isEqualTo("/I \"C:\\Program Files\\SDK\\\\\" \"\" next\n");
+  }
+
+  @Test
   public void testWriteLatin1() throws Exception {
     assertThat(writeContent(StandardCharsets.ISO_8859_1, ImmutableList.of("--füü")))
         .containsExactly("--füü");
