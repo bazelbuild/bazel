@@ -57,6 +57,7 @@ sh_library(
         "//third_party/ijar",
         "//tools:srcs",
         "@bazel_skylib//:test_deps",
+        "//src/java_tools/buildjar:JavaBuilder_deploy.jar",
         "@rules_java//toolchains:current_java_runtime",
     ],
     data = [
