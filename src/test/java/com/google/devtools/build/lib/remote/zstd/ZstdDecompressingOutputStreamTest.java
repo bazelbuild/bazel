@@ -20,9 +20,12 @@ import com.github.luben.zstd.Zstd;
 import com.github.luben.zstd.ZstdOutputStream;
 import com.sun.management.ThreadMXBean;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.management.ManagementFactory;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 import java.util.zip.CRC32;
 import java.util.zip.CheckedOutputStream;
@@ -121,6 +124,29 @@ public class ZstdDecompressingOutputStreamTest {
     expected.write(first);
     expected.write(second);
     assertThat(decompressed.toByteArray()).isEqualTo(expected.toByteArray());
+  }
+
+  @Test
+  public void trailingEmptyFrameIsNotWritten() throws IOException {
+    byte[] data = compressibleData(1000);
+    ByteArrayOutputStream decompressed = new ByteArrayOutputStream();
+    List<Integer> writeSizes = new ArrayList<>();
+    OutputStream out =
+        new FilterOutputStream(decompressed) {
+          @Override
+          public void write(byte[] b, int off, int len) throws IOException {
+            writeSizes.add(len);
+            out.write(b, off, len);
+          }
+        };
+
+    try (ZstdDecompressingOutputStream zdos = new ZstdDecompressingOutputStream(out)) {
+      zdos.write(Zstd.compress(data));
+      zdos.write(Zstd.compress(new byte[0]));
+    }
+
+    assertThat(decompressed.toByteArray()).isEqualTo(data);
+    assertThat(writeSizes).doesNotContain(0);
   }
 
   @Test

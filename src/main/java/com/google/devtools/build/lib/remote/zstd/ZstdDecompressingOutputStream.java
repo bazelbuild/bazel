@@ -91,7 +91,10 @@ public final class ZstdDecompressingOutputStream extends OutputStream {
       do {
         output.clear();
         produced = decompressor.read(output);
-        out.write(output.array(), output.arrayOffset(), produced);
+        // Once it has all of the content, the underlying stream may not even accept an empty write.
+        if (produced > 0) {
+          out.write(output.array(), output.arrayOffset(), produced);
+        }
         // Output that doesn't fit into the buffer stays in the decompressor until the next read,
         // so read until it neither consumes input nor produces output.
       } while (produced > 0 || decompressor.hasInput());
