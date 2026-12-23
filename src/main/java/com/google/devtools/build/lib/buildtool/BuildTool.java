@@ -495,7 +495,7 @@ public class BuildTool {
    * BaselineOptionsFunction} for more details on how this mapping is consumed and further adjusted.
    */
   private BuildOptions addPlatformFlags(BuildRequest request, BuildOptions originalOptions)
-      throws InterruptedException, RepositoryMappingResolutionException {
+      throws InterruptedException, RepositoryMappingResolutionException, OptionsParsingException {
     if (originalOptions.get(PlatformOptions.class).getPlatforms().isEmpty()) {
       return originalOptions;
     }
@@ -525,11 +525,7 @@ public class BuildTool {
               },
               env.getSkyframeExecutor().getMainRepoMapping(env.getReporter()));
       if (targetPlatformFlags.isPresent()) {
-        try {
-          return targetPlatformFlags.get().mergeWith(originalOptions).getOptions();
-        } catch (OptionsParsingException e) {
-          throw new IllegalStateException("Failed to merge platform flags", e);
-        }
+        return targetPlatformFlags.get().mergeWith(originalOptions).getOptions();
       }
     } catch (NoSuchTargetException e) {
       // Already handled by env.getReporter()).
