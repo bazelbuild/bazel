@@ -22,16 +22,6 @@ exports_files([
     "MODULE.tools",
 ])
 
-sh_binary(
-    name = "md5",
-    srcs = select({
-        "//src/conditions:darwin": ["md5_darwin_freebsd.sh"],
-        "//src/conditions:freebsd": ["md5_darwin_freebsd.sh"],
-        "//src/conditions:openbsd": ["md5_openbsd.sh"],
-        "//conditions:default": ["md5_default.sh"],
-    }),
-)
-
 [genrule(
     name = "install_base_key-file" + suffix,
     srcs = [
@@ -51,9 +41,9 @@ sh_binary(
         ],
     }) + embedded_tools_target,
     outs = ["install_base_key" + suffix],
-    cmd = "$(location :md5) $(SRCS) > $@",
+    cmd = "$(location //src/tools/install_base_key) $(SRCS) > $@",
     tools = [
-        ":md5",
+        "//src/tools/install_base_key",
     ],
 ) for suffix, embedded_tools_target in {
     "_jdk_allmodules": [":embedded_tools_jdk_allmodules"],
@@ -427,6 +417,7 @@ filegroup(
         "//src/tools/bzlmod:srcs",
         "//src/tools/diskcache:srcs",
         "//src/tools/execlog:srcs",
+        "//src/tools/install_base_key:srcs",
         "//src/tools/launcher:srcs",
         "//src/tools/one_version:srcs",
         "//src/tools/remote:srcs",
