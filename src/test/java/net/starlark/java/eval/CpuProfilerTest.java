@@ -76,6 +76,11 @@ public final class CpuProfilerTest {
     ParserInput input =
         ParserInput.fromLines(
             """
+            def two_sites():
+                print(1)
+                print(2)
+            two_sites()
+
             x = [0]
 
             def f():
@@ -95,6 +100,8 @@ public final class CpuProfilerTest {
     Module module = Module.create();
     try (Mutability mu = Mutability.create("test")) {
       StarlarkThread thread = StarlarkThread.createTransient(mu, StarlarkSemantics.DEFAULT);
+      // Sample both call sites regardless of when SIGPROF arrives.
+      thread.setPrintHandler((t, msg) -> current.addEvent(1, Debug.getCallStack(t)));
       Starlark.execFile(input, FileOptions.DEFAULT, module, thread);
     }
 
@@ -114,15 +121,27 @@ public final class CpuProfilerTest {
     }
     var locations = new HashMap<Long, Location>();
     for (Location location : proto.getLocationList()) {
+      if (location.getAddress() != 0) {
+        throw new AssertionError("Unexpected machine address on Starlark location " + location);
+      }
       locations.put(location.getId(), location);
     }
     var sampledFunctions = new TreeSet<String>();
+    var lines = new TreeSet<Long>();
     for (Sample sample : proto.getSampleList()) {
       for (long locationId : sample.getLocationIdList()) {
         for (Line line : locations.get(locationId).getLineList()) {
-          sampledFunctions.add(functionNames.get(line.getFunctionId()));
+          String name = functionNames.get(line.getFunctionId());
+          sampledFunctions.add(name);
+          if (name.equals("two_sites")) {
+            lines.add(line.getLine());
+          }
         }
       }
+    }
+
+    if (!lines.contains(2L) || !lines.contains(3L)) {
+      throw new AssertionError("Expected samples at both print calls, got lines " + lines);
     }
 
     // We'll assert that a few key functions have been sampled.
