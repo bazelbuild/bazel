@@ -181,6 +181,13 @@ Build settings are by default only applied to the `target` [configuration]
 configuration. To have the build setting applied to both the `target` and `exec`
 configurations set the `scope` attribute to `"universal"`.
 
+To have the build setting reset to its default value whenever a transition
+changes `--platforms`, set the `scope` attribute to `"platform"`. This keeps
+values set by one platform's
+[`flags`](/reference/be/platforms-and-toolchains#platform.flags) from leaking
+into the configurations of another platform. Like `"target"` build settings,
+`"platform"` build settings are not applied to the `exec` configuration.
+
 ```python
 # example/BUILD
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
