@@ -138,7 +138,7 @@
   "moduleExtensions": {
     "@@pybind11_bazel+//:python_configure.bzl%extension": {
       "general": {
-        "bzlTransitiveDigest": "/8wOe5PovHiZgFXzYPoZTjhhiNxx+HkH8XdrWmZpDEw=",
+        "bzlTransitiveDigest": "I2iQymFkDsXEIAUTa946ID1SjsLFxg1iL9RVlbwRQFw=",
         "usagesDigest": "fycyB39YnXIJkfWCIXLUKJMZzANcuLy9ZE73hRucjFk=",
         "recordedInputs": [
           "REPO_MAPPING:pybind11_bazel+,bazel_tools bazel_tools",
@@ -164,7 +164,7 @@
     },
     "@@rules_fuzzing+//fuzzing/private:extensions.bzl%non_module_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "HA+MCMex17wl8IQ4o1Tnfyh+Sl9qs52fmX3LZRamhOI=",
+        "bzlTransitiveDigest": "oUH3H5WUlkBHJ75nCeDpoIpmzSql7D9bHdsvzqoxohc=",
         "usagesDigest": "wy6ISK6UOcBEjj/mvJ/S3WeXoO67X+1llb9yPyFtPgc=",
         "recordedInputs": [
           "REPO_MAPPING:rules_fuzzing+,bazel_tools bazel_tools"
@@ -240,7 +240,7 @@
     },
     "@@rules_kotlin+//src/main/starlark/core/repositories:bzlmod_setup.bzl%rules_kotlin_extensions": {
       "general": {
-        "bzlTransitiveDigest": "FeODwUnlfjn69LO/TpJF/JGWlMOzmWFh+g8ZGgzJJFU=",
+        "bzlTransitiveDigest": "5idi/xNXvlmSyfQFpFzym7Drx5YvYsN5zoQhPP9FcVk=",
         "usagesDigest": "QI2z8ZUR+mqtbwsf2fLqYdJAkPOHdOV+tF2yVAUgRzw=",
         "recordedInputs": [
           "REPO_MAPPING:rules_kotlin+,bazel_tools bazel_tools"
@@ -297,7 +297,7 @@
     },
     "@@rules_python+//python/private/pypi:pip.bzl%pip_internal": {
       "general": {
-        "bzlTransitiveDigest": "mHteNXh5KTPhf/XBICvkUqNMFjmZNPZbMHaNVZG0LW0=",
+        "bzlTransitiveDigest": "/XbKFqXEtqrgms6N0gC13saUXTbKkg9V6i2jZ1qejbY=",
         "usagesDigest": "OLoIStnzNObNalKEMRq99FqenhPGLFZ5utVLV4sz7OI=",
         "recordedInputs": [
           "REPO_MAPPING:bazel_features+,bazel_features_globals bazel_features++version_extension+bazel_features_globals",
