@@ -957,8 +957,7 @@ public class RemoteActionFileSystem extends FileSystem {
 
     protected void injectFile(PathFragment path, FileArtifactValue metadata) throws IOException {
       checkArgument(metadata.isRemote(), "metadata is not remote: %s", metadata);
-      createDirectoryAndParents(path.getParentDirectory());
-      InMemoryContentInfo node = getOrCreateWritableInode(path);
+      InMemoryContentInfo node = getOrCreateWritableInode(path, /* createParents= */ true);
       // If a node already exists but is not a regular file, throw an error.
       if (!(node instanceof RemoteInMemoryFileInfo remoteInMemoryFileInfo)) {
         throw new IOException("Could not inject into " + node);
