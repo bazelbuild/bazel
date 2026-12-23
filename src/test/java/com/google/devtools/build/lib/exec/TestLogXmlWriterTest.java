@@ -107,7 +107,7 @@ public final class TestLogXmlWriterTest extends FoundationTestCase {
   }
 
   @Test
-  public void cdataEndIsWrittenLikeTheTestWrapperDoes() throws Exception {
+  public void cdataEndIsSplit() throws Exception {
     assertThat(write("a]]>b]]]>".getBytes(UTF_8), "pkg/test", 0, 0, BlazeTestStatus.PASSED))
         .contains("<![CDATA[a]]>]]<![CDATA[>b]]]>]]<![CDATA[>]]>");
   }
