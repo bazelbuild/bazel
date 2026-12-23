@@ -33,6 +33,7 @@ import com.google.common.flogger.GoogleLogger;
 import com.google.common.io.ByteStreams;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
@@ -45,6 +46,7 @@ import com.google.devtools.build.lib.exec.TreeDeleter;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Sandbox;
 import com.google.devtools.build.lib.server.FailureDetails.Sandbox.Code;
+import com.google.devtools.build.lib.vfs.DigestUtils;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileStatus;
@@ -52,6 +54,7 @@ import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
+import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
@@ -320,8 +323,8 @@ public final class SandboxHelpers {
    * often the previous request's inputs (e.g. classpath jars that a compiler caches). Windows does
    * not allow deleting an open file, so an unchanged copy must be kept rather than recopied.
    *
-   * <p>A copy is kept if its digest matches the input's digest from {@link
-   * SandboxInputs#getInputDigest}. The persistent worker's own {@code workerFiles} cannot change
+   * <p>A copy is kept if its size and digest match the input's metadata from {@link
+   * SandboxInputs#getInputMetadata}. The persistent worker's own {@code workerFiles} cannot change
    * while the worker lives, since their digests are part of the worker key, so a copy of one is
    * also kept if its size and modification time match its source. Any other copy is deleted and
    * copied again.
@@ -577,7 +580,7 @@ public final class SandboxHelpers {
       Set<PathFragment> workerFiles)
       throws IOException {
     return (workerFiles.contains(input) && hasSameSizeAndModificationTime(copy, target))
-        || hasDigest(copy, inputs.getInputDigest(input));
+        || hasSizeAndDigestOfInput(copy, input, inputs);
   }
 
   /**
@@ -597,9 +600,27 @@ public final class SandboxHelpers {
         && copyStat.getLastModifiedTimeNanos() == targetStat.getLastModifiedTimeNanos();
   }
 
-  /** Returns whether {@code digest} is known and is the digest of the regular file {@code path}. */
-  private static boolean hasDigest(Path path, @Nullable byte[] digest) throws IOException {
-    return digest != null && digest.length > 0 && Arrays.equals(path.getDigest(), digest);
+  /**
+   * Returns whether {@code copy} is a regular file with the size and digest that {@code inputs}
+   * knows for {@code input}. The copy is only read once as long as it doesn't change, since {@link
+   * DigestUtils} remembers its digest.
+   */
+  private static boolean hasSizeAndDigestOfInput(
+      Path copy, PathFragment input, SandboxInputs inputs) throws IOException {
+    FileArtifactValue metadata = inputs.getInputMetadata(input);
+    byte[] digest = metadata == null ? null : metadata.getDigest();
+    if (digest == null || digest.length == 0) {
+      return false;
+    }
+    FileStatus stat = copy.statIfFound(Symlinks.NOFOLLOW);
+    if (stat == null || !stat.isFile() || stat.getSize() != metadata.getSize()) {
+      return false;
+    }
+    // On Windows, the change time is looked up when it is first needed. DigestUtils only needs it
+    // after reading the file, but then a write in between would be cached under the old digest.
+    var unused = stat.getLastChangeTimeNanos();
+    return Arrays.equals(
+        DigestUtils.getDigestWithManualFallback(copy, SyscallCache.NO_CACHE, stat), digest);
   }
 
   /**
@@ -739,14 +760,14 @@ public final class SandboxHelpers {
     private final Map<PathFragment, Path> files;
     private final Map<VirtualActionInput, byte[]> virtualInputs;
     private final Map<PathFragment, PathFragment> symlinks;
-    private final InputDigests inputDigests;
+    private final InputMetadata inputMetadata;
 
-    /** Looks up the expected digest of an input, keyed like {@link #getFiles}. */
+    /** Looks up the current metadata of an input, keyed like {@link #getFiles}. */
     @FunctionalInterface
-    public interface InputDigests {
-      /** Returns the input's digest, or null if it isn't known. */
+    public interface InputMetadata {
+      /** Returns the input's metadata, or null if it isn't known. */
       @Nullable
-      byte[] get(PathFragment input) throws IOException;
+      FileArtifactValue get(PathFragment input) throws IOException;
     }
 
     private static final SandboxInputs EMPTY_INPUTS =
@@ -763,26 +784,26 @@ public final class SandboxHelpers {
         Map<PathFragment, Path> files,
         Map<VirtualActionInput, byte[]> virtualInputs,
         Map<PathFragment, PathFragment> symlinks,
-        InputDigests inputDigests) {
+        InputMetadata inputMetadata) {
       this.files = files;
       this.virtualInputs = virtualInputs;
       this.symlinks = symlinks;
-      this.inputDigests = inputDigests;
+      this.inputMetadata = inputMetadata;
     }
 
     /**
-     * Returns a copy of these inputs whose {@link #getInputDigest} uses {@code inputDigests}. This
-     * lets an existing sandbox keep unchanged copies of inputs; see {@link
+     * Returns a copy of these inputs whose {@link #getInputMetadata} uses {@code inputMetadata}.
+     * This lets an existing sandbox keep unchanged copies of inputs; see {@link
      * SandboxHelpers#cleanExisting}.
      */
-    public SandboxInputs withInputDigests(InputDigests inputDigests) {
-      return new SandboxInputs(files, virtualInputs, symlinks, inputDigests);
+    public SandboxInputs withInputMetadata(InputMetadata inputMetadata) {
+      return new SandboxInputs(files, virtualInputs, symlinks, inputMetadata);
     }
 
-    /** Returns the expected digest of the input at {@code input}, or null if it isn't known. */
+    /** Returns the current metadata of the input at {@code input}, or null if it isn't known. */
     @Nullable
-    public byte[] getInputDigest(PathFragment input) throws IOException {
-      return inputDigests.get(input);
+    public FileArtifactValue getInputMetadata(PathFragment input) throws IOException {
+      return inputMetadata.get(input);
     }
 
     public static SandboxInputs getEmptyInputs() {
@@ -810,7 +831,7 @@ public final class SandboxHelpers {
           Maps.filterKeys(files, allowed::contains),
           ImmutableMap.of(),
           Maps.filterKeys(symlinks, allowed::contains),
-          inputDigests);
+          inputMetadata);
     }
 
     @Override
@@ -1101,11 +1122,13 @@ public final class SandboxHelpers {
           }
         } else if (dirent.getType().equals(FILE)) {
           // A file mapped to a symlink target is an input staged as a copy, which
-          // cleanRecursivelyWithInMemoryContents checks before keeping it.
+          // cleanRecursivelyWithInMemoryContents checks before keeping it. Its change time doesn't
+          // matter: a copy staged in the same tick as the timestamp would look modified, but the
+          // worker may hold it open.
           if (stashContents.fileMap().containsKey(dirent.getName())
               && (stashContents.fileMap().get(dirent.getName()) == null
-                  || !absPath.getFileSystem().supportsSymbolicLinksNatively(absPath.asFragment()))
-              && absPath.stat().getLastChangeTimeNanos() < timestamp) {
+                  ? absPath.stat().getLastChangeTimeNanos() < timestamp
+                  : !absPath.getFileSystem().supportsSymbolicLinksNatively(absPath.asFragment()))) {
             filesAndSymlinksToKeep.add(dirent.getName());
           } else {
             absPath.delete();

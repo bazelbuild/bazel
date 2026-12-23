@@ -214,18 +214,16 @@ final class WorkerSpawnRunner implements SpawnRunner {
           Profiler.instance().profile(ProfilerTask.WORKER_SETUP, "Setting up inputs")) {
         SortedMap<PathFragment, ActionInput> inputMapping =
             context.getInputMapping(/* willAccessRepeatedly= */ true);
-        // The digests let a sandboxed worker keep unchanged copies of inputs that it may still
+        // The metadata lets a sandboxed worker keep unchanged copies of inputs that it may still
         // hold open on Windows; see SandboxHelpers.cleanExisting.
         inputFiles =
             SandboxHelpers.processInputFiles(inputMapping, execRoot)
-                .withInputDigests(
+                .withInputMetadata(
                     path -> {
                       ActionInput input = inputMapping.get(path);
-                      if (input == null || input instanceof VirtualActionInput) {
-                        return null;
-                      }
-                      FileArtifactValue metadata = inputFileCache.getInputMetadata(input);
-                      return metadata == null ? null : metadata.getDigest();
+                      return input == null || input instanceof VirtualActionInput
+                          ? null
+                          : inputFileCache.getInputMetadata(input);
                     });
       }
       SandboxOutputs outputs = SandboxHelpers.getOutputs(spawn);
