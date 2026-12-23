@@ -340,17 +340,18 @@ public class WorkerModuleTest {
   }
 
   @Test
-  public void actionOutputsInUse_withoutIdleWorkers_notReleased() throws Exception {
+  public void actionOutputsInUse_idleWorkersDestroyedForOtherAction_released() throws Exception {
     WorkerModule module = new WorkerModule(/* idleWorkersMayHoldOutputs= */ true);
-    when(request.getOptions(WorkerOptions.class)).thenReturn(WorkerOptions.DEFAULTS);
-    setupEnvironment("/outputRoot");
-    module.beforeCommand(env);
-    module.buildStarting(request);
-    var event = new ActionOutputsInUseEvent(mock(Action.class));
+    var unused = startBuildWithIdleWorker(module);
+    // Both actions failed to delete their outputs before either event was handled.
+    var first = new ActionOutputsInUseEvent(mock(Action.class));
+    var second = new ActionOutputsInUseEvent(mock(Action.class));
 
-    env.getEventBus().post(event);
+    env.getEventBus().post(first);
+    env.getEventBus().post(second);
 
-    assertThat(event.released()).isFalse();
+    assertThat(first.released()).isTrue();
+    assertThat(second.released()).isTrue();
   }
 
   @Test

@@ -34,7 +34,7 @@ public final class ActionOutputsInUseEvent implements Postable {
     return action;
   }
 
-  /** Records that a subscriber stopped processes that may have used the outputs. */
+  /** Records that a subscriber's processes that may have used the outputs are stopped by now. */
   public void markReleased() {
     released = true;
   }

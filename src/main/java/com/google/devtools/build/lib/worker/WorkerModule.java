@@ -270,10 +270,14 @@ public class WorkerModule extends BlazeModule {
    * by the action is idle, since the actions that use it depend on this one. One that has merely
    * opened an output may be active, or share its process with an active multiplex worker, and is
    * left alone.
+   *
+   * <p>The event is released even if no worker was idle: another action may have destroyed the
+   * worker that held this action's outputs since their deletion failed.
    */
   @Subscribe
   public void actionOutputsInUse(ActionOutputsInUseEvent event) {
-    if (idleWorkersMayHoldOutputs && workerPool != null && workerPool.destroyIdleWorkers() > 0) {
+    if (idleWorkersMayHoldOutputs && workerPool != null) {
+      workerPool.destroyIdleWorkers();
       event.markReleased();
     }
   }
