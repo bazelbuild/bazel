@@ -16,13 +16,26 @@ package com.google.devtools.build.lib.query2;
 import static java.util.stream.Collectors.joining;
 
 import com.google.common.collect.Streams;
+import com.google.devtools.build.lib.query2.engine.QueryException;
 import com.google.devtools.build.lib.query2.engine.ThreadSafeOutputFormatterCallback;
+import java.io.IOException;
 import javax.annotation.Nullable;
 
 /** A {@link ThreadSafeOutputFormatterCallback} that has a name to select on. */
 public abstract class NamedThreadSafeOutputFormatterCallback<T>
     extends ThreadSafeOutputFormatterCallback<T> {
   public abstract String getName();
+
+  /**
+   * Processes the complete, ordered result and closes the formatter. Called once after evaluation,
+   * instead of sending batches to {@link #process}, so the formatter knows whether it can write
+   * directly to the output.
+   */
+  public void finish(Iterable<T> result, boolean failFast)
+      throws QueryException, InterruptedException, IOException {
+    process(result);
+    close(failFast);
+  }
 
   public static <T> String callbackNames(
       Iterable<NamedThreadSafeOutputFormatterCallback<T>> callbacks) {

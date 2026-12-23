@@ -36,6 +36,23 @@ java_test(
 )
 
 java_test(
+    name = "LabelAndConfigurationOutputFormatterCallbackTest",
+    size = "small",
+    srcs = ["LabelAndConfigurationOutputFormatterCallbackTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/events",
+        "//src/main/java/com/google/devtools/build/lib/packages:label_printer",
+        "//src/main/java/com/google/devtools/build/lib/query2",
+        "//src/main/java/com/google/devtools/build/lib/query2/common:cquery-node",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:configured_target_key",
+        "//src/main/java/com/google/devtools/common/options:options_internal",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "GraphOutputFormatterCallbackTest",
     size = "medium",
     srcs = ["GraphOutputFormatterCallbackTest.java"],
