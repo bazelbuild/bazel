@@ -124,17 +124,19 @@ final class RemoteSpawnCache implements SpawnCache {
     // in-flight executions and deduplicate all of them against the first one. An execution stays
     // registered until its result is in the cache or, if later spawns can't get it from there,
     // for the rest of the build.
+    // The callback must not capture the action, whose Merkle tree can be large.
+    ActionKey actionKey = action.getActionKey();
     LocalExecution thisExecution =
         mayDeduplicate
             ? LocalExecution.createIfDeduplicatable(
-                action, () -> inFlightExecutions.remove(action.getActionKey()))
+                action, () -> inFlightExecutions.remove(actionKey))
             : null;
     LocalExecution previousExecution = null;
     try {
       if (thisExecution != null) {
         LocalExecution previousOrThisExecution =
             inFlightExecutions.merge(
-                action.getActionKey(),
+                actionKey,
                 thisExecution,
                 (existingExecution, thisExecutionArg) -> {
                   if (existingExecution.registerForOutputReuse()) {
