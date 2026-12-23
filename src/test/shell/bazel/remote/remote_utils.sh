@@ -24,14 +24,15 @@ function start_worker() {
   pid_file="${TEST_TMPDIR}/remote.pid_file"
   mkdir -p "${work_path}"
   mkdir -p "${cas_path}"
-  worker_port=$(pick_random_unused_tcp_port) || fail "no port found"
+  local grpc_port_file="${work_path}/grpc.port"
   native_lib="${BAZEL_RUNFILES}/src/main/native/"
   "${REMOTE_WORKER}" \
       --singlejar \
       --jvm_flag=-Djava.library.path="${native_lib}" \
       --work_path="${work_path}" \
       --cas_path="${cas_path}" \
-      --listen_port=${worker_port} \
+      --listen_port=0 \
+      --grpc_port_file="${grpc_port_file}" \
       --pid_file="${pid_file}" \
       "$@" >& $TEST_log &
   local wait_seconds=0
@@ -42,6 +43,7 @@ function start_worker() {
   if [ ! -s "${pid_file}" ]; then
     fail "Timed out waiting for remote worker to start."
   fi
+  read -r worker_port < "${grpc_port_file}" || fail "Could not read gRPC port"
 }
 
 function stop_worker() {
