@@ -15,8 +15,10 @@ package com.google.devtools.build.lib.worker;
 
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
+import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.clock.JavaClock;
@@ -32,10 +34,12 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SymlinkTargetType;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -57,6 +61,8 @@ public class WorkerExecRootTest {
   /** The {@code workDir} directory of the worker. This is the CWD of the worker process. */
   private Path workDir;
 
+  private WorkerInputStore inputStore;
+
   @Before
   public final void setupTestDirs() throws IOException {
     FileSystem fileSystem = new InMemoryFileSystem(DigestHashFunction.SHA256);
@@ -67,6 +73,7 @@ public class WorkerExecRootTest {
     execRoot.createDirectory();
     workDir = execRoot.getRelative("sandbox/execroot/__main__");
     workDir.createDirectoryAndParents();
+    inputStore = new WorkerInputStore(testRoot.getRelative("inputs"));
   }
 
   @Test
@@ -79,7 +86,7 @@ public class WorkerExecRootTest {
     Path workerSh = execRoot.getRelative("worker.sh");
 
     WorkerExecRoot workerExecRoot =
-        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false, inputStore);
     workerExecRoot.createFileSystem(
         sandboxHelper.getWorkerFiles(),
         sandboxHelper.getSandboxInputs(),
@@ -122,7 +129,7 @@ public class WorkerExecRootTest {
             .addSymlink("dir/input_symlink_2", "unchanged");
 
     WorkerExecRoot workerExecRoot =
-        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false, inputStore);
 
     // This should update the `input_symlink_{1,2,3}` according to `SandboxInputs`, i.e., update the
     // first/second (alternatively leave the second unchanged) and delete the third.
@@ -151,7 +158,7 @@ public class WorkerExecRootTest {
             .addOutputDir("dir/foo/_kotlinc/bar_kt_jvm/bar_kt_temp")
             .addOutputDir("dir/foo/_kotlinc/bar_kt_jvm/bar_kt_generated_classes");
     WorkerExecRoot workerExecRoot =
-        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false, inputStore);
     workerExecRoot.createFileSystem(
         sandboxHelper.getWorkerFiles(),
         sandboxHelper.getSandboxInputs(),
@@ -183,7 +190,7 @@ public class WorkerExecRootTest {
             .createSymlink("other_file", otherWorkspaceFile.getPathString());
 
     WorkerExecRoot workerExecRoot =
-        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false, inputStore);
     workerExecRoot.createFileSystem(
         sandboxHelper.getWorkerFiles(),
         sandboxHelper.getSandboxInputs(),
@@ -214,7 +221,11 @@ public class WorkerExecRootTest {
 
     WorkerExecRoot workerExecRoot =
         new WorkerExecRoot(
-            sandboxHelper.workDir, sandboxHelper.execRoot, ImmutableList.of(), false);
+            sandboxHelper.workDir,
+            sandboxHelper.execRoot,
+            ImmutableList.of(),
+            false,
+            inputStore);
     workerExecRoot.createFileSystem(
         sandboxHelper.getWorkerFiles(),
         sandboxHelper.getSandboxInputs(),
@@ -231,6 +242,9 @@ public class WorkerExecRootTest {
    * cannot delete files that a running process holds open.
    */
   private static final class CopyingFileSystem extends InMemoryFileSystem {
+    private int hardLinksCreated = 0;
+    private int filesCopied = 0;
+    private boolean hardLinksFail = false;
     private final Set<PathFragment> openFiles = new HashSet<>();
     private final List<PathFragment> digestedFiles = new ArrayList<>();
     // New contents that a file gets right after it was read for its digest.
@@ -252,6 +266,20 @@ public class WorkerExecRootTest {
       Path link = getPath(linkPath);
       FileSystemUtils.copyFile(getPath(target), link);
       link.setLastModifiedTimeNanos(getPath(target).getLastModifiedTimeNanos());
+      filesCopied++;
+    }
+
+    @Override
+    public void createFSDependentHardLink(PathFragment linkPath, PathFragment originalPath)
+        throws IOException {
+      if (hardLinksFail) {
+        throw new IOException(linkPath + " (Too many links)");
+      }
+      super.createFSDependentHardLink(linkPath, originalPath);
+      // A new link changes the change time of the file, but not its modification time.
+      Path link = getPath(linkPath);
+      link.setLastModifiedTimeNanos(link.getLastModifiedTimeNanos());
+      hardLinksCreated++;
     }
 
     @Override
@@ -350,6 +378,7 @@ public class WorkerExecRootTest {
     execRoot.createDirectoryAndParents();
     workDir = execRoot.getRelative("sandbox/execroot/__main__");
     workDir.createDirectoryAndParents();
+    inputStore = new WorkerInputStore(testRoot.getRelative("inputs"));
   }
 
   @Test
@@ -361,7 +390,7 @@ public class WorkerExecRootTest {
             .addAndCreateInputFile("worker.exe", "worker.exe", "worker")
             .addWorkerFile("worker.exe");
     WorkerExecRoot workerExecRoot =
-        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false, inputStore);
     workerExecRoot.createFileSystem(
         sandboxHelper.getWorkerFiles(),
         sandboxHelper.getSandboxInputs(),
@@ -392,7 +421,7 @@ public class WorkerExecRootTest {
             .addWorkerFile("worker.exe")
             .addAndCreateInputFile("input.txt", "input.txt", "old");
     WorkerExecRoot workerExecRoot =
-        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false, inputStore);
     workerExecRoot.createFileSystem(
         sandboxHelper.getWorkerFiles(),
         sandboxHelper.getSandboxInputs(),
@@ -427,7 +456,7 @@ public class WorkerExecRootTest {
             .addAndCreateInputFile("lib.jar", "lib.jar", "lib")
             .addAndCreateInputFile("app.jar", "app.jar", "old");
     WorkerExecRoot workerExecRoot =
-        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false, inputStore);
     workerExecRoot.createFileSystem(
         sandboxHelper.getWorkerFiles(),
         sandboxHelper.getSandboxInputs(),
@@ -467,7 +496,7 @@ public class WorkerExecRootTest {
             .addAndCreateInputFile("worker.exe", "worker.exe", "worker")
             .addWorkerFile("worker.exe");
     WorkerExecRoot workerExecRoot =
-        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false, inputStore);
     workerExecRoot.createFileSystem(
         sandboxHelper.getWorkerFiles(),
         sandboxHelper.getSandboxInputs(),
@@ -496,13 +525,15 @@ public class WorkerExecRootTest {
   public void readsUnchangedCopiesOfInputsOnce(@TestParameter boolean useInMemoryTracking)
       throws Exception {
     CopyingFileSystem fileSystem = new CopyingFileSystem();
+    fileSystem.hardLinksFail = true;
     setupTestDirs(fileSystem);
     SandboxHelper sandboxHelper =
         new SandboxHelper(execRoot, workDir)
             .addAndCreateInputFile("lib.jar", "lib.jar", "lib")
             .addAndCreateInputFile("app.jar", "app.jar", "old");
     WorkerExecRoot workerExecRoot =
-        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), useInMemoryTracking);
+        new WorkerExecRoot(
+            workDir, execRoot, ImmutableList.of(), useInMemoryTracking, inputStore);
     Path libCopy = workDir.getRelative("lib.jar");
     Path appCopy = workDir.getRelative("app.jar");
     DigestUtils.configureCache(/* maximumSize= */ 100);
@@ -519,7 +550,11 @@ public class WorkerExecRootTest {
       createFileSystemWithMetadata(workerExecRoot, sandboxHelper);
       createFileSystemWithMetadata(workerExecRoot, sandboxHelper);
 
-      assertThat(fileSystem.digestedFiles).containsNoDuplicates();
+      // The source of the changed file is read once for each of its versions.
+      assertThat(
+              fileSystem.digestedFiles.stream()
+                  .filter(file -> file.startsWith(workDir.asFragment())))
+          .containsNoDuplicates();
       assertThat(fileSystem.digestedFiles).contains(appCopy.asFragment());
     } finally {
       DigestUtils.configureCache(/* maximumSize= */ 0);
@@ -531,11 +566,13 @@ public class WorkerExecRootTest {
       @TestParameter boolean useInMemoryTracking) throws Exception {
     ManualClock clock = new ManualClock();
     CopyingFileSystem fileSystem = new CopyingFileSystem(clock);
+    fileSystem.hardLinksFail = true;
     setupTestDirs(fileSystem);
     SandboxHelper sandboxHelper =
         new SandboxHelper(execRoot, workDir).addAndCreateInputFile("lib.jar", "lib.jar", "lib");
     WorkerExecRoot workerExecRoot =
-        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), useInMemoryTracking);
+        new WorkerExecRoot(
+            workDir, execRoot, ImmutableList.of(), useInMemoryTracking, inputStore);
     Path copy = workDir.getRelative("lib.jar");
     DigestUtils.configureCache(/* maximumSize= */ 100);
     try {
@@ -557,12 +594,17 @@ public class WorkerExecRootTest {
   public void keepsCopyStagedInTheSameClockTickAsTheTrackingTimestamp() throws Exception {
     // The clock never advances, so the copy has the same change time as the timestamp.
     CopyingFileSystem fileSystem = new CopyingFileSystem(new ManualClock());
+    fileSystem.hardLinksFail = true;
     setupTestDirs(fileSystem);
     SandboxHelper sandboxHelper =
         new SandboxHelper(execRoot, workDir).addAndCreateInputFile("lib.jar", "lib.jar", "lib");
     WorkerExecRoot workerExecRoot =
         new WorkerExecRoot(
-            workDir, execRoot, ImmutableList.of(), /* useInMemoryTracking= */ true);
+            workDir,
+            execRoot,
+            ImmutableList.of(),
+            /* useInMemoryTracking= */ true,
+            inputStore);
     createFileSystemWithMetadata(workerExecRoot, sandboxHelper);
     Path copy = workDir.getRelative("lib.jar");
     fileSystem.openFiles.add(copy.asFragment());
@@ -600,7 +642,7 @@ public class WorkerExecRootTest {
         execRoot.getRelative("worker.exe").getLastModifiedTimeNanos());
 
     WorkerExecRoot workerExecRoot =
-        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false);
+        new WorkerExecRoot(workDir, execRoot, ImmutableList.of(), false, inputStore);
     workerExecRoot.createFileSystem(
         sandboxHelper.getWorkerFiles(),
         sandboxHelper.getSandboxInputs(),
@@ -621,7 +663,11 @@ public class WorkerExecRootTest {
             .addAndCreateInputFile("app.jar", "app.jar", "old");
     WorkerExecRoot workerExecRoot =
         new WorkerExecRoot(
-            workDir, execRoot, ImmutableList.of(), /* useInMemoryTracking= */ true);
+            workDir,
+            execRoot,
+            ImmutableList.of(),
+            /* useInMemoryTracking= */ true,
+            inputStore);
     workerExecRoot.createFileSystem(
         sandboxHelper.getWorkerFiles(),
         sandboxHelper.getSandboxInputs(),
@@ -647,5 +693,336 @@ public class WorkerExecRootTest {
         .isEqualTo("lib");
     assertThat(FileSystemUtils.readContent(workDir.getRelative("app.jar"), ISO_8859_1))
         .isEqualTo("new");
+  }
+
+  @Test
+  public void copiesInputsOnceForAllWorkers(@TestParameter boolean useInMemoryTracking)
+      throws Exception {
+    CopyingFileSystem fileSystem = new CopyingFileSystem();
+    setupTestDirs(fileSystem);
+    Path otherWorkDir = execRoot.getRelative("sandbox2/execroot/__main__");
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("bin/tool.exe", "bin/tool.exe", "tool")
+            .addWorkerFile("bin/tool.exe")
+            .addAndCreateInputFile("sdk/lib.dll", "sdk/lib.dll", "library")
+            .addAndCreateInputFile("bin/A.jar", "bin/A.jar", "old");
+    WorkerExecRoot workerExecRoot = newExecRoot(workDir, useInMemoryTracking);
+    WorkerExecRoot otherExecRoot = newExecRoot(otherWorkDir, useInMemoryTracking);
+
+    for (String contents : ImmutableList.of("old", "new")) {
+      sandboxHelper.createWorkspaceDirFile("bin/A.jar", contents);
+      createFileSystemWithMetadata(workerExecRoot, sandboxHelper);
+      createFileSystemWithMetadata(otherExecRoot, sandboxHelper);
+
+      for (String file : ImmutableList.of("bin/tool.exe", "sdk/lib.dll", "bin/A.jar")) {
+        assertIsHardLink(file, otherWorkDir.getRelative(file));
+        Path source = execRoot.getRelative(file);
+        assertThat(FileSystemUtils.readContent(workDir.getRelative(file), ISO_8859_1))
+            .isEqualTo(FileSystemUtils.readContent(source, ISO_8859_1));
+        assertThat(source.stat().getNodeId())
+            .isNotEqualTo(workDir.getRelative(file).stat().getNodeId());
+      }
+    }
+    // Two workers with three files, one of which changed. Nothing was copied to a sandbox.
+    assertThat(fileSystem.hardLinksCreated).isEqualTo(8);
+    assertThat(fileSystem.filesCopied).isEqualTo(0);
+  }
+
+  @Test
+  public void copiesAnInputThatChangedAfterItsMetadata(@TestParameter boolean useInMemoryTracking)
+      throws Exception {
+    CopyingFileSystem fileSystem = new CopyingFileSystem();
+    setupTestDirs(fileSystem);
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir).addAndCreateInputFile("A.java", "A.java", "old");
+    FileArtifactValue metadata =
+        FileArtifactValue.createForTesting(execRoot.getRelative("A.java"));
+    sandboxHelper.createWorkspaceDirFile("A.java", "new");
+
+    newExecRoot(workDir, useInMemoryTracking)
+        .createFileSystem(
+            sandboxHelper.getWorkerFiles(),
+            sandboxHelper.getSandboxInputs().withInputMetadata(unused -> metadata),
+            sandboxHelper.getSandboxOutputs(),
+            new SynchronousTreeDeleter());
+
+    // The contents must not reach other workers under the old digest.
+    assertThat(fileSystem.hardLinksCreated).isEqualTo(0);
+    assertThat(FileSystemUtils.readContent(workDir.getRelative("A.java"), ISO_8859_1))
+        .isEqualTo("new");
+  }
+
+  @Test
+  public void deletesCopiesThatNoWorkerUses(@TestParameter boolean useInMemoryTracking)
+      throws Exception {
+    CopyingFileSystem fileSystem = new CopyingFileSystem();
+    setupTestDirs(fileSystem);
+    Path storeDir = execRoot.getParentDirectory().getRelative("inputs");
+    SandboxHelper both =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("a", "a", "a")
+            .addAndCreateInputFile("b", "b", "b")
+            .addOutput("out");
+    SandboxHelper onlyA =
+        new SandboxHelper(execRoot, workDir).addInputFile("a", "a").addOutput("out");
+    WorkerExecRoot workerExecRoot = newExecRoot(workDir, useInMemoryTracking);
+    WorkerExecRoot otherExecRoot =
+        newExecRoot(
+            execRoot.getRelative("sandbox2/execroot/__main__"), useInMemoryTracking);
+    createFileSystemWithMetadata(workerExecRoot, both);
+    createFileSystemWithMetadata(otherExecRoot, both);
+
+    createFileSystemWithMetadata(workerExecRoot, onlyA);
+    inputStore.deleteUnusedFiles();
+    assertThat(storeDir.getDirectoryEntries()).hasSize(2);
+
+    otherExecRoot.releaseStoredInputs();
+    inputStore.deleteUnusedFiles();
+    assertThat(storeDir.getDirectoryEntries()).hasSize(1);
+
+    // The remaining file is still good for the worker that uses it.
+    createFileSystemWithMetadata(workerExecRoot, onlyA);
+    both.createExecRootFile("out", "output");
+    workerExecRoot.copyOutputs(execRoot, onlyA.getSandboxOutputs());
+
+    workerExecRoot.releaseStoredInputs();
+    inputStore.deleteUnusedFiles();
+    assertThat(storeDir.getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void deletesCopiesOfAnEarlierServerThatAreNotOpen() throws Exception {
+    CopyingFileSystem fileSystem = new CopyingFileSystem();
+    setupTestDirs(fileSystem);
+    Path storeDir = execRoot.getParentDirectory().getRelative("inputs");
+    storeDir.createDirectoryAndParents();
+    Path openLeftover = storeDir.getRelative("0");
+    FileSystemUtils.writeContentAsLatin1(openLeftover, "earlier");
+    fileSystem.openFiles.add(openLeftover.asFragment());
+    Path leftover = storeDir.getRelative("1");
+    FileSystemUtils.writeContentAsLatin1(leftover, "earlier");
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir).addAndCreateInputFile("a", "a", "a").addOutput("out");
+
+    createFileSystemWithMetadata(
+        newExecRoot(workDir, /* useInMemoryTracking= */ true), sandboxHelper);
+
+    // Only the open file and the new copy are left.
+    assertThat(storeDir.getDirectoryEntries()).hasSize(2);
+    assertThat(FileSystemUtils.readContentAsLatin1(openLeftover)).isEqualTo("earlier");
+    assertThat(FileSystemUtils.readContentAsLatin1(workDir.getRelative("a"))).isEqualTo("a");
+  }
+
+  @Test
+  public void failsIfARequestModifiesAHardLinkedInput(@TestParameter boolean useInMemoryTracking)
+      throws Exception {
+    ManualClock clock = new ManualClock();
+    CopyingFileSystem fileSystem = new CopyingFileSystem(clock);
+    setupTestDirs(fileSystem);
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("sdk/lib.dll", "sdk/lib.dll", "old")
+            .addOutput("out");
+    WorkerExecRoot workerExecRoot = newExecRoot(workDir, useInMemoryTracking);
+    // The second request keeps the hard link of the first one.
+    for (int request = 0; request < 2; request++) {
+      createFileSystemWithMetadata(workerExecRoot, sandboxHelper);
+      sandboxHelper.createExecRootFile("out", "output");
+      workerExecRoot.copyOutputs(execRoot, sandboxHelper.getSandboxOutputs());
+      execRoot.getRelative("out").delete();
+    }
+    assertThat(fileSystem.hardLinksCreated).isEqualTo(1);
+    createFileSystemWithMetadata(workerExecRoot, sandboxHelper);
+    sandboxHelper.createExecRootFile("out", "output");
+    clock.advanceMillis(1);
+    editReadOnlyFile(workDir.getRelative("sdk/lib.dll"), "new");
+
+    IOException e =
+        assertThrows(
+            IOException.class,
+            () -> workerExecRoot.copyOutputs(execRoot, sandboxHelper.getSandboxOutputs()));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo("input dependency sdk/lib.dll was modified during execution.");
+    assertThat(execRoot.getRelative("out").exists()).isFalse();
+  }
+
+  @Test
+  public void acceptsARebuildOfAFileWithTheContentsOfAnInput(
+      @TestParameter boolean useInMemoryTracking) throws Exception {
+    ManualClock clock = new ManualClock();
+    CopyingFileSystem fileSystem = new CopyingFileSystem(clock);
+    setupTestDirs(fileSystem);
+    // With path mapping, inputs of different configurations have the same path in the sandbox.
+    SandboxHelper first =
+        new SandboxHelper(execRoot, workDir).addAndCreateInputFile("cfg/x", "a/x", "same");
+    SandboxHelper second =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("cfg/x", "b/x", "same")
+            .addOutput("out");
+    WorkerExecRoot workerExecRoot = newExecRoot(workDir, useInMemoryTracking);
+    createFileSystemWithMetadata(workerExecRoot, first);
+    createFileSystemWithMetadata(workerExecRoot, second);
+
+    clock.advanceMillis(1);
+    execRoot.getRelative("a/x").delete();
+    first.createWorkspaceDirFile("a/x", "rebuilt");
+    second.createExecRootFile("out", "output");
+    workerExecRoot.copyOutputs(execRoot, second.getSandboxOutputs());
+
+    assertThat(FileSystemUtils.readContent(execRoot.getRelative("out"), ISO_8859_1))
+        .isEqualTo("output");
+  }
+
+  @Test
+  public void editOfAnInputReachesNoLaterRequest(@TestParameter boolean useInMemoryTracking)
+      throws Exception {
+    ManualClock clock = new ManualClock();
+    CopyingFileSystem fileSystem = new CopyingFileSystem(clock);
+    setupTestDirs(fileSystem);
+    Path otherWorkDir = execRoot.getRelative("sandbox2/execroot/__main__");
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("sdk/lib.dll", "sdk/lib.dll", "old");
+    Path source = execRoot.getRelative("sdk/lib.dll");
+    FileArtifactValue metadata = FileArtifactValue.createForTesting(source);
+    SandboxInputs inputs = sandboxHelper.getSandboxInputs().withInputMetadata(unused -> metadata);
+    ImmutableMap<Path, WorkerExecRoot> workers =
+        ImmutableMap.of(
+            workDir, newExecRoot(workDir, useInMemoryTracking),
+            otherWorkDir, newExecRoot(otherWorkDir, useInMemoryTracking));
+
+    for (int request = 0; request < 2; request++) {
+      for (Map.Entry<Path, WorkerExecRoot> worker : workers.entrySet()) {
+        worker
+            .getValue()
+            .createFileSystem(
+                sandboxHelper.getWorkerFiles(),
+                inputs,
+                sandboxHelper.getSandboxOutputs(),
+                new SynchronousTreeDeleter());
+        assertThat(
+                FileSystemUtils.readContent(
+                    worker.getKey().getRelative("sdk/lib.dll"), ISO_8859_1))
+            .isEqualTo("old");
+      }
+      clock.advanceMillis(1);
+      editReadOnlyFile(workDir.getRelative("sdk/lib.dll"), "new");
+
+      // The other request can have read the new contents.
+      for (WorkerExecRoot worker : workers.values()) {
+        assertThrows(
+            IOException.class,
+            () -> worker.copyOutputs(execRoot, sandboxHelper.getSandboxOutputs()));
+      }
+      assertThat(FileSystemUtils.readContent(source, ISO_8859_1)).isEqualTo("old");
+    }
+  }
+
+  @Test
+  public void copiesOutputsThatAreHardLinksToInputs(@TestParameter boolean useInMemoryTracking)
+      throws Exception {
+    ManualClock clock = new ManualClock();
+    CopyingFileSystem fileSystem = new CopyingFileSystem(clock);
+    setupTestDirs(fileSystem);
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("moved", "moved", "moved")
+            .addAndCreateInputFile("linked", "linked", "linked")
+            .addAndCreateInputFile("linked_in_tree", "linked_in_tree", "linked in tree")
+            .addOutput("out/moved")
+            .addOutput("out/linked")
+            .addOutput("out/other")
+            .addOutputDir("out/tree");
+    WorkerExecRoot workerExecRoot = newExecRoot(workDir, useInMemoryTracking);
+
+    for (int request = 0; request < 2; request++) {
+      createFileSystemWithMetadata(workerExecRoot, sandboxHelper);
+      workDir.getRelative("moved").renameTo(workDir.getRelative("out/moved"));
+      workDir.getRelative("linked").createHardLink(workDir.getRelative("out/linked"));
+      workDir.getRelative("out/tree/dir").createDirectoryAndParents();
+      workDir
+          .getRelative("linked_in_tree")
+          .createHardLink(workDir.getRelative("out/tree/dir/linked"));
+      clock.advanceMillis(1);
+      sandboxHelper.createExecRootFile("out/other", "other");
+      long otherNodeId = workDir.getRelative("out/other").stat().getNodeId();
+      long movedNodeId = workDir.getRelative("out/moved").stat().getNodeId();
+
+      workerExecRoot.copyOutputs(execRoot, sandboxHelper.getSandboxOutputs());
+
+      ImmutableMap<String, String> outputsByInput =
+          ImmutableMap.of(
+              "moved", "out/moved",
+              "linked", "out/linked",
+              "linked_in_tree", "out/tree/dir/linked");
+      outputsByInput.forEach(
+          (inputName, outputName) -> {
+            Path input = execRoot.getRelative(inputName);
+            Path output = execRoot.getRelative(outputName);
+            try {
+              assertThat(FileSystemUtils.readContent(output, ISO_8859_1))
+                  .isEqualTo(FileSystemUtils.readContent(input, ISO_8859_1));
+              // Like Bazel does for all outputs.
+              output.chmod(0555);
+              assertThat(input.isWritable()).isTrue();
+              Path staged = workDir.getRelative(inputName);
+              if (staged.exists()) {
+                assertThat(output.stat().getNodeId()).isNotEqualTo(staged.stat().getNodeId());
+              }
+            } catch (IOException e) {
+              throw new UncheckedIOException(e);
+            }
+          });
+      assertThat(execRoot.getRelative("out/moved").stat().getNodeId()).isNotEqualTo(movedNodeId);
+      // Other outputs are still moved.
+      assertThat(execRoot.getRelative("out/other").stat().getNodeId()).isEqualTo(otherNodeId);
+    }
+  }
+
+  @Test
+  public void keepsHardLinksOfInputsWithoutReadingThem(@TestParameter boolean useInMemoryTracking)
+      throws Exception {
+    ManualClock clock = new ManualClock();
+    CopyingFileSystem fileSystem = new CopyingFileSystem(clock);
+    setupTestDirs(fileSystem);
+    SandboxHelper sandboxHelper =
+        new SandboxHelper(execRoot, workDir)
+            .addAndCreateInputFile("sdk/lib.dll", "sdk/lib.dll", "library");
+    WorkerExecRoot workerExecRoot = newExecRoot(workDir, useInMemoryTracking);
+    createFileSystemWithMetadata(workerExecRoot, sandboxHelper);
+    Path staged = workDir.getRelative("sdk/lib.dll");
+    // The worker has this file open, so it can't be deleted on Windows.
+    fileSystem.openFiles.add(staged.asFragment());
+
+    for (int otherWorker = 0; otherWorker < 3; otherWorker++) {
+      // This changes the change time of all links to the file.
+      clock.advanceMillis(1);
+      Path otherWorkDir = execRoot.getRelative("sandbox_" + otherWorker + "/execroot/__main__");
+      createFileSystemWithMetadata(
+          newExecRoot(otherWorkDir, useInMemoryTracking), sandboxHelper);
+      assertIsHardLink("sdk/lib.dll", otherWorkDir.getRelative("sdk/lib.dll"));
+      createFileSystemWithMetadata(workerExecRoot, sandboxHelper);
+    }
+
+    assertThat(fileSystem.digestedFiles).doesNotContain(staged.asFragment());
+  }
+
+  private void assertIsHardLink(String stagedFile, Path source) throws IOException {
+    assertThat(workDir.getRelative(stagedFile).stat(Symlinks.NOFOLLOW).getNodeId())
+        .isEqualTo(source.stat(Symlinks.NOFOLLOW).getNodeId());
+  }
+
+  /** Like a tool that clears the read-only attribute to edit a file in place. */
+  private static void editReadOnlyFile(Path file, String contents) throws IOException {
+    file.setWritable(true);
+    FileSystemUtils.writeContentAsLatin1(file, contents);
+  }
+
+  private WorkerExecRoot newExecRoot(Path workDir, boolean useInMemoryTracking) {
+    return new WorkerExecRoot(
+        workDir, execRoot, ImmutableList.of(), useInMemoryTracking, inputStore);
   }
 }

@@ -23,11 +23,18 @@ import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.worker.WorkerInputStore.FileVersion;
+import com.google.devtools.build.lib.worker.WorkerInputStore.StoredFile;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
 /** Creates and manages the contents of a working directory of a persistent worker. */
@@ -35,6 +42,10 @@ final class WorkerExecRoot {
   private final Path workDir;
   private final Path execRoot;
   private final List<PathFragment> extraDirs;
+  private final WorkerInputStore inputStore;
+
+  /** The files in {@link #workDir} that are hard links into {@link #inputStore}. */
+  private final Map<PathFragment, StoredFile> storedInputs = new ConcurrentHashMap<>();
 
   private final boolean useInMemoryTracking;
   private boolean cleared = false;
@@ -48,13 +59,20 @@ final class WorkerExecRoot {
    * @param execRoot The exec root that the inputs are symlinks to.
    * @param extraDirs Directories that must survive sandbox cleanup, e.g. for things that are
    *     bind-mounted.
+   * @param inputStore Where the inputs are hard linked from if the file system would copy them
+   *     instead of creating symlinks.
    */
   public WorkerExecRoot(
-      Path workDir, Path execRoot, List<PathFragment> extraDirs, boolean useInMemoryTracking) {
+      Path workDir,
+      Path execRoot,
+      List<PathFragment> extraDirs,
+      boolean useInMemoryTracking,
+      WorkerInputStore inputStore) {
     this.workDir = workDir;
     this.execRoot = execRoot;
     this.extraDirs = extraDirs;
     this.useInMemoryTracking = useInMemoryTracking;
+    this.inputStore = inputStore;
   }
 
   public void createFileSystem(
@@ -83,6 +101,18 @@ final class WorkerExecRoot {
         Iterables.concat(workerFiles, inputs.getFiles().keySet(), inputs.getSymlinks().keySet()),
         outputs);
 
+    SandboxHelpers.StagedCopyChecker stagedCopyChecker =
+        (copy, input, target) -> {
+          StoredFile storedInput = storedInputs.get(input);
+          if (storedInput != null) {
+            // Doesn't read the file. DigestUtils would do that each time, as the change time of a
+            // file changes whenever another worker links or unlinks it.
+            return storedInput.hasContents(inputs.getInputMetadata(input))
+                && storedInput.isUnmodifiedLink(copy);
+          }
+          return SandboxHelpers.isUnchangedCopy(copy, input, target, inputs, workerFiles);
+        };
+
     try {
       // If we have information about the previous contents of the sandbox, update it to reflect
       // filesystem changes that have happened in the interim, to speed up the cleanup process
@@ -107,7 +137,7 @@ final class WorkerExecRoot {
           treeDeleter,
           execRoot,
           sandboxContents,
-          workerFiles);
+          stagedCopyChecker);
     } catch (InterruptedIOException e) {
       throw e;
     } catch (IOException e) {
@@ -117,6 +147,11 @@ final class WorkerExecRoot {
     // Finally, create anything that is still missing. This is non-strict only for historical
     // reasons, we haven't seen what would break if we make it strict.
     SandboxHelpers.createDirectories(dirsToCreate, workDir, /* strict= */ false);
+    releaseStoredInputsExcept(
+        input -> inputs.getFiles().containsKey(input) && !inputsToCreate.contains(input));
+    if (!workDir.getFileSystem().supportsSymbolicLinksNatively(workDir.asFragment())) {
+      linkStoredInputs(inputsToCreate, inputs);
+    }
     createInputs(inputsToCreate, inputs, workDir);
 
     // Track the sandbox contents in memory. This makes the cleanup faster in subsequent runs.
@@ -125,6 +160,46 @@ final class WorkerExecRoot {
       sandboxContentsTimestamp =
           SandboxHelpers.takeContentMapTimestamp(workDir.getParentDirectory());
     }
+  }
+
+  /** Creates and removes those of {@code inputsToCreate} that {@link #inputStore} can link. */
+  private void linkStoredInputs(Set<PathFragment> inputsToCreate, SandboxInputs inputs)
+      throws IOException, InterruptedException {
+    for (Iterator<PathFragment> it = inputsToCreate.iterator(); it.hasNext(); ) {
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      PathFragment input = it.next();
+      Path source = inputs.getFiles().get(input);
+      if (source == null) {
+        continue;
+      }
+      StoredFile storedInput =
+          inputStore.createLink(
+              workDir.getRelative(input), source, inputs.getInputMetadata(input));
+      if (storedInput != null) {
+        storedInputs.put(input, storedInput);
+        it.remove();
+      }
+    }
+  }
+
+  /** Must be called after {@link #workDir} was deleted. */
+  void releaseStoredInputs() {
+    releaseStoredInputsExcept(input -> false);
+  }
+
+  private void releaseStoredInputsExcept(Predicate<PathFragment> isStillStaged) {
+    storedInputs
+        .entrySet()
+        .removeIf(
+            storedInput -> {
+              if (isStillStaged.test(storedInput.getKey())) {
+                return false;
+              }
+              inputStore.release(storedInput.getValue());
+              return true;
+            });
   }
 
   static void createInputs(Iterable<PathFragment> inputsToCreate, SandboxInputs inputs, Path dir)
@@ -150,8 +225,30 @@ final class WorkerExecRoot {
     }
   }
 
+  /**
+   * Moves the outputs of the current request to {@code execRoot}.
+   *
+   * @throws IOException also if an input was modified, which reaches the sandboxes of all workers
+   *     that have a link to it. The hermetic Linux sandbox checks this too.
+   */
   public void copyOutputs(Path execRoot, SandboxOutputs outputs)
       throws IOException, InterruptedException {
-    SandboxHelpers.moveOutputs(outputs, workDir, execRoot);
+    Set<FileVersion> inputVersions = new HashSet<>();
+    for (Map.Entry<PathFragment, StoredFile> storedInput : storedInputs.entrySet()) {
+      if (storedInput.getValue().wasModified()) {
+        throw new IOException(
+            "input dependency " + storedInput.getKey() + " was modified during execution.");
+      }
+      inputVersions.add(storedInput.getValue().version());
+    }
+    // Windows has no node IDs here, but an output that is a hard link to an input has its size and
+    // modification time. Any other output with the same ones is only copied needlessly.
+    SandboxHelpers.moveOutputs(
+        outputs,
+        workDir,
+        execRoot,
+        inputVersions.isEmpty()
+            ? SandboxHelpers.SharedFileChecker.NONE_SHARED
+            : stat -> inputVersions.contains(FileVersion.of(stat)));
   }
 }

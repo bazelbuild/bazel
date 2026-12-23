@@ -184,6 +184,7 @@ public class WorkerSpawnRunnerTest {
    */
   private static final class NoDeleteWhileOpenFileSystem extends InMemoryFileSystem {
     private final Set<PathFragment> openFiles = new HashSet<>();
+    private boolean hardLinksFail = false;
 
     NoDeleteWhileOpenFileSystem() {
       super(DigestHashFunction.SHA256);
@@ -200,6 +201,15 @@ public class WorkerSpawnRunnerTest {
     @Override
     public boolean supportsSymbolicLinksNatively(PathFragment path) {
       return false;
+    }
+
+    @Override
+    public void createFSDependentHardLink(PathFragment linkPath, PathFragment originalPath)
+        throws IOException {
+      if (hardLinksFail) {
+        throw new IOException(linkPath + " (Too many links)");
+      }
+      super.createFSDependentHardLink(linkPath, originalPath);
     }
 
     @Override
@@ -233,7 +243,8 @@ public class WorkerSpawnRunnerTest {
               workDir,
               key.getExecRoot(),
               /* extraDirs= */ ImmutableList.of(),
-              /* useInMemoryTracking= */ false);
+              /* useInMemoryTracking= */ false,
+              new WorkerInputStore(fileSystem.getPath("/bazel-workers/_inputs")));
       this.canPrepare = canPrepare;
     }
 
@@ -313,6 +324,11 @@ public class WorkerSpawnRunnerTest {
     boolean canPrepareNewWorkers = true;
 
     StaleWorkers() throws Exception {
+      this(/* hardLinksFail= */ false);
+    }
+
+    StaleWorkers(boolean hardLinksFail) throws Exception {
+      fileSystem.hardLinksFail = hardLinksFail;
       when(spawn.getResourceOwner()).thenReturn(new FakeOwner("mnem", "message", "//foo:bar"));
       pool =
           new WorkerPoolImpl(
@@ -384,8 +400,15 @@ public class WorkerSpawnRunnerTest {
 
   @Test
   public void testExecInWorker_unchangedInputHeldOpen_startsNoWorker() throws Exception {
-    StaleWorkers workers = new StaleWorkers();
+    assertOnlyAChangedInputStartsAWorker(new StaleWorkers());
+  }
 
+  @Test
+  public void testExecInWorker_unchangedCopyHeldOpen_startsNoWorker() throws Exception {
+    assertOnlyAChangedInputStartsAWorker(new StaleWorkers(/* hardLinksFail= */ true));
+  }
+
+  private void assertOnlyAChangedInputStartsAWorker(StaleWorkers workers) throws Exception {
     for (int i = 0; i < 5; i++) {
       assertThat(execInWorker(workers.runner, workers.key, workers.inputs).getOutput())
           .isEqualTo("worker 1");

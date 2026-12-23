@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import glob
 import os
 
 from absl.testing import absltest
@@ -60,6 +61,61 @@ class BazelWindowsSymlinksTest(test_base.TestBase):
 
     if not any(['is a dangling symbolic link' in l for l in stderr]):
       self.fail('FAIL:\n | stderr:\n | %s' % '\n | '.join(stderr))
+
+  def createJavaProject(self):
+    self.ScratchFile('MODULE.bazel')
+    self.AddBazelDep('rules_java')
+    self.ScratchFile(
+        'foo/BUILD',
+        [
+            'load("@rules_java//java:java_library.bzl", "java_library")',
+            'java_library(',
+            '    name = "a",',
+            '    srcs = ["A.java"],',
+            ')',
+            'java_library(',
+            '    name = "b",',
+            '    srcs = ["B.java"],',
+            '    deps = [":a"],',
+            ')',
+        ],
+    )
+    self.ScratchFile('foo/A.java', ['package foo; class A {}'])
+    self.ScratchFile('foo/B.java', ['package foo; class B extends A {}'])
+
+  def testInputsOfWorkerSandboxAreHardLinksWithoutSymlinks(self):
+    self.createJavaProject()
+    startup = '--nowindows_enable_symlinks'
+
+    # With one worker, the second action reuses the sandbox of the first one.
+    # --worker_sandboxing doesn't apply to multiplex workers.
+    _, _, stderr = self.RunBazel([
+        startup,
+        'build',
+        '--worker_sandboxing',
+        '--noworker_multiplex',
+        '--strategy=Javac=worker',
+        '--worker_max_instances=Javac=1',
+        '//foo:b',
+    ])
+
+    self.assertIn('2 worker', '\n'.join(stderr))
+    _, stdout, _ = self.RunBazel([startup, 'info', 'output_base'])
+    sandboxes = glob.glob(
+        os.path.join(stdout[0], 'bazel-workers/*Javac*/_main')
+    )
+    self.assertLen(sandboxes, 1)
+    # A tool of the worker, and a source file of the second request.
+    for pattern in ['external/*/bin/java.exe', 'foo/B.java']:
+      staged = glob.glob(os.path.join(sandboxes[0], pattern))
+      self.assertLen(staged, 1)
+      self.assertGreater(os.stat(staged[0]).st_nlink, 1)
+      self.assertFalse(os.access(staged[0], os.W_OK))
+      # The links are to a copy, so a worker that edits its input doesn't change
+      # the original.
+      path = os.path.relpath(staged[0], sandboxes[0])
+      original = os.path.join(stdout[0], 'execroot/_main', path)
+      self.assertFalse(os.path.samefile(staged[0], original))
 
   def testInputOfEarlierRequestHeldOpenByAllIdleWorkers(self):
     self.AddBazelDep('rules_java')

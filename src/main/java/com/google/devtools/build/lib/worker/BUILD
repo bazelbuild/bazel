@@ -222,6 +222,7 @@ java_library(
         ":multiplex_worker",
         ":singleplex_worker",
         ":worker",
+        ":worker_exec_root",
         ":worker_key",
         ":worker_options",
         ":worker_process_status",
@@ -381,14 +382,22 @@ java_library(
 
 java_library(
     name = "worker_exec_root",
-    srcs = ["WorkerExecRoot.java"],
+    srcs = [
+        "WorkerExecRoot.java",
+        "WorkerInputStore.java",
+    ],
     deps = [
         ":stale_sandbox_exception",
+        "//src/main/java/com/google/devtools/build/lib/actions:file_metadata",
         "//src/main/java/com/google/devtools/build/lib/exec:tree_deleter",
         "//src/main/java/com/google/devtools/build/lib/sandbox:sandbox_helpers",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//third_party/java/flogger",
+        "//third_party/java/guava:annotations",
         "//third_party/java/guava:collect",
+        "//third_party/java/guava:concurrent",
+        "//third_party/java/guava:hash",
         "//third_party/java/jsr305_annotations",
     ],
 )
