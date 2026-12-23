@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.collect.nestedset;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.devtools.build.lib.util.BytesSink;
 import com.google.devtools.build.lib.util.Fingerprint;
@@ -37,7 +38,7 @@ import java.util.concurrent.locks.StampedLock;
 final class DigestMap {
   private static final Object INSERTION_IN_PROGRESS = new Object();
   private final DigestLength digestLength;
-  private final StampedLock readWriteLock = new StampedLock();
+  private final StampedLock readWriteLock;
 
   static class Table {
     final int tableSize;
@@ -57,12 +58,18 @@ final class DigestMap {
   private final AtomicInteger allocatedSlots;
 
   DigestMap(DigestHashFunction digestHashFunction, int initialSize) {
+    this(digestHashFunction, initialSize, new StampedLock());
+  }
+
+  @VisibleForTesting
+  DigestMap(DigestHashFunction digestHashFunction, int initialSize, StampedLock readWriteLock) {
     Preconditions.checkArgument(
         initialSize > 0 && (initialSize & (initialSize - 1)) == 0,
         "initialSize must be a power of 2 greater than 0");
     this.digestLength = digestHashFunction.getDigestLength();
     this.table = new Table(initialSize, digestLength.getDigestMaximumLength());
     this.allocatedSlots = new AtomicInteger();
+    this.readWriteLock = readWriteLock;
   }
 
   /** Finds the digest for the corresponding key and adds it to the passed fingerprint. */
@@ -103,16 +110,13 @@ final class DigestMap {
    * @param readTo A fingerprint to read the just-added fingerprint into.
    */
   void insertAndReadDigest(Object key, Fingerprint digest, BytesSink readTo) {
-    // Check if we have to resize the table first and do that under write lock
-    // We assume that we are going to insert an item. If we do not do this, multiple
-    // threads could race and all think they do not need to resize, then some get stuck
-    // trying to insert the item.
-    Table table = this.table;
+    // Reserve a slot before inserting so concurrent writers can't fill the table.
     if (allocatedSlots.incrementAndGet() >= table.nextResize) {
       long resizeLock = readWriteLock.writeLock();
       try {
-        // Guard against race to make sure only one thread resizes
-        if (table == this.table) {
+        // Writers waiting for the lock have already reserved slots. A single doubling
+        // may leave too few empty slots for their inserts.
+        while (allocatedSlots.get() >= table.nextResize) {
           resizeTableWriteLocked();
         }
       } finally {
@@ -120,17 +124,18 @@ final class DigestMap {
       }
     }
     final int index;
+    Table insertionTable;
     long stamp = readWriteLock.readLock();
     try {
-      table = this.table; // Grab the table again under read lock
-      index = insertKey(table, key, digest);
+      insertionTable = table;
+      index = insertKey(insertionTable, key, digest);
     } finally {
       readWriteLock.unlockRead(stamp);
     }
     // This can be done outside of the read lock since the slot is immutable once inserted
     int offset = index * this.digestLength.getDigestMaximumLength();
-    int digestLength = this.digestLength.getDigestLength(table.bytes, offset);
-    readTo.acceptBytes(table.bytes, offset, digestLength);
+    int digestLength = this.digestLength.getDigestLength(insertionTable.bytes, offset);
+    readTo.acceptBytes(insertionTable.bytes, offset, digestLength);
   }
 
   int getMaxDigestLength() {
