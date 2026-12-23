@@ -430,9 +430,6 @@ final class Eval {
     switch (bind.getScope()) {
       case LOCAL -> fr.locals[bind.getIndex()] = value;
       case CELL -> ((StarlarkFunction.Cell) fr.locals[bind.getIndex()]).x = value;
-      // The resolver binds assignments in ordinary code to LOCAL, CELL, or GLOBAL only. A debugger
-      // snippet (see Debug.evalInFrame) may however assign a free variable of the frame's function.
-      case FREE -> fn(fr).getFreeVar(bind.getIndex()).x = value;
       case GLOBAL -> {
         StarlarkFunction fn = fn(fr);
         fn.setGlobal(bind.getIndex(), value);

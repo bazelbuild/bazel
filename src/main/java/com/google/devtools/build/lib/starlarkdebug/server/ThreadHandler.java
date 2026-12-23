@@ -22,7 +22,6 @@ import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInterna
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.starlarkdebugging.StarlarkDebuggingProtos;
 import com.google.devtools.build.lib.starlarkdebugging.StarlarkDebuggingProtos.Breakpoint;
 import com.google.devtools.build.lib.starlarkdebugging.StarlarkDebuggingProtos.Error;
@@ -38,6 +37,7 @@ import javax.annotation.Nullable;
 import javax.annotation.concurrent.GuardedBy;
 import net.starlark.java.eval.Debug;
 import net.starlark.java.eval.EvalException;
+import net.starlark.java.eval.Module;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.syntax.Location;
@@ -270,13 +270,7 @@ final class ThreadHandler {
     return DebuggerSerialization.getChildren(objectMap, value);
   }
 
-  /**
-   * Handles an {@code EvaluateRequest} and returns its response.
-   *
-   * @param frameIndex the index of the frame in whose lexical context to evaluate, as an index into
-   *     the frames returned by {@link #listFrames} (so 0 denotes the innermost frame).
-   */
-  StarlarkDebuggingProtos.Value evaluate(long threadId, int frameIndex, String statement)
+  StarlarkDebuggingProtos.Value evaluate(long threadId, String statement)
       throws DebugRequestException {
     StarlarkThread thread;
     ThreadObjectMap objectMap;
@@ -293,16 +287,8 @@ final class ThreadHandler {
     // object map are only accessed in response to a client request, and requests are handled
     // serially
     // TODO(bazel-team): support asynchronous replies, and use finer-grained locks
-    ImmutableList<Debug.Frame> callStack = Debug.getCallStack(thread); // outermost first
-    if (frameIndex < 0 || frameIndex >= callStack.size()) {
-      throw new DebugRequestException(
-          String.format(
-              "Frame index %s is out of range: thread %s has %s frames.",
-              frameIndex, threadId, callStack.size()));
-    }
-    Debug.Frame frame = callStack.get(callStack.size() - 1 - frameIndex);
     try {
-      Object result = doEvaluate(thread, frame, statement);
+      Object result = doEvaluate(thread, statement);
       return DebuggerSerialization.getValueProto(objectMap, "Evaluation result", result);
     } catch (EvalException e) {
       throw new DebugRequestException(e.getMessageWithStack());
@@ -312,14 +298,14 @@ final class ThreadHandler {
   }
 
   /**
-   * Executes the Starlark statements code in the lexical context of {@code frame}, a frame of the
-   * provided {@link StarlarkThread}. If the last statement is an expression, doEvaluate returns its
-   * value, otherwise it returns null.
+   * Executes the Starlark statements code in the environment defined by the provided {@link
+   * StarlarkThread}. If the last statement is an expression, doEvaluate returns its value,
+   * otherwise it returns null.
    *
    * <p>The caller is responsible for ensuring that the associated Starlark thread isn't currently
    * running.
    */
-  private Object doEvaluate(StarlarkThread thread, Debug.Frame frame, String content)
+  private Object doEvaluate(StarlarkThread thread, String content)
       throws SyntaxError.Exception, EvalException, InterruptedException {
     try {
       servicingEvalRequest.set(true);
@@ -327,7 +313,9 @@ final class ThreadHandler {
       // TODO(adonovan): opt: don't parse and resolve the expression every time we hit a breakpoint
       // (!).
       ParserInput input = ParserInput.fromString(unicodeToInternal(content), "<debug eval>");
-      return Debug.evalInFrame(thread, frame, input);
+      // TODO(adonovan): the module or call frame should be a parameter to doEvaluate.
+      Module module = Module.ofInnermostEnclosingStarlarkFunction(thread);
+      return Starlark.execFile(input, module, thread);
     } finally {
       servicingEvalRequest.set(false);
     }
@@ -411,10 +399,8 @@ final class ThreadHandler {
     if (condition.isEmpty()) {
       return true;
     }
-    // The condition is evaluated on the thread that hit the breakpoint, in the frame that hit it.
-    Debug.Frame frame = Iterables.getLast(Debug.getCallStack(thread));
     try {
-      return Starlark.truth(doEvaluate(thread, frame, condition));
+      return Starlark.truth(doEvaluate(thread, condition));
     } catch (EvalException e) {
       throw new ConditionalBreakpointException(e.getMessageWithStack());
     } catch (SyntaxError.Exception | InterruptedException e) {

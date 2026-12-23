@@ -98,26 +98,6 @@ public sealed class StarlarkFunction implements StarlarkCallable {
     return new Toplevel(rfn, typeTable, module, globalIndex, token);
   }
 
-  /**
-   * Creates a new StarlarkFunction for a debugger snippet (see {@link Debug#evalInFrame}) that is
-   * evaluated in the context of a paused call frame of {@code frameFn}. The snippet shares the
-   * frame function's module and closure (so that its FREE bindings resolve to the same cells), but
-   * has its own numbering of globals and no static type information.
-   *
-   * <p>The snippet takes no arguments and must be invoked using {@link
-   * Starlark#positionalOnlyCall}; it then executes against {@code locals}, the array of local
-   * variables prepared by the caller, rather than a freshly allocated one.
-   */
-  static StarlarkFunction ofDebugSnippet(
-      Resolver.Function rfn,
-      StarlarkFunction frameFn,
-      int[] globalIndex,
-      Object[] locals,
-      SymbolGenerator.Symbol<?> token) {
-    checkState(!rfn.isToplevel());
-    return new DebugSnippet(rfn, frameFn, globalIndex, locals, token);
-  }
-
   private StarlarkFunction(
       Resolver.Function rfn,
       @Nullable Types.CallableType[] annotatedFunctionTypes,
@@ -685,49 +665,6 @@ public sealed class StarlarkFunction implements StarlarkCallable {
     @Override
     TypeTable getTypeTable() {
       return typeTable;
-    }
-  }
-
-  /**
-   * A debugger snippet evaluated in the context of a paused call frame; see {@link
-   * #ofDebugSnippet}. Unlike an ordinary function, it is not created by evaluating a {@code def}
-   * statement within a function carrying the file's type information, so it carries none.
-   */
-  private static final class DebugSnippet extends StarlarkFunction {
-    private final Object[] locals;
-
-    private DebugSnippet(
-        Resolver.Function rfn,
-        StarlarkFunction frameFn,
-        int[] globalIndex,
-        Object[] locals,
-        SymbolGenerator.Symbol<?> token) {
-      super(
-          rfn,
-          /* functionTypes= */ null,
-          frameFn.module,
-          globalIndex,
-          /* defaultValues= */ Tuple.empty(),
-          frameFn.freevars,
-          token);
-      this.locals = locals;
-    }
-
-    // Executes the snippet's body against the caller-provided locals, instead of binding arguments
-    // to a new array of locals as an ordinary function call does.
-    @Override
-    public Object positionalOnlyCall(StarlarkThread thread, Object... positional)
-        throws EvalException, InterruptedException {
-      checkArgument(positional.length == 0);
-      Frame fr = thread.frame(0);
-      fr.locals = locals;
-      return Eval.execFunctionBody(fr, rfn.getBody());
-    }
-
-    @Nullable
-    @Override
-    TypeTable getTypeTable() {
-      return null;
     }
   }
 }

@@ -219,9 +219,7 @@ public final class StarlarkDebugServer implements Debug.Debugger {
       long sequenceNumber, StarlarkDebuggingProtos.EvaluateRequest request)
       throws DebugRequestException {
     return DebugEventHelper.evaluateResponse(
-        sequenceNumber,
-        threadHandler.evaluate(
-            request.getThreadId(), request.getFrameIndex(), request.getStatement()));
+        sequenceNumber, threadHandler.evaluate(request.getThreadId(), request.getStatement()));
   }
 
   /** Handles a {@code GetChildrenRequest} and returns its response. */

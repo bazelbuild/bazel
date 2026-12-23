@@ -700,7 +700,7 @@ public class StarlarkDebugServerTest {
   }
 
   @Test
-  public void testEvaluateRequestWithAssignmentStatement_doesNotRebindGlobal() throws Exception {
+  public void testEvaluateRequestWithAssignmentStatement() throws Exception {
     sendStartDebuggingRequest();
     ParserInput buildFile =
         createInput(
@@ -720,7 +720,6 @@ public class StarlarkDebugServerTest {
     // wait for breakpoint to be hit
     client.waitForEvent(DebugEvent::hasThreadPaused, Duration.ofSeconds(5));
 
-    // The assignment binds a variable local to the evaluated statements...
     DebugEvent response =
         client.sendRequestAndWaitForResponse(
             DebugRequest.newBuilder()
@@ -728,24 +727,17 @@ public class StarlarkDebugServerTest {
                 .setEvaluate(
                     EvaluateRequest.newBuilder()
                         .setThreadId(threadId)
-                        .setStatement("x = [5,6]\nx")
+                        .setStatement("x = [5,6]")
                         .build())
                 .build());
-    assertValuesEqualIgnoringId(
-        response.getEvaluate().getResult(),
-        getValueProto(
-            "Evaluation result",
-            StarlarkList.of(/* mutability= */ null, StarlarkInt.of(5), StarlarkInt.of(6))));
+    assertThat(response.getEvaluate().getResult())
+        .isEqualTo(getValueProto("Evaluation result", Starlark.NONE));
 
-    // ...and leaves the global unchanged.
     ListFramesResponse frames = listFrames(threadId);
-    assertThat(frames.getFrame(0).getScope(0).getBindingList().stream().map(Value::getLabel))
-        .containsExactly("x");
-    assertValuesEqualIgnoringId(
-        frames.getFrame(0).getScope(0).getBinding(0),
-        getValueProto(
-            "x",
-            StarlarkList.immutableOf(StarlarkInt.of(1), StarlarkInt.of(2), StarlarkInt.of(3))));
+    assertThat(frames.getFrame(0).getScope(0).getBindingList())
+        .contains(
+            getValueProto(
+                "x", StarlarkList.of(/*mutability=*/ null, StarlarkInt.of(5), StarlarkInt.of(6))));
   }
 
   @Test
@@ -875,204 +867,8 @@ public class StarlarkDebugServerTest {
                         .build())
                 .build());
 
-    assertThat(responseForLocal.hasEvaluate()).isTrue();
-    assertThat(responseForLocal.getEvaluate().getResult())
-        .isEqualTo(getValueProto("Evaluation result", StarlarkInt.of(5)));
-  }
-
-  @Test
-  public void testEvaluateRequest_assignsLocal() throws Exception {
-    sendStartDebuggingRequest();
-    ParserInput bzlFile =
-        createInput(
-            "/a/build/file/foo.bzl",
-            """
-            def _func(my_arg):
-              pass
-              return my_arg
-
-            result = _func(my_arg = [4,5,6])
-            """);
-
-    Location breakpoint =
-        Location.newBuilder().setLineNumber(2).setPath("/a/build/file/foo.bzl").build();
-    setBreakpoints(ImmutableList.of(breakpoint));
-
-    Module module = Module.create();
-    Thread evaluationThread = execInWorkerThread(bzlFile, module);
-    long threadId = evaluationThread.getId();
-
-    // wait for breakpoint to be hit
-    client.waitForEvent(DebugEvent::hasThreadPaused, Duration.ofSeconds(5));
-
-    DebugEvent response =
-        client.sendRequestAndWaitForResponse(
-            DebugRequest.newBuilder()
-                .setSequenceNumber(123)
-                .setEvaluate(
-                    EvaluateRequest.newBuilder()
-                        .setThreadId(threadId)
-                        .setStatement("my_arg = my_arg[1:]")
-                        .build())
-                .build());
-    assertThat(response.getEvaluate().getResult())
-        .isEqualTo(getValueProto("Evaluation result", Starlark.NONE));
-
-    // The assignment is visible in the frame's local scope...
-    ListFramesResponse frames = listFrames(threadId);
-    Frame frame = frames.getFrame(0);
-    assertThat(frame.getFunctionName()).isEqualTo("_func");
-    assertThat(frame.getScope(0).getName()).isEqualTo("local");
-    assertThat(frame.getScope(0).getBindingCount()).isEqualTo(1);
-    assertValuesEqualIgnoringId(
-        frame.getScope(0).getBinding(0),
-        getValueProto("my_arg", StarlarkList.immutableOf(StarlarkInt.of(5), StarlarkInt.of(6))));
-
-    // ...and to the function once it resumes.
-    client.sendRequestAndWaitForResponse(
-        DebugRequest.newBuilder()
-            .setSequenceNumber(124)
-            .setContinueExecution(ContinueExecutionRequest.newBuilder().setThreadId(threadId))
-            .build());
-    evaluationThread.join(TimeUnit.SECONDS.toMillis(5));
-    assertThat(module.getGlobal("result"))
-        .isEqualTo(StarlarkList.immutableOf(StarlarkInt.of(5), StarlarkInt.of(6)));
-  }
-
-  @Test
-  public void testEvaluateRequest_withFrameIndex() throws Exception {
-    sendStartDebuggingRequest();
-    ParserInput bzlFile =
-        createInput(
-            "/a/build/file/foo.bzl",
-            """
-            def _inner(b):
-              pass
-
-            def _outer(a):
-              _inner(a + 1)
-
-            _outer(1)
-            """);
-
-    Location breakpoint =
-        Location.newBuilder().setLineNumber(2).setPath("/a/build/file/foo.bzl").build();
-    setBreakpoints(ImmutableList.of(breakpoint));
-
-    Thread evaluationThread = execInWorkerThread(bzlFile, null);
-    long threadId = evaluationThread.getId();
-
-    // wait for breakpoint to be hit
-    client.waitForEvent(DebugEvent::hasThreadPaused, Duration.ofSeconds(5));
-    assertThat(listFrames(threadId).getFrameCount()).isEqualTo(3);
-
-    // frame 0 (the default) is the innermost frame, _inner
-    DebugEvent response = evaluate(threadId, 0, "b");
-    assertThat(response.getEvaluate().getResult())
-        .isEqualTo(getValueProto("Evaluation result", StarlarkInt.of(2)));
-
-    // frame 1 is _outer, whose locals are not visible in _inner and vice versa
-    response = evaluate(threadId, 1, "a");
-    assertThat(response.getEvaluate().getResult())
-        .isEqualTo(getValueProto("Evaluation result", StarlarkInt.of(1)));
-    response = evaluate(threadId, 1, "b");
-    assertThat(response.hasError()).isTrue();
-    assertThat(response.getError().getMessage()).isEqualTo("name 'b' is not defined");
-
-    // frame 2 is the top level
-    response = evaluate(threadId, 2, "_outer");
-    assertThat(response.getEvaluate().getResult().getType()).isEqualTo("function");
-
-    response = evaluate(threadId, 3, "a");
-    assertThat(response.hasError()).isTrue();
-    assertThat(response.getError().getMessage())
-        .isEqualTo(
-            String.format("Frame index 3 is out of range: thread %s has 3 frames.", threadId));
-  }
-
-  @Test
-  public void testEvaluateRequest_errorInStatementIncludesTraceback() throws Exception {
-    sendStartDebuggingRequest();
-    ParserInput bzlFile =
-        createInput(
-            "/a/build/file/foo.bzl",
-            """
-            def _func(my_arg):
-              pass
-
-            _func(my_arg = 1)
-            """);
-
-    Location breakpoint =
-        Location.newBuilder().setLineNumber(2).setPath("/a/build/file/foo.bzl").build();
-    setBreakpoints(ImmutableList.of(breakpoint));
-
-    Thread evaluationThread = execInWorkerThread(bzlFile, null);
-    long threadId = evaluationThread.getId();
-
-    // wait for breakpoint to be hit
-    client.waitForEvent(DebugEvent::hasThreadPaused, Duration.ofSeconds(5));
-
-    DebugEvent response = evaluate(threadId, 0, "my_arg // 0");
-    assertThat(response.hasError()).isTrue();
-    String message = response.getError().getMessage();
-    assertThat(message).startsWith("Traceback (most recent call last):");
-    assertThat(message).contains("in _func");
-    assertThat(message).containsMatch("File \"<debug eval>\", line 1, column \\d+, in <debug>");
-    assertThat(message).endsWith("Error: integer division by zero");
-  }
-
-  @Test
-  public void testPauseAtConditionalBreakpointOnLocalVariable() throws Exception {
-    sendStartDebuggingRequest();
-    ParserInput bzlFile =
-        createInput(
-            "/a/build/file/foo.bzl",
-            """
-            def _func(my_arg):
-              pass
-
-            [_func(my_arg = i) for i in range(5)]
-            """);
-
-    Location location =
-        Location.newBuilder().setLineNumber(2).setPath("/a/build/file/foo.bzl").build();
-    Breakpoint breakpoint =
-        Breakpoint.newBuilder().setLocation(location).setExpression("my_arg == 3").build();
-    setBreakpoints(ImmutableList.of(breakpoint));
-
-    Thread evaluationThread = execInWorkerThread(bzlFile, null);
-    long threadId = evaluationThread.getId();
-
-    // wait for the breakpoint to be hit, on the fourth call only
-    DebugEvent event = client.waitForEvent(DebugEvent::hasThreadPaused, Duration.ofSeconds(5));
-    assertThat(event.getThreadPaused().getThread().getPauseReason())
-        .isEqualTo(PauseReason.HIT_BREAKPOINT);
-    assertThat(listFrames(threadId).getFrame(0).getScope(0).getBindingList())
-        .containsExactly(getValueProto("my_arg", StarlarkInt.of(3)));
-
-    client.unnumberedEvents.clear();
-    client.sendRequestAndWaitForResponse(
-        DebugRequest.newBuilder()
-            .setSequenceNumber(2)
-            .setContinueExecution(ContinueExecutionRequest.newBuilder().setThreadId(threadId))
-            .build());
-    evaluationThread.join(TimeUnit.SECONDS.toMillis(5));
-    assertThat(evaluationThread.isAlive()).isFalse();
-    assertThat(client.unnumberedEvents.stream().filter(DebugEvent::hasThreadPaused)).isEmpty();
-  }
-
-  private DebugEvent evaluate(long threadId, int frameIndex, String statement) throws Exception {
-    return client.sendRequestAndWaitForResponse(
-        DebugRequest.newBuilder()
-            .setSequenceNumber(123)
-            .setEvaluate(
-                EvaluateRequest.newBuilder()
-                    .setThreadId(threadId)
-                    .setFrameIndex(frameIndex)
-                    .setStatement(statement)
-                    .build())
-            .build());
+    assertThat(responseForLocal.hasError()).isTrue();
+    assertThat(responseForLocal.getError().getMessage()).isEqualTo("name 'my_arg' is not defined");
   }
 
   @Test

@@ -75,23 +75,6 @@ message EvaluateRequest {
 
   // The Starlark statement to evaluate.
   string statement = 2;
-
-  // The index of the stack frame in whose lexical context the statement should
-  // be evaluated, as an index into ListFramesResponse.frame (so 0, the default,
-  // denotes the innermost frame).
-  //
-  // The statement is evaluated as if it appeared in the frame's function at the
-  // frame's current position. It may read and assign the frame's parameters and
-  // local variables, and also the variables of lexically enclosing functions
-  // that the frame's function captures (its free variables); assignments to
-  // any of these take effect in the frame (and, for captured variables, in the
-  // enclosing function's frame if it is still active). Variables of other stack
-  // frames are not visible. All other names resolve to the file's globals and
-  // predeclared symbols as usual, but an assignment to any other name,
-  // including the name of a global, binds a temporary variable that is visible
-  // only to the statement and discarded once it completes; globals are never
-  // created or rebound.
-  int32 frame_index = 3;
 }
 
 // A request to list the stack frames of a thread.
