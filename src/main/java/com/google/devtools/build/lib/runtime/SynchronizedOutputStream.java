@@ -17,7 +17,7 @@ package com.google.devtools.build.lib.runtime;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.base.Preconditions;
-import com.google.common.base.Splitter;
+import com.google.common.collect.AbstractIterator;
 import com.google.common.collect.ImmutableList;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -44,7 +44,7 @@ public class SynchronizedOutputStream extends OutputStream {
   // {@link write(byte[] buffer, int offset, int count)} method.
   private final int maxBufferedLength;
 
-  private final Splitter maxChunkSizeSplitter;
+  private final int maxChunkSize;
 
   private final boolean isStderr;
 
@@ -61,7 +61,7 @@ public class SynchronizedOutputStream extends OutputStream {
     buf = new byte[64];
     count = 0;
     this.maxBufferedLength = maxBufferedLength;
-    this.maxChunkSizeSplitter = Splitter.fixedLength(Math.max(maxChunkSize, maxBufferedLength));
+    this.maxChunkSize = Math.max(maxChunkSize, maxBufferedLength);
     this.isStderr = isStderr;
   }
 
@@ -77,7 +77,32 @@ public class SynchronizedOutputStream extends OutputStream {
     String content = new String(buf, 0, (int) count, UTF_8);
     buf = new byte[64];
     count = 0;
-    return content.isEmpty() ? ImmutableList.of() : maxChunkSizeSplitter.split(content);
+    return chunks(content, maxChunkSize);
+  }
+
+  private static Iterable<String> chunks(String content, int maxChunkSize) {
+    if (content.length() <= maxChunkSize) {
+      return content.isEmpty() ? ImmutableList.of() : ImmutableList.of(content);
+    }
+    return () ->
+        new AbstractIterator<>() {
+          private int start;
+
+          @Override
+          protected String computeNext() {
+            if (start == content.length()) {
+              return endOfData();
+            }
+            int end = start + Math.min(content.length() - start, maxChunkSize);
+            if (end < content.length() && Character.isLowSurrogate(content.charAt(end))) {
+              // Keep the pair together even if a single character exceeds the limit.
+              end = end - start == 1 ? end + 1 : end - 1;
+            }
+            String chunk = content.substring(start, end);
+            start = end;
+            return chunk;
+          }
+        };
   }
 
   @Override
