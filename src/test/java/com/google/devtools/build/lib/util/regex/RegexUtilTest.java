@@ -27,6 +27,24 @@ import org.junit.runner.RunWith;
 public class RegexUtilTest {
 
   @Test
+  public void longLiteral() {
+    String literal = "x".repeat(32_768);
+    Predicate<String> matches = RegexUtil.asOptimizedMatchingPredicate(Pattern.compile(literal));
+
+    assertThat(matches.test(literal)).isTrue();
+    assertThat(matches.test(literal + "x")).isFalse();
+  }
+
+  @Test
+  public void suffixAfterManyAnchors() {
+    Pattern pattern = Pattern.compile("^".repeat(32_768) + ".*log");
+    Predicate<String> matches = RegexUtil.asOptimizedMatchingPredicate(pattern);
+
+    assertThat(matches.test("test.log")).isTrue();
+    assertThat(matches.test("test.log.1")).isFalse();
+  }
+
+  @Test
   public void optimizedMatchingPredicate(
       @TestParameter({
             "",
