@@ -31,6 +31,7 @@ import build.bazel.remote.execution.v2.SymlinkNode;
 import build.bazel.remote.execution.v2.Tree;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.SettableFuture;
+import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.ExtendedEventHandler.FetchProgress;
@@ -567,10 +568,13 @@ public final class RemoteExternalOverlayFileSystemTest {
 
   private static RemoteExternalOverlayFileSystem newOverlay(DigestUtil digestUtil)
       throws Exception {
+    return newOverlay(digestUtil, new InMemoryFileSystem(DigestHashFunction.SHA256));
+  }
+
+  private static RemoteExternalOverlayFileSystem newOverlay(
+      DigestUtil digestUtil, InMemoryFileSystem nativeFs) throws Exception {
     var overlay =
-        new RemoteExternalOverlayFileSystem(
-            PathFragment.create("/output/external"),
-            new InMemoryFileSystem(DigestHashFunction.SHA256));
+        new RemoteExternalOverlayFileSystem(PathFragment.create("/output/external"), nativeFs);
     var prefetcher = mock(AbstractActionInputPrefetcher.class);
     when(prefetcher.prefetchFilesInterruptibly(isNull(), any(), any(), any(), any()))
         .thenReturn(immediateVoidFuture());
@@ -692,6 +696,73 @@ public final class RemoteExternalOverlayFileSystemTest {
       assertThat(overlay.getPath(repoDir).exists()).isFalse();
     } finally {
       downloadMayFinish.countDown();
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
+  public void deleteTree_deletesMarkerWrittenByMaterializationWithInterruptedRequester()
+      throws Exception {
+    var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
+    var repo = RepositoryName.create("repo");
+    var externalRoot = PathFragment.create("/output/external");
+    var repoDir = externalRoot.getChild(repo.getName());
+    var marker = externalRoot.getChild(repo.getMarkerFileName());
+    var markerWriteStarted = new CountDownLatch(1);
+    var markerWriteMayFinish = new CountDownLatch(1);
+    var nativeFs =
+        new InMemoryFileSystem(DigestHashFunction.SHA256) {
+          @Override
+          public void renameTo(PathFragment sourcePath, PathFragment targetPath)
+              throws IOException {
+            if (targetPath.equals(marker)) {
+              markerWriteStarted.countDown();
+              // Like a real file operation, this isn't affected by an interrupt.
+              Uninterruptibles.awaitUninterruptibly(markerWriteMayFinish);
+            }
+            super.renameTo(sourcePath, targetPath);
+          }
+        };
+    var overlay = newOverlay(digestUtil, nativeFs);
+    try {
+      assertThat(overlay.injectRemoteRepo(repo, Tree.getDefaultInstance(), "marker", env)).isTrue();
+
+      // The only requester of the materialization is interrupted while the marker is written.
+      var requester =
+          new FutureTask<Void>(
+              () -> {
+                overlay.ensureMaterialized(repo, /* requester= */ null);
+                return null;
+              });
+      var requesterThread = new Thread(requester);
+      requesterThread.start();
+      markerWriteStarted.await();
+      requesterThread.interrupt();
+      var e = assertThrows(ExecutionException.class, requester::get);
+      assertThat(e).hasCauseThat().isInstanceOf(InterruptedException.class);
+
+      // The repo is refetched, which first deletes the marker and then the directory.
+      var deletion =
+          new FutureTask<Void>(
+              () -> {
+                var unused = overlay.getPath(marker).delete();
+                overlay.deleteTree(repoDir);
+                return null;
+              });
+      var deletionThread = new Thread(deletion);
+      deletionThread.start();
+      while (deletionThread.getState() != Thread.State.WAITING
+          && deletionThread.getState() != Thread.State.TERMINATED) {
+        Thread.onSpinWait();
+      }
+      markerWriteMayFinish.countDown();
+      deletion.get();
+
+      // If the fetch is killed from here on, the marker must not vouch for what it left behind.
+      assertThat(nativeFs.getPath(repoDir).exists()).isFalse();
+      assertThat(nativeFs.getPath(marker).exists()).isFalse();
+    } finally {
+      markerWriteMayFinish.countDown();
       overlay.afterCommand();
     }
   }
