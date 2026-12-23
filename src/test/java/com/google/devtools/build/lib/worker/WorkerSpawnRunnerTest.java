@@ -14,6 +14,7 @@
 
 package com.google.devtools.build.lib.worker;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.worker.WorkerTestUtils.createWorkerKey;
 import static org.junit.Assert.assertThrows;
@@ -24,6 +25,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -39,8 +41,14 @@ import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionInputHelper;
+import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
+import com.google.devtools.build.lib.actions.ArtifactRoot;
+import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtocolFormat;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.ResourceManager;
@@ -51,6 +59,7 @@ import com.google.devtools.build.lib.actions.SpawnMetrics;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
+import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.clock.JavaClock;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
@@ -60,15 +69,19 @@ import com.google.devtools.build.lib.exec.SpawnExecutingEvent;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.local.LocalEnvProvider;
 import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
+import com.google.devtools.build.lib.exec.util.FakeActionInputFileCache;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
+import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.build.lib.worker.WorkerProtocol.Input;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkResponse;
 import com.google.devtools.common.options.Converters.RegexPatternConverter;
@@ -679,6 +692,107 @@ public class WorkerSpawnRunnerTest {
         localExecutionOptions,
         metricsCollector,
         new JavaClock());
+  }
+
+  @Test
+  public void testExecInWorker_pathMappedSpawn_listsMappedInputPaths() throws Exception {
+    Artifact source =
+        ActionsTestUtil.createArtifact(
+            ArtifactRoot.asSourceRoot(Root.fromPath(fs.getPath("/execRoot"))), "pkg/source");
+    Artifact output = createOutput("k8-opt", "pkg/output");
+    Artifact sameOutputOfTool = createOutput("k8-opt-exec", "pkg/output");
+    Artifact tool = createOutput("k8-opt-exec", "pkg/tool");
+    PathMapper stripConfig =
+        execPath ->
+            execPath.startsWith(PathFragment.create("bazel-out"))
+                ? PathFragment.create("bazel-out/cfg").getRelative(execPath.subFragment(2))
+                : execPath;
+    FakeActionInputFileCache inputMetadata = new FakeActionInputFileCache();
+    for (Artifact input : ImmutableList.of(source, output, sameOutputOfTool, tool)) {
+      // The two outputs with the same mapped path have the same contents.
+      inputMetadata.put(input, createFile(input, input.getFilename()));
+    }
+
+    assertThat(
+            getInputPathsOfRequest(
+                stripConfig, inputMetadata, source, output, sameOutputOfTool, tool))
+        .containsExactly("pkg/source", "bazel-out/cfg/bin/pkg/output", "bazel-out/cfg/bin/pkg/tool")
+        .inOrder();
+    assertThat(
+            getInputPathsOfRequest(
+                PathMapper.NOOP, inputMetadata, source, output, sameOutputOfTool, tool))
+        .containsExactly(
+            "pkg/source",
+            "bazel-out/k8-opt/bin/pkg/output",
+            "bazel-out/k8-opt-exec/bin/pkg/output",
+            "bazel-out/k8-opt-exec/bin/pkg/tool")
+        .inOrder();
+  }
+
+  @Test
+  public void testExecInWorker_pathMappedSpawn_listsTreeFilesBelowMappedTree() throws Exception {
+    TreeArtifact tree =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(createOutputRoot("k8-opt"), "tree");
+    TreeFileArtifact child = TreeFileArtifact.createTreeOutput(tree, "dir/child");
+    FakeActionInputFileCache inputMetadata = new FakeActionInputFileCache();
+    inputMetadata.putTreeArtifact(
+        tree,
+        TreeArtifactValue.newBuilder(tree).putChild(child, createFile(child, "child")).build());
+    // The new config segment depends on the whole path, so mapping the path of the child itself
+    // gives another directory than that of the tree.
+    PathMapper lengthAsConfig =
+        execPath ->
+            PathFragment.create("bazel-out/" + execPath.getPathString().length())
+                .getRelative(execPath.subFragment(2));
+
+    assertThat(getInputPathsOfRequest(lengthAsConfig, inputMetadata, tree))
+        .containsExactly("bazel-out/25/bin/tree/dir/child");
+  }
+
+  private ArtifactRoot createOutputRoot(String config) {
+    return ArtifactRoot.asDerivedRoot(
+        fs.getPath("/execRoot"), RootType.OUTPUT, "bazel-out", config, "bin");
+  }
+
+  private Artifact createOutput(String config, String path) {
+    return ActionsTestUtil.createArtifact(createOutputRoot(config), path);
+  }
+
+  private static FileArtifactValue createFile(Artifact artifact, String content)
+      throws IOException {
+    artifact.getPath().getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(artifact.getPath(), content);
+    return FileArtifactValue.createForTesting(artifact);
+  }
+
+  /** Runs the spawn with the given inputs and returns the paths that its work request lists. */
+  private ImmutableList<String> getInputPathsOfRequest(
+      PathMapper pathMapper, InputMetadataProvider inputMetadata, ActionInput... inputs)
+      throws Exception {
+    when(spawn.getPathMapper()).thenReturn(pathMapper);
+    when(spawn.getInputFiles())
+        .thenReturn(SpawnInputs.of(NestedSetBuilder.create(Order.STABLE_ORDER, inputs)));
+    when(context.getInputMetadataProvider()).thenReturn(inputMetadata);
+    when(worker.getResponse(anyInt())).thenReturn(WorkResponse.getDefaultInstance());
+    clearInvocations(worker);
+
+    var unused =
+        createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class))
+            .execInWorker(
+                spawn,
+                createWorkerKey(fs, "mnem", false),
+                context,
+                new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+                SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+                ImmutableList.of(),
+                inputMetadata,
+                spawnMetrics);
+
+    ArgumentCaptor<WorkRequest> request = ArgumentCaptor.forClass(WorkRequest.class);
+    verify(worker).putRequest(request.capture());
+    return request.getValue().getInputsList().stream()
+        .map(Input::getPath)
+        .collect(toImmutableList());
   }
 
   @Test

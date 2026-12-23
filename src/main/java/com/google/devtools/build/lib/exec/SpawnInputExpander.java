@@ -142,6 +142,23 @@ public final class SpawnInputExpander {
     }
   }
 
+  /**
+   * Returns the path, relative to the exec root, at which a spawn with the given {@link PathMapper}
+   * finds an input that is neither a runfiles tree nor a fileset.
+   */
+  public static PathFragment getMappedExecPath(ActionInput input, PathMapper pathMapper) {
+    if (!(input instanceof TreeFileArtifact child)) {
+      return pathMapper.map(input.getExecPath());
+    }
+    Artifact parent = child.getParent();
+    PathFragment parentPath = pathMapper.map(parent.getExecPath());
+    // If the PathMapper was no-op for the parent, we can use the child's exec path and avoid path
+    // concatenation.
+    return parentPath.equals(parent.getExecPath())
+        ? child.getExecPath()
+        : parentPath.getRelative(child.getParentRelativePath());
+  }
+
   private void addInputs(
       Map<PathFragment, ActionInput> inputMap,
       SpawnInputs inputFiles,
@@ -158,18 +175,6 @@ public final class SpawnInputExpander {
             /* keepRunfilesTrees= */ true);
     for (ActionInput input : inputs) {
       switch (input) {
-        case TreeFileArtifact child -> {
-          Artifact parent = child.getParent();
-          PathFragment parentPath = pathMapper.map(parent.getExecPath());
-          addMapping(
-              inputMap,
-              // If the PathMapper was no-op for the parent, we can use the child's exec path and
-              // avoid path concatenation.
-              parentPath.equals(parent.getExecPath())
-                  ? child.getExecPath()
-                  : parentPath.getRelative(child.getParentRelativePath()),
-              input);
-        }
         case Artifact runfilesTreeArtifact when runfilesTreeArtifact.isRunfilesTree() ->
             addSingleRunfilesTreeToInputs(
                 inputMetadataProvider.getRunfilesMetadata(runfilesTreeArtifact).getRunfilesTree(),
@@ -182,7 +187,7 @@ public final class SpawnInputExpander {
                 fileset,
                 inputMetadataProvider.getFileset(fileset),
                 inputMap);
-        default -> addMapping(inputMap, pathMapper.map(input.getExecPath()), input);
+        default -> addMapping(inputMap, getMappedExecPath(input, pathMapper), input);
       }
     }
   }
