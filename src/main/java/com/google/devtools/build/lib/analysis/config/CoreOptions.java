@@ -20,6 +20,8 @@ import static java.util.Map.Entry.comparingByKey;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.Interner;
+import com.google.common.collect.Interners;
 import com.google.common.collect.Streams;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters.LabelListConverter;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters.LabelToStringEntryConverter;
@@ -1157,6 +1159,11 @@ public class CoreOptions extends FragmentOptions implements Cloneable {
     return false;
   }
 
+  // Canonicalizes equal maps across CoreOptions instances (one per configuration), so comparing
+  // the maps of two configurations hits the reference fast path.
+  private static final Interner<ImmutableMap<String, Label>> ALIAS_MAP_INTERNER =
+      Interners.newWeakInterner();
+
   private volatile ImmutableMap<String, Label> commandLineFlagAliasesMap = null;
 
   public ImmutableMap<String, Label> getCommandLineFlagAliases() {
@@ -1164,7 +1171,8 @@ public class CoreOptions extends FragmentOptions implements Cloneable {
     if (commandLineFlagAliasesMap == null) {
       synchronized (this) {
         if (commandLineFlagAliasesMap == null) {
-          commandLineFlagAliasesMap = ImmutableMap.copyOf(commandLineFlagAliases);
+          commandLineFlagAliasesMap =
+              ALIAS_MAP_INTERNER.intern(ImmutableMap.copyOf(commandLineFlagAliases));
         }
       }
     }
