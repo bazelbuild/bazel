@@ -23,6 +23,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.Iterables;
 import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.actions.ActionConflictException;
+import com.google.devtools.build.lib.actions.AnalysisGraphStatsEvent;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.analysis.AnalysisFailureEvent;
@@ -59,6 +60,12 @@ public class OutputArtifactConflictTest extends BuildIntegrationTestCase {
 
     private final List<TargetCompletedId> eventIds = new ArrayList<>();
     private final List<String> analysisFailures = new ArrayList<>();
+    private int conflictChecks;
+
+    @Subscribe
+    public void onAnalysisGraphStats(AnalysisGraphStatsEvent event) {
+      conflictChecks++;
+    }
 
     @Override
     public void beforeCommand(CommandEnvironment env) {
@@ -687,6 +694,32 @@ public class OutputArtifactConflictTest extends BuildIntegrationTestCase {
     assertThat(eventListener.analysisFailures).containsAtLeast("//x:y", "//x/y:y");
     assertThat(eventListener.analysisFailures).hasSize(3);
     assertThat(eventListener.analysisFailures).containsAnyOf("//foo:first", "//foo:second");
+  }
+
+  @Test
+  public void successfulSubsetAfterConflictSkipsNextCheck() throws Exception {
+    // Only incremental, non-merged analysis posts graph stats on each conflict check.
+    assume().that(skymeld || minimizeMemory).isFalse();
+    addOptions("--nobuild");
+    writeConflictBzl();
+    write(
+        "foo/BUILD",
+        """
+        load("//foo:conflict.bzl", "my_rule")
+        my_rule(name = "first")
+        my_rule(name = "second")
+        """);
+
+    // Warm up before failing analysis so the first success can initialize workspace status.
+    buildTarget("//foo:first");
+    assertThrows(
+        ViewCreationFailedException.class, () -> buildTarget("//foo:first", "//foo:second"));
+    buildTarget("//foo:first");
+    assertThat(eventListener.conflictChecks).isEqualTo(3);
+    buildTarget("//foo:first");
+    assertThat(eventListener.conflictChecks).isEqualTo(3);
+    assertThrows(
+        ViewCreationFailedException.class, () -> buildTarget("//foo:first", "//foo:second"));
   }
 
   @Test
