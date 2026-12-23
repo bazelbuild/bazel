@@ -109,8 +109,7 @@ final class HeaderDiscovery {
         regularDerivedArtifacts,
         treeArtifacts,
         execRoot,
-        artifactResolver,
-        pathMapper);
+        artifactResolver);
   }
 
   private static NestedSet<Artifact> runDiscovery(
@@ -122,8 +121,7 @@ final class HeaderDiscovery {
       Map<PathFragment, Artifact> regularDerivedArtifacts,
       Map<PathFragment, TreeArtifact> treeArtifacts,
       Path execRoot,
-      ArtifactResolver artifactResolver,
-      PathMapper pathMapper)
+      ArtifactResolver artifactResolver)
       throws ActionExecutionException {
     NestedSetBuilder<Artifact> inputs = NestedSetBuilder.stableOrder();
 
@@ -215,8 +213,7 @@ final class HeaderDiscovery {
         continue;
       }
 
-      TreeArtifact treeArtifact =
-          findOwningTreeArtifact(execPathFragment, treeArtifacts, pathMapper);
+      TreeArtifact treeArtifact = findOwningTreeArtifact(execPathFragment, treeArtifacts);
       if (treeArtifact != null) {
         inputs.add(treeArtifact);
       } else {
@@ -250,7 +247,7 @@ final class HeaderDiscovery {
 
   @Nullable
   private static TreeArtifact findOwningTreeArtifact(
-      PathFragment execPath, Map<PathFragment, TreeArtifact> treeArtifacts, PathMapper pathMapper) {
+      PathFragment execPath, Map<PathFragment, TreeArtifact> treeArtifacts) {
     // Check the map for the exec path's parent directory first. If the exec path matches a direct
     // child of a tree artifact (a common case), we can skip the full iteration below.
     PathFragment dir = execPath.getParentDirectory();
@@ -259,10 +256,11 @@ final class HeaderDiscovery {
       return tree;
     }
 
-    // Search for any tree artifact that encloses the exec path.
-    return treeArtifacts.values().stream()
-        .filter(a -> dir.startsWith(pathMapper.map(a.getExecPath())))
-        .findAny()
-        .orElse(null);
+    for (var entry : treeArtifacts.entrySet()) {
+      if (dir.startsWith(entry.getKey())) {
+        return entry.getValue();
+      }
+    }
+    return null;
   }
 }
