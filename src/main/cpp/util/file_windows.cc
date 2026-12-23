@@ -214,6 +214,18 @@ bool SetMtimeToDistantFuture(const Path& path) {
   return SetMtime(path, kDistantFuture);
 }
 
+bool SetMtimeToFixedFuture(const Path& path) {
+  // 2100-01-01 in seconds since 1970, and 1970-01-01 in seconds since 1601.
+  constexpr ULONGLONG k2100 = 4102444800;
+  constexpr ULONGLONG kUnixEpoch = 11644473600;
+  ULARGE_INTEGER value;
+  value.QuadPart = (k2100 + kUnixEpoch) * 10000000;
+  FILETIME time;
+  time.dwLowDateTime = value.LowPart;
+  time.dwHighDateTime = value.HighPart;
+  return SetMtime(path, time);
+}
+
 static bool OpenFileForReading(const Path& path, HANDLE* result) {
   *result = ::CreateFileW(
       /* lpFileName */ path.AsNativePath().c_str(),

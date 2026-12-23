@@ -14,6 +14,7 @@
 // limitations under the License.
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <map>
@@ -180,10 +181,20 @@ TEST(FileTest, TestMtimeHandling) {
   // Assert that SetToNow resets the timestamp.
   ASSERT_TRUE(SetMtimeToNow(file));
   ASSERT_FALSE(IsUntampered(file));
+  // Assert that the fixed mtime counts as untampered and is the same one every
+  // time.
+  ASSERT_TRUE(SetMtimeToFixedFuture(file));
+  ASSERT_TRUE(IsUntampered(file));
+#if !defined(_WIN32) && !defined(__CYGWIN__)
+  struct stat buf;
+  ASSERT_EQ(0, stat(file.AsNativePath().c_str(), &buf));
+  ASSERT_EQ(4102444800, buf.st_mtime);
+#endif
   // Delete the file and assert that we can no longer set or query its mtime.
   ASSERT_TRUE(UnlinkPath(file));
   ASSERT_FALSE(SetMtimeToNow(file));
   ASSERT_FALSE(SetMtimeToDistantFuture(file));
+  ASSERT_FALSE(SetMtimeToFixedFuture(file));
   ASSERT_FALSE(IsUntampered(file));
 }
 

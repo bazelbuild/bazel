@@ -20,7 +20,29 @@ exports_files([
     "combine_derived_java_srcs.sh",
     "jdeps_modules.golden",
     "MODULE.tools",
+    # Not checked in, see :server_aot_cache.
+    "server.aot",
 ])
+
+# An AOT cache (JEP 483, 514 and 515) for the JVM of the server: the loaded
+# classes, method profiles and heap objects of an earlier server, the training
+# run. With it, the server starts and warms up faster. The file must be named
+# server.aot. The JVM only accepts it with the JDK and the server jar of the
+# training, and otherwise runs without it, so create it with the same binary:
+#
+#   bazel build -c opt //src:bazel && cp bazel-bin/src/bazel /tmp/bazel
+#   /tmp/bazel --host_jvm_args=-XX:AOTCacheOutput=$PWD/src/server.aot build ...
+#   /tmp/bazel shutdown
+#   bazel build -c opt --//src:server_aot_cache=//src:server.aot //src:bazel
+#
+# The server writes the file when it exits, which takes some time. The cache
+# contains strings of the training, so don't train with secrets.
+label_flag(
+    name = "server_aot_cache",
+    build_setting_default = ":no_server_aot_cache",
+)
+
+filegroup(name = "no_server_aot_cache")
 
 sh_binary(
     name = "md5",
@@ -57,7 +79,10 @@ sh_binary(
     ],
 ) for suffix, embedded_tools_target in {
     "_jdk_allmodules": [":embedded_tools_jdk_allmodules"],
-    "_jdk_minimal": [":embedded_tools_jdk_minimal"],
+    "_jdk_minimal": [
+        ":embedded_tools_jdk_minimal",
+        ":server_aot_cache",
+    ],
     "_nojdk": [":embedded_tools_nojdk"],
     "_notools": [],
 }.items()]
@@ -296,7 +321,9 @@ genrule(
 
 [package_zip(
     name = "package-zip" + suffix,
-    srcs = ([":embedded_tools" + suffix + ".zip"] if embed else []) + [
+    srcs = ([":embedded_tools" + suffix + ".zip"] if embed else []) + (
+        [":server_aot_cache"] if suffix == "_jdk_minimal" else []
+    ) + [
         "//:platforms-srcs",
         # Non-ordered items follow:
         "//src/main/java/net/starlark/java/eval:cpu_profiler_jni",

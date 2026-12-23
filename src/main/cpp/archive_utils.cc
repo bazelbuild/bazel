@@ -187,7 +187,7 @@ std::optional<DurationMillis> ExtractData(
       blaze_util::CreateSiblingTempDir(install_base);
   ExtractArchiveOrDie(self_path, startup_options.product_name,
                       expected_install_md5, tmp_install);
-  BlessFiles(tmp_install);
+  BlessFiles(tmp_install, startup_options.GetServerJarFilename());
 
   uint64_t et = GetMillisecondsMonotonic();
   const DurationMillis extract_data_duration(st, et);
@@ -274,7 +274,8 @@ void ExtractArchiveOrDie(const string &archive_path, const string &product_name,
   }
 }
 
-void BlessFiles(const blaze_util::Path &embedded_binaries) {
+void BlessFiles(const blaze_util::Path &embedded_binaries,
+                const string &server_jar) {
   // Set the timestamps of the extracted files to the future and make sure (or
   // at least as sure as we can...) that the files we have written are actually
   // on the disk.
@@ -283,6 +284,8 @@ void BlessFiles(const blaze_util::Path &embedded_binaries) {
   // Walks the temporary directory recursively and collects full file paths.
   blaze_util::GetAllFilesUnder(embedded_binaries, &extracted_files);
 
+  const blaze_util::Path server_jar_path =
+      embedded_binaries.GetRelative(server_jar);
   set<blaze_util::Path> synced_directories;
   for (const auto &file : extracted_files) {
     // Set the time to a distantly futuristic value so we can observe tampering.
@@ -291,8 +294,13 @@ void BlessFiles(const blaze_util::Path &embedded_binaries) {
     // not enough, because we also need the timestamp to change between Bazel
     // releases so that the metadata cache knows that the files may have
     // changed. This is essential for the correctness of actions that use
-    // embedded binaries as artifacts.
-    if (!SetMtimeToDistantFuture(file)) {
+    // embedded binaries as artifacts. The server jar is never an artifact, and
+    // its AOT cache needs a static timestamp. On a filesystem that can't store
+    // that one, the server just runs without the cache.
+    bool has_fixed_mtime = file == server_jar_path &&
+                           blaze_util::SetMtimeToFixedFuture(file) &&
+                           blaze_util::IsUntampered(file);
+    if (!has_fixed_mtime && !SetMtimeToDistantFuture(file)) {
       string err = blaze_util::GetLastErrorString();
       BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
           << "failed to set timestamp on '" << file.AsPrintablePath()

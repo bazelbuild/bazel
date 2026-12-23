@@ -94,7 +94,12 @@ void ExtractArchiveOrDie(const std::string &archive_path,
 // have written are actually on the disk. Later, the blaze client calls
 // blaze_util::IFileMtime::IsUntampered to ensure the files were "blessed" with
 // these distant mtimes.
-void BlessFiles(const blaze_util::Path &embedded_binaries);
+//
+// `server_jar` is relative to `embedded_binaries` and gets the same mtime on
+// every machine: the JVM accepts an AOT cache only with the mtime the jar had
+// when the cache was created.
+void BlessFiles(const blaze_util::Path &embedded_binaries,
+                const std::string &server_jar);
 
 // Extracts `file_name` from `archive_path` into `file_contents`.
 void ExtractSingleFile(const std::string& archive_path,
