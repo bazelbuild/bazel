@@ -296,14 +296,14 @@ class RunfilesTest(test_base.TestBase):
             "    'bar.txt',",
             "    '@A//p:foo.txt'",
             "  ],",
-            "  deps = ['@bazel_tools//tools/python/runfiles'],",
+            "  deps = ['@rules_python//python/runfiles'],",
             ")",
         ],
     )
     self.ScratchFile("pkg/bar.txt", ["Hello, Bazel!"])
     self.ScratchFile("pkg/bin.py", [
         "import sys",
-        "from tools.python.runfiles import runfiles",
+        "from python.runfiles import runfiles",
         "r = runfiles.Create()",
         "for arg in sys.argv[1:]:",
         "  print(open(r.Rlocation(arg)).read().strip())",
