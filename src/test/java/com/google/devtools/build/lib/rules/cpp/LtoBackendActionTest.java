@@ -1544,7 +1544,8 @@ public class LtoBackendActionTest extends BuildViewTestCase {
         /* mandatoryOutputs= */ null,
         AbstractAction.DEFAULT_RESOURCE_SET,
         pathMapper,
-        "Dummy");
+        "Dummy",
+        /* completesStartedAction= */ false);
   }
 
   private String reportSubcommand(LtoBackendAction action, String... options) throws Exception {
