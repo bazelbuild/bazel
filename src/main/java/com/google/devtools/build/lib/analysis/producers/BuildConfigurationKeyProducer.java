@@ -65,10 +65,10 @@ import javax.annotation.Nullable;
  * <p>A target platform named through an {@code alias} is first replaced by the platform the alias
  * points to, so the flags or mapping of that platform apply and an alias yields the same key as the
  * platform it names. Toolchain resolution and the exec transition already use the actual platform.
- * A mapping entry for the alias still applies if the platform it names has none. When no target
- * platform is given, the platform chosen by the mapping (usually {@code --host_platform}) is
- * resolved the same way, but that platform's own flags and mapping entry are still not applied on
- * this path.
+ * A mapping entry for the alias still applies if the platform it names has none. When the mapping
+ * chooses the target platform, because none is given (usually {@code --host_platform}) or because
+ * an entry sets {@code --platforms}, that platform is resolved the same way, but its own flags and
+ * mapping entry are still not applied.
  *
  * <p>Scopes for starlark flags also get applied before producing the final BuildConfigurationKey.
  * Scopes are applied after platform-based flags or platform mappings are applied. The logic is:
@@ -273,11 +273,9 @@ public final class BuildConfigurationKeyProducer<C>
     if (platformMappingValue == null) {
       return DONE; // Error.
     }
-    // Only set if --platforms was given, see checkTargetPlatformFlags.
-    boolean hasTargetPlatform = targetPlatformValue != null;
     BuildOptions mappingInput = platformResolvedOptions;
-    if (hasTargetPlatform
-        && platformResolvedOptions != options
+    // The options only differ if --platforms names an alias, see checkTargetPlatformFlags.
+    if (platformResolvedOptions != options
         && !platformMappingValue.mapsPlatform(targetPlatformValue.platformInfo().label())) {
       // Apply the alias's own entry, if any, when the platform it names has none.
       mappingInput = options;
@@ -288,17 +286,20 @@ public final class BuildConfigurationKeyProducer<C>
       sink.acceptOptionsParsingError(e);
       return runAfter;
     }
-    if (hasTargetPlatform) {
+    List<Label> mappedPlatforms =
+        postPlatformProcessedOptions.get(PlatformOptions.class).getPlatforms();
+    if (mappedPlatforms.isEmpty()) {
+      return this::findFlagDetails;
+    }
+    if (mappedPlatforms.equals(mappingInput.get(PlatformOptions.class).getPlatforms())) {
       this.postPlatformProcessedOptions = withResolvedTargetPlatform(postPlatformProcessedOptions);
       return this::findFlagDetails;
     }
-    PlatformOptions mappedPlatformOptions = postPlatformProcessedOptions.get(PlatformOptions.class);
-    if (mappedPlatformOptions.getPlatforms().isEmpty()) {
-      return this::findFlagDetails;
-    }
-    // --platforms was empty and the mapping chose the platform, usually --host_platform.
+    // The mapping chose another platform: usually --host_platform since --platforms was empty, or
+    // the one that the entry of the given platform sets.
+    this.targetPlatformValue = null;
     return new PlatformProducer(
-        mappedPlatformOptions.getPlatforms().getFirst(),
+        mappedPlatforms.getFirst(),
         postPlatformProcessedOptions.get(CoreOptions.class).getCommandLineFlagAliasesMap(),
         this,
         this::resolveMappedTargetPlatform);

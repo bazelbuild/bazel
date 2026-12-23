@@ -566,6 +566,106 @@ public class BuildConfigurationKeyProducerTest extends ProducerTestCase {
   }
 
   @Test
+  public void createKey_mappingOfPlatformSetsOtherPlatform_usesOtherPlatform() throws Exception {
+    scratch.file(
+        "/workspace/platform_mappings",
+        """
+        platforms:
+          //platforms:sample
+            --platforms=//platforms:other
+        """);
+    scratch.overwriteFile(
+        "platforms/BUILD",
+        """
+        platform(name = "sample")
+
+        alias(name = "sample_alias", actual = ":sample")
+
+        platform(name = "other")
+        """);
+    invalidatePackages(false);
+
+    BuildConfigurationKey viaAlias =
+        fetch(createBuildOptions("--platforms=//platforms:sample_alias"), null);
+    BuildConfigurationKey direct =
+        fetch(createBuildOptions("--platforms=//platforms:sample"), null);
+
+    assertThat(targetPlatforms(direct))
+        .containsExactly(Label.parseCanonicalUnchecked("//platforms:other"));
+    assertThat(viaAlias).isEqualTo(direct);
+  }
+
+  @Test
+  public void createKey_mappingOfPlatformSetsOtherAlias_resolvedToOtherPlatform()
+      throws Exception {
+    scratch.file(
+        "/workspace/platform_mappings",
+        """
+        platforms:
+          //platforms:sample
+            --platforms=//platforms:other_alias
+        """);
+    scratch.overwriteFile(
+        "platforms/BUILD",
+        """
+        platform(name = "sample")
+
+        platform(name = "other")
+
+        alias(name = "other_alias", actual = ":other")
+        """);
+    invalidatePackages(false);
+
+    BuildConfigurationKey result =
+        fetch(createBuildOptions("--platforms=//platforms:sample"), null);
+
+    assertThat(targetPlatforms(result))
+        .containsExactly(Label.parseCanonicalUnchecked("//platforms:other"));
+  }
+
+  @Test
+  public void createKey_mappingOfPlatformSetsInvalidPlatform_fails() throws Exception {
+    scratch.file(
+        "/workspace/platform_mappings",
+        """
+        platforms:
+          //platforms:sample
+            --platforms=//platforms:not_a_platform
+        """);
+    scratch.overwriteFile(
+        "platforms/BUILD",
+        """
+        platform(name = "sample")
+
+        filegroup(name = "not_a_platform")
+        """);
+    invalidatePackages(false);
+
+    BuildOptions baseOptions = createBuildOptions("--platforms=//platforms:sample");
+    assertThrows(InvalidPlatformException.class, () -> fetch(baseOptions, null));
+  }
+
+  @Test
+  public void createKey_mappingOfPlatformEmptiesPlatforms_staysEmpty() throws Exception {
+    scratch.file(
+        "/workspace/platform_mappings",
+        """
+        platforms:
+          //platforms:sample
+            --platforms=
+        """);
+    writeAliasedPlatform();
+
+    BuildConfigurationKey viaAlias =
+        fetch(createBuildOptions("--platforms=//platforms:sample_alias"), null);
+    BuildConfigurationKey direct =
+        fetch(createBuildOptions("--platforms=//platforms:sample"), null);
+
+    assertThat(targetPlatforms(direct)).isEmpty();
+    assertThat(viaAlias).isEqualTo(direct);
+  }
+
+  @Test
   public void createKey_mappingSelectsPlatformAlias_resolvedToPlatform() throws Exception {
     scratch.file(
         "/workspace/platform_mappings",
