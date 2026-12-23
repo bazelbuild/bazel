@@ -124,6 +124,20 @@ public class Path implements Comparable<Path>, FileType.HasFileType {
   }
 
   /**
+   * Returns a strict descendant of this {@link Path} formed by resolving {@code other} relative to
+   * this path.
+   *
+   * <p>See {@link PathFragment#getRelativeDescendant(String)} for details.
+   *
+   * @throws IllegalArgumentException if {@code other} is absolute, traverses above {@code this}, or
+   *     normalizes to empty (e.g. {@code ""}, {@code "."}, {@code "a/.."})
+   */
+  public Path getRelativeDescendant(String other) {
+    checkNotNull(other);
+    return new Path(pathFragment.getRelativeDescendant(other), fileSystem);
+  }
+
+  /**
    * Returns the parent directory of this {@link Path}.
    *
    * <p>If called on a root (like '/'), it returns null.
