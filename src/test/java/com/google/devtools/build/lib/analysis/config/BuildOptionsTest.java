@@ -194,11 +194,13 @@ public final class BuildOptionsTest {
   }
 
   @Test
-  public void checksumOfChangedClone(@TestParameter boolean viaOptionDefinition) throws Exception {
+  public void checksumOfChangedClone(
+      @TestParameter boolean viaOptionDefinition, @TestParameter boolean viaBuilder)
+      throws Exception {
     var options = BuildOptions.of(BUILD_CONFIG_OPTIONS, "--str_option=foo");
     var checksum = options.checksum();
 
-    var clone = options.clone();
+    var clone = viaBuilder ? options.toBuilder().build() : options.clone();
     assertThat(clone.checksum()).isEqualTo(checksum);
     var fragment = clone.get(DummyTestOptions.class);
     if (viaOptionDefinition) {
@@ -211,6 +213,7 @@ public final class BuildOptionsTest {
     }
     var changed = BuildOptions.builder().merge(clone).build();
 
+    assertThat(options.get(DummyTestOptions.class).getStrOption()).isEqualTo("foo");
     assertThat(options.checksum()).isEqualTo(checksum);
     assertThat(changed.checksum())
         .isEqualTo(BuildOptions.of(BUILD_CONFIG_OPTIONS, "--str_option=bar").checksum());
