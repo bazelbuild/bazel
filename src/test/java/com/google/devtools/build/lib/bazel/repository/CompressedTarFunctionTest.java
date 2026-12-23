@@ -18,13 +18,16 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.devtools.build.lib.bazel.repository.TestArchiveDescriptor.INNER_FOLDER_NAME;
 import static com.google.devtools.build.lib.bazel.repository.TestArchiveDescriptor.ROOT_FOLDER_NAME;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.unix.UnixFileSystem;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystem.NotASymlinkException;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Symlinks;
@@ -333,5 +336,78 @@ public class CompressedTarFunctionTest {
         return new GZIPInputStream(compressedInputStream);
       }
     }.decompress(descriptor);
+  }
+
+  /**
+   * Verifies that a hard link entry cannot delete and replace a placeholder directory created for a
+   * nested symlink entry (whether targeting a regular file or an empty directory), preventing
+   * chained symlinks from modifying files outside the destination directory.
+   */
+  @Test
+  public void testDecompressTarWithHardLinkReplacingPlaceholderDirectory() throws Exception {
+    for (String linkTarget : ImmutableList.of("foo.txt", "empty")) {
+      FileSystem fs = new InMemoryFileSystem(DigestHashFunction.SHA256);
+      Path workDir = fs.getPath("/work");
+      workDir.createDirectoryAndParents();
+      Path outDir = workDir.getRelative("out");
+      Path outsideFile = workDir.getRelative("outside.txt");
+      FileSystemUtils.writeContent(outsideFile, UTF_8, "initial");
+      Path tarGzPath = workDir.getRelative("archive.tar.gz");
+
+      try (OutputStream os = tarGzPath.getOutputStream();
+          GzipCompressorOutputStream gzos = new GzipCompressorOutputStream(os);
+          TarArchiveOutputStream tos = new TarArchiveOutputStream(gzos)) {
+        TarArchiveEntry regularFile = new TarArchiveEntry("foo.txt");
+        byte[] contents = "hello".getBytes(UTF_8);
+        regularFile.setSize(contents.length);
+        tos.putArchiveEntry(regularFile);
+        tos.write(contents);
+        tos.closeArchiveEntry();
+
+        TarArchiveEntry emptyDir = new TarArchiveEntry("empty/");
+        tos.putArchiveEntry(emptyDir);
+        tos.closeArchiveEntry();
+
+        TarArchiveEntry symlinkA = new TarArchiveEntry("a", TarArchiveEntry.LF_SYMLINK);
+        symlinkA.setLinkName(".");
+        tos.putArchiveEntry(symlinkA);
+        tos.closeArchiveEntry();
+
+        // Creating "a/b" creates the empty placeholder directory "a".
+        TarArchiveEntry symlinkAb = new TarArchiveEntry("a/b", TarArchiveEntry.LF_SYMLINK);
+        symlinkAb.setLinkName("..");
+        tos.putArchiveEntry(symlinkAb);
+        tos.closeArchiveEntry();
+
+        // Replacing placeholder directory "a" with a hard link would otherwise let deferred symlink
+        // materialization overwrite "a" with a symlink.
+        TarArchiveEntry hardLinkA = new TarArchiveEntry("a", TarArchiveEntry.LF_LINK);
+        hardLinkA.setLinkName(linkTarget);
+        tos.putArchiveEntry(hardLinkA);
+        tos.closeArchiveEntry();
+
+        TarArchiveEntry symlinkOutside =
+            new TarArchiveEntry("b/outside.txt", TarArchiveEntry.LF_SYMLINK);
+        symlinkOutside.setLinkName("bar");
+        tos.putArchiveEntry(symlinkOutside);
+        tos.closeArchiveEntry();
+
+        TarArchiveEntry hardLinkB = new TarArchiveEntry("b", TarArchiveEntry.LF_LINK);
+        hardLinkB.setLinkName(linkTarget);
+        tos.putArchiveEntry(hardLinkB);
+        tos.closeArchiveEntry();
+      }
+
+      DecompressorDescriptor descriptor =
+          DecompressorDescriptor.builder()
+              .setArchivePath(tarGzPath)
+              .setDestinationPath(outDir)
+              .build();
+
+      IOException thrown = assertThrows(IOException.class, () -> decompress(descriptor));
+      assertThat(thrown).hasMessageThat().contains("cannot replace directory with hard link");
+      assertThat(outsideFile.isSymbolicLink()).isFalse();
+      assertThat(FileSystemUtils.readContent(outsideFile, UTF_8)).isEqualTo("initial");
+    }
   }
 }
