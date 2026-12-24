@@ -518,7 +518,8 @@ public class Path implements Comparable<Path>, FileType.HasFileType {
    *
    * <p>The {@code type} argument denotes the file type of the target, if known. Some filesystems
    * require this information to correctly create a symlink. This argument may be ignored if the
-   * target can be observed to exist and is of a different type.
+   * target can be observed to exist and is of a different type, except that {@link
+   * SymlinkTargetType#DIRECTORY} never results in a copy of the target.
    *
    * @param type the target file type
    * @throws IOException if the creation of the symbolic link was unsuccessful for any reason
@@ -546,7 +547,8 @@ public class Path implements Comparable<Path>, FileType.HasFileType {
    *
    * <p>The {@code type} argument denotes the file type of the target, if known. Some filesystems
    * require this information to correctly create a symlink. This argument may be ignored if the
-   * target can be observed to exist and is of a different type.
+   * target can be observed to exist and is of a different type, except that {@link
+   * SymlinkTargetType#DIRECTORY} never results in a copy of the target.
    *
    * @param type the target file type
    * @throws IOException if the creation of the symbolic link was unsuccessful for any reason

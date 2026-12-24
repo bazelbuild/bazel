@@ -101,8 +101,9 @@ public class WindowsFileSystem extends JavaIoFileSystem {
       Path link = getNioPath(linkPath);
       Path target = getNioPath(targetPath);
 
-      if (!createSymbolicLinks && existingFile) {
-        // If symlinks aren't enabled and the target is an existing file, fall back to a copy.
+      if (!createSymbolicLinks && existingFile && type != SymlinkTargetType.DIRECTORY) {
+        // If symlinks aren't enabled and the target is an existing file, fall back to a copy. With
+        // type DIRECTORY, create a junction below instead, as callers may rely on getting a link.
         Files.copy(target, link);
       } else if (createSymbolicLinks && (!directory || createDirectorySymbolicLinks)) {
         WindowsFileOperations.createSymlink(link.toString(), target.toString(), directory);
