@@ -186,6 +186,41 @@ public class DiskCacheClientTest {
   }
 
   @Test
+  public void uploadFile_whenMissing_syncsFileOpenedForWriting() throws Exception {
+    // On Windows, syncing a file that is only open for reading has no effect. A test can't tell
+    // whether the contents reached the disk, so check how the file is opened instead.
+    var openedForAppend = new ArrayList<PathFragment>();
+    var recordingFs =
+        new InMemoryFileSystem(DigestHashFunction.SHA256) {
+          @Override
+          public synchronized OutputStream getOutputStream(
+              PathFragment path, boolean append, boolean internal) throws IOException {
+            if (append) {
+              openedForAppend.add(path);
+            }
+            return super.getOutputStream(path, append, internal);
+          }
+        };
+    Path recordingRoot = recordingFs.getPath("/disk_cache");
+    var recordingClient =
+        new DiskCacheClient(recordingRoot, DIGEST_UTIL, /* checkActionResultIntegrity= */ true);
+    try {
+      Path file = recordingFs.getPath("/file");
+      FileSystemUtils.writeContent(file, UTF_8, "contents");
+      Digest digest = getDigest("contents");
+
+      var unused = getFromFuture(recordingClient.uploadFile(digest, file));
+
+      assertThat(openedForAppend).hasSize(1);
+      assertThat(openedForAppend.get(0).startsWith(recordingRoot.asFragment())).isTrue();
+      assertThat(FileSystemUtils.readContent(recordingClient.toPath(digest, Store.CAS), UTF_8))
+          .isEqualTo("contents");
+    } finally {
+      recordingClient.close();
+    }
+  }
+
+  @Test
   public void uploadBlob_whenMissing_populatesCas() throws Exception {
     ByteString blob = ByteString.copyFromUtf8("contents");
     Digest digest = getDigest("contents");
