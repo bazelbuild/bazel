@@ -76,6 +76,7 @@ final class SandboxedWorker extends SingleplexWorker {
       @Nullable WorkerSandboxOptions hardenedSandboxOptions,
       TreeDeleter treeDeleter,
       boolean useInMemoryTracking,
+      WorkerInputStore inputStore,
       @Nullable VirtualCgroupFactory cgroupFactory) {
     super(workerKey, workerId, workDir, logFile, workerOptions, cgroupFactory);
     Path tmpDirPath = SandboxHelpers.getTmpDirPath(workDir);
@@ -86,7 +87,8 @@ final class SandboxedWorker extends SingleplexWorker {
             hardenedSandboxOptions != null
                 ? ImmutableList.of(tmpDirPath.asFragment())
                 : ImmutableList.of(),
-            useInMemoryTracking);
+            useInMemoryTracking,
+            inputStore);
     this.hardenedSandboxOptions = hardenedSandboxOptions;
     this.treeDeleter = treeDeleter;
   }
@@ -234,6 +236,8 @@ final class SandboxedWorker extends SingleplexWorker {
       }
     } catch (IOException e) {
       logger.atWarning().withCause(e).log("Caught IOException while deleting workdir.");
+    } finally {
+      workerExecRoot.releaseStoredInputs();
     }
   }
 }

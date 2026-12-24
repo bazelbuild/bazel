@@ -735,6 +735,24 @@ public final class ResourceManagerTest {
   }
 
   @Test
+  public void testReplaceWorker() throws Exception {
+    when(worker.getWorkerKey()).thenReturn(createWorkerKey("dummy"));
+    ResourceHandle handle = acquire(100, 1, 0, "dummy");
+    Worker newWorker = mock(Worker.class);
+    WorkerPool workerPool = mock(WorkerPool.class);
+    when(workerPool.replaceWorker(worker)).thenReturn(newWorker);
+    manager.setWorkerPool(workerPool);
+
+    assertThat(handle.replaceWorker(new IOException())).isSameInstanceAs(newWorker);
+
+    assertThat(handle.getWorker()).isSameInstanceAs(newWorker);
+    verify(workerStatus).maybeUpdateStatus(Status.PENDING_KILL_DUE_TO_IO_EXCEPTION);
+    assertThat(manager.inUse()).isTrue();
+    release(handle);
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
   public void testCPULoadScheduling_cantAcquireWhileWindowFull() throws Exception {
     manager.initializeLoadFunctionality(
         machineLoadProvider,

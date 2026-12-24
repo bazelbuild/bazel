@@ -129,6 +129,11 @@ public class WorkerPoolImpl implements WorkerPool {
   }
 
   @Override
+  public Worker replaceWorker(Worker worker) throws IOException, InterruptedException {
+    return getPool(worker.getWorkerKey()).replaceWorker(worker);
+  }
+
+  @Override
   public void reset() {
     for (WorkerKeyPool pool : pools.values()) {
       pool.reset();
@@ -187,6 +192,8 @@ public class WorkerPoolImpl implements WorkerPool {
    *       (to a minimum of 1). If the pool is not shrunk, the destruction of this worker represents
    *       a freeing up of quota, in this case it signals for any pending request to continue and
    *       effectively taking over this quota.
+   *   <li>Replacing worker: Destroys this active worker and hands its quota to a new one. Neither
+   *       the idle workers nor the pending requests are affected.
    * </ul>
    */
   private class WorkerKeyPool {
@@ -366,6 +373,29 @@ public class WorkerPoolImpl implements WorkerPool {
         // race condition).
         pendingReq.signal(null);
       }
+    }
+
+    private Worker replaceWorker(Worker worker) throws IOException {
+      // Create the new worker first, so that the old one stays active if that fails. This doesn't
+      // start a second process: a worker only starts its process when it prepares a request.
+      Worker newWorker = factory.create(worker.getWorkerKey());
+      boolean isReplaced;
+      synchronized (this) {
+        isReplaced = activeSet.remove(worker);
+        if (isReplaced) {
+          activeSet.add(newWorker);
+        }
+      }
+      // Ending a process and deleting its sandbox can take long, and other requests need the lock.
+      if (!isReplaced) {
+        factory.destroyWorker(newWorker.getWorkerKey(), newWorker);
+        throw new IllegalStateException(
+            String.format(
+                "Worker %s (id %d) is not in the active set",
+                worker.getWorkerKey().getMnemonic(), worker.getWorkerId()));
+      }
+      factory.destroyWorker(worker.getWorkerKey(), worker);
+      return newWorker;
     }
 
     /**
