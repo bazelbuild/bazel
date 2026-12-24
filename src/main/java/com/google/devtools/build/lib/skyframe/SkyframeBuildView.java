@@ -81,6 +81,7 @@ import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDeta
 import com.google.devtools.build.lib.analysis.test.AnalysisFailurePropagationException;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.bugreport.BugReporter;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.AnalysisCacheDiscard;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.BuildGraphMetrics;
 import com.google.devtools.build.lib.causes.AnalysisFailedCause;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -90,7 +91,6 @@ import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.concurrent.MultiThreadPoolsQuiescingExecutor;
 import com.google.devtools.build.lib.concurrent.QuiescingExecutors;
 import com.google.devtools.build.lib.events.Event;
-import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.packages.Rule;
@@ -245,6 +245,15 @@ public final class SkyframeBuildView {
   }
 
   /**
+   * The analysis-cache affecting changes between two configurations.
+   *
+   * @param description a message for the user, which includes option values
+   * @param changedOptions the sorted names of all changed options
+   */
+  private record ConfigurationDifference(
+      String description, ImmutableList<String> changedOptions) {}
+
+  /**
    * Returns a description of the analysis-cache affecting changes between the current configuration
    * and the incoming one.
    *
@@ -254,7 +263,7 @@ public final class SkyframeBuildView {
    *     requires the analysis cache to be invalidated
    */
   @Nullable
-  private String describeConfigurationDifference(
+  private ConfigurationDifference describeConfigurationDifference(
       BuildOptions oldOptions, BuildOptions newOptions, int maxDifferencesToShow) {
     OptionsDiff diff = OptionsDiff.diff(oldOptions, newOptions);
 
@@ -268,6 +277,24 @@ public final class SkyframeBuildView {
       return null;
     }
 
+    ImmutableList<String> changedOptions =
+        Streams.concat(
+                diff.getChangedStarlarkOptions().stream().map(Label::getCanonicalForm),
+                nativeCacheInvalidatingDifferences.stream().map(OptionDefinition::getOptionName))
+            .sorted()
+            .collect(toImmutableList());
+    return new ConfigurationDifference(
+        describeOptionChanges(
+            oldOptions, newOptions, diff, nativeCacheInvalidatingDifferences, maxDifferencesToShow),
+        changedOptions);
+  }
+
+  private static String describeOptionChanges(
+      BuildOptions oldOptions,
+      BuildOptions newOptions,
+      OptionsDiff diff,
+      ImmutableSet<OptionDefinition> nativeCacheInvalidatingDifferences,
+      int maxDifferencesToShow) {
     if (maxDifferencesToShow == 0) {
       return "Build options have changed";
     }
@@ -364,7 +391,7 @@ public final class SkyframeBuildView {
    * informing the user about this decision.
    */
   public boolean shouldDiscardAnalysisCache(
-      EventHandler eventHandler,
+      ExtendedEventHandler eventHandler,
       BuildOptions newOptions,
       int maxDifferencesToShow,
       boolean allowAnalysisCacheDiscards,
@@ -380,15 +407,27 @@ public final class SkyframeBuildView {
           Event.warn(
               "--discard_analysis_cache was used in the previous build, "
                   + "discarding analysis cache."));
+      eventHandler.post(
+          new AnalysisCacheDiscardedEvent(
+              AnalysisCacheDiscard.Reason.DISCARDED_BY_PREVIOUS_BUILD, ImmutableList.of()));
       return true;
     }
 
-    String diff =
+    String diff = null;
+    AnalysisCacheDiscardedEvent discardedEvent = null;
+    ConfigurationDifference difference =
         describeConfigurationDifference(
             originalConfigurationOptions, newOptions, maxDifferencesToShow);
-
-    if (diff == null && additionalConfigurationChangeEvent.isPresent()) {
+    if (difference != null) {
+      diff = difference.description();
+      discardedEvent =
+          new AnalysisCacheDiscardedEvent(
+              AnalysisCacheDiscard.Reason.OPTIONS_CHANGED, difference.changedOptions());
+    } else if (additionalConfigurationChangeEvent.isPresent()) {
       diff = additionalConfigurationChangeEvent.get().getChangeDescription();
+      discardedEvent =
+          new AnalysisCacheDiscardedEvent(
+              AnalysisCacheDiscard.Reason.OTHER_CONFIGURATION_CHANGE, ImmutableList.of());
     }
 
     if (diff != null) {
@@ -404,6 +443,7 @@ public final class SkyframeBuildView {
                   + " https://bazel.build/advanced/performance/iteration-speed)."));
       logger.atInfo().log(
           "Discarding analysis cache because the build configuration changed: %s", diff);
+      eventHandler.post(discardedEvent);
       return true;
     }
 

@@ -86,7 +86,8 @@ public abstract class QueryEnvironmentBasedCommand implements BlazeCommand {
                 env.getCommandStartTime(),
                 /* separateFinishedEvent= */ true,
                 /* showProgress= */ true,
-                /* id= */ null));
+                /* id= */ null,
+                env.getServerStart()));
     BlazeCommandResult result = execInternal(env, options);
     try {
       MemoryProfiler.instance().markPhase(ProfilePhase.FINISH);

@@ -136,7 +136,8 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
           /*usesInMemoryFileSystem=*/ false,
           buildRequest,
           /*workspace=*/ null,
-          "/pwd");
+          "/pwd",
+          /* serverStart= */ null);
   private final BuildEvent progress = ProgressEvent.progressUpdate(1);
   private final BuildEvent success =
       new BuildCompletingEvent(ExitCode.SUCCESS, System.currentTimeMillis()) {};
