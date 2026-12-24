@@ -20,6 +20,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.rules.repository.RepoRecordedInput;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
@@ -147,5 +148,33 @@ public class BazelLockFileModuleTest {
     BazelLockFileModule.updateLockfile(workspaceRoot, lockfile);
 
     assertThat(workspaceRoot.getRelative("MODULE.bazel.lock").exists()).isTrue();
+  }
+
+  @Test
+  public void updateLockfileKeepsRecordedInputOfUnknownType() throws Exception {
+    Path workspaceRoot = new Scratch().dir("/workspace");
+    LockFileModuleExtension extension =
+        LockFileModuleExtension.builder()
+            .setBzlTransitiveDigest(new byte[] {1, 2, 3})
+            .setUsagesDigest(new byte[] {4, 5, 6})
+            .setRecordedInputs(
+                ImmutableList.of(
+                    new RepoRecordedInput.WithValue(new RepoRecordedInput.EnvVar("FOO"), "a\nb")))
+            .setGeneratedRepoSpecs(ImmutableMap.of())
+            .build();
+    BazelLockFileValue lockfile =
+        BazelLockFileValue.builder()
+            .setModuleExtensions(
+                ImmutableMap.of(extensionId, ImmutableMap.of(evalFactors, extension)))
+            .build();
+    String json =
+        GsonTypeAdapterUtil.LOCKFILE_GSON.toJson(lockfile).replace("ENV:FOO ", "UNKNOWN:FOO ");
+    assertThat(json).contains("UNKNOWN:FOO ");
+
+    BazelLockFileModule.updateLockfile(
+        workspaceRoot, GsonTypeAdapterUtil.LOCKFILE_GSON.fromJson(json, BazelLockFileValue.class));
+
+    assertThat(FileSystemUtils.readContent(workspaceRoot.getRelative("MODULE.bazel.lock"), UTF_8))
+        .isEqualTo(json + "\n");
   }
 }

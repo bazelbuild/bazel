@@ -1900,6 +1900,50 @@ class BazelLockfileTest(test_base.TestBase):
 
     self.assertEqual(old_data, new_data)
 
+  def testUnknownRecordedInputOfUnevaluatedExtension(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'extA = use_extension("extension.bzl", "extA")',
+            'extB = use_extension("extension.bzl", "extB")',
+            'use_repo(extA, "hello_ext_A")',
+            'use_repo(extB, "hello_ext_B")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'extension.bzl',
+        [
+            'def impl(ctx):',
+            '    ctx.file("BUILD", "filegroup(name=\'lala\')")',
+            'repo_rule = repository_rule(implementation=impl)',
+            'def _ext_a_impl(ctx):',
+            '    ctx.getenv("FOO")',
+            '    repo_rule(name="hello_ext_A")',
+            'def _ext_b_impl(ctx):',
+            '    repo_rule(name="hello_ext_B")',
+            'extA = module_extension(implementation=_ext_a_impl)',
+            'extB = module_extension(implementation=_ext_b_impl)',
+        ],
+    )
+    self.RunBazel(['build', '@hello_ext_A//:all'], env_add={'FOO': 'bar'})
+    self.RunBazel(['shutdown'])
+
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      lockfile = f.read()
+    self.assertIn('"ENV:FOO bar"', lockfile)
+    with open(self.Path('MODULE.bazel.lock'), 'w') as f:
+      f.write(lockfile.replace('"ENV:FOO bar"', '"UNKNOWN:FOO bar"'))
+
+    # Adds extB to the lockfile, which writes the entry of extA again.
+    self.RunBazel(['build', '@hello_ext_B//:all'], env_add={'FOO': 'bar'})
+    with open(self.Path('MODULE.bazel.lock'), 'r') as f:
+      lockfile = f.read()
+    self.assertIn('"UNKNOWN:FOO bar"', lockfile)
+    self.assertIn(
+        '//:extension.bzl%extB', json.loads(lockfile)['moduleExtensions']
+    )
+
   def testLockfileExtensionsUpdatedIncrementally(self):
     self.ScratchFile(
         'MODULE.bazel',
