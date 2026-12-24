@@ -19,6 +19,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ConcurrentHashMultiset;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.LockfileMode;
@@ -42,6 +43,8 @@ public class FakeRegistry implements Registry {
   private final String rootPath;
   private final Map<ModuleKey, String> modules = new HashMap<>();
   private final Map<String, ImmutableMap<Version, String>> yankedVersionMap = new HashMap<>();
+  private final ConcurrentHashMultiset<ModuleKey> moduleFileRequests =
+      ConcurrentHashMultiset.create();
 
   public FakeRegistry(String url, String rootPath) {
     this.url = url;
@@ -61,6 +64,11 @@ public class FakeRegistry implements Registry {
     return this;
   }
 
+  /** Returns how often the module file of the given module has been requested. */
+  public int getModuleFileRequestCount(ModuleKey key) {
+    return moduleFileRequests.count(key);
+  }
+
   @Override
   public String getUrl() {
     return url;
@@ -70,6 +78,7 @@ public class FakeRegistry implements Registry {
   public ModuleFile getModuleFile(
       ModuleKey key, ExtendedEventHandler eventHandler, DownloadManager downloadManager)
       throws NotFoundException {
+    moduleFileRequests.add(key);
     String uri = String.format("%s/modules/%s/%s/MODULE.bazel", url, key.name(), key.version());
     var maybeContent = Optional.ofNullable(modules.get(key)).map(value -> value.getBytes(UTF_8));
     eventHandler.post(RegistryFileDownloadEvent.create(uri, maybeContent));
