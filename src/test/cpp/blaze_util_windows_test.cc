@@ -366,4 +366,28 @@ TEST_F(WindowsDumperTest, ReportsErrorOnConcurrentWriteFailures) {
   EXPECT_TRUE(absl::StrContains(error, "Failed to write zipped file")) << error;
 }
 
+TEST(HoldLockForRunRequestTest, KeepsTheFileLocked) {
+  blaze_util::Path path(
+      blaze_util::JoinPath(GetPathEnv("TEST_TMPDIR"), "lease.lock"));
+  EXPECT_FALSE(HoldLockForRunRequest(path));
+  HANDLE handle = ::CreateFileW(
+      path.AsNativePath().c_str(), GENERIC_READ | GENERIC_WRITE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+  ASSERT_NE(INVALID_HANDLE_VALUE, handle);
+
+  // As the server does, which holds its shared lock on the whole file.
+  OVERLAPPED server_lock = {};
+  ASSERT_TRUE(LockFileEx(handle, LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD,
+                         MAXLONG, &server_lock));
+  EXPECT_TRUE(HoldLockForRunRequest(path));
+  ASSERT_TRUE(UnlockFileEx(handle, 0, MAXDWORD, MAXLONG, &server_lock));
+
+  OVERLAPPED gc_lock = {};
+  EXPECT_FALSE(LockFileEx(handle,
+                          LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                          0, MAXDWORD, MAXLONG, &gc_lock));
+  CloseHandle(handle);
+}
+
 }  // namespace blaze

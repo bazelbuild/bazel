@@ -222,6 +222,36 @@ public final class DirtinessCheckerUtilsTest {
   }
 
   @Test
+  public void externalFilesHelper_classifiesRepoContentsCacheDirs() {
+    Path cachePath = fs.getPath("/cache");
+    Path entriesPath = cachePath.getChild("v2");
+    ExternalFilesHelper helper =
+        ExternalFilesHelper.createForTesting(
+            pkgLocator,
+            ExternalFileAction.DEPEND_ON_EXTERNAL_PKG_FOR_EXTERNAL_REPO_PATHS,
+            directories,
+            () -> entriesPath);
+
+    for (Path dir : ImmutableList.of(cachePath, entriesPath, entriesPath.getChild("hash"))) {
+      assertThat(helper.getAndNoteFileType(absoluteRootedPath(dir)))
+          .isEqualTo(ExternalFilesHelper.FileType.REPO_CONTENTS_CACHE_DIRS);
+    }
+    for (Path path :
+        ImmutableList.of(
+            fs.getPath("/"),
+            cachePath.getChild("other"),
+            entriesPath.getRelative("hash/entry"),
+            entriesPath.getRelative("hash/entry/file"))) {
+      assertThat(helper.getAndNoteFileType(absoluteRootedPath(path)))
+          .isEqualTo(ExternalFilesHelper.FileType.EXTERNAL_OTHER);
+    }
+  }
+
+  private RootedPath absoluteRootedPath(Path path) {
+    return RootedPath.toRootedPath(Root.absoluteRoot(fs), path);
+  }
+
+  @Test
   public void missingDiffDirtinessCheckers_nullMaxTransitiveSourceVersionForNewValue()
       throws Exception {
     SkyKey key = mock(SkyKey.class);
