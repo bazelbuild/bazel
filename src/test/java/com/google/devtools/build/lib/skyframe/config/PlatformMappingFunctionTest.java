@@ -361,6 +361,46 @@ public final class PlatformMappingFunctionTest extends BuildViewTestCase {
   }
 
   @Test
+  public void mapFromPlatform_starlarkFlagInPackageWithErrors() throws Exception {
+    writeStarlarkFlag();
+    scratch.overwriteFile(
+        "flag/BUILD",
+        """
+        load("//flag:build_setting.bzl", "string_flag")
+
+        string_flag(
+            name = "my_string_flag",
+            build_setting_default = "default value",
+        )
+
+        fail("broken flag package")
+        """);
+    scratch.file(
+        "my_mapping_file",
+        """
+        platforms:
+          //platforms:one
+            --//flag:my_string_flag=mapped_value
+        """);
+    reporter.removeHandler(failFastHandler);
+
+    PlatformMappingException exception =
+        assertThrows(
+            PlatformMappingException.class,
+            () ->
+                executeFunction(
+                    PlatformMappingKey.createExplicitlySet(
+                        PathFragment.create("my_mapping_file"))));
+    assertThat(exception).hasCauseThat().isInstanceOf(PlatformMappingParsingException.class);
+    assertThat(exception)
+        .hasMessageThat()
+        .contains(
+            "Failed to load //flag:my_string_flag: error loading package 'flag': Package 'flag'"
+                + " contains errors");
+    assertContainsEvent("broken flag package");
+  }
+
+  @Test
   public void platformTransitionWithStarlarkFlagMapping() throws Exception {
     writeStarlarkFlag();
 
