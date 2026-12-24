@@ -393,11 +393,11 @@ public class UnixFileSystem extends DiskBackedFileSystem {
   }
 
   @Override
-  public byte[] getDigest(PathFragment path) throws IOException {
+  public byte[] getDigest(PathFragment path, long size) throws IOException {
     String name = path.toString();
     long startTime = Profiler.instance().nanoTimeMaybe();
     try {
-      return super.getDigest(path);
+      return super.getDigest(path, size);
     } finally {
       Profiler.instance().logSimpleTask(startTime, ProfilerTask.VFS_MD5, name);
     }

@@ -81,7 +81,7 @@ public abstract class FileSystem {
   // Avoid eager initialization of digestBuffers if no FileSystem implementation ever calls the
   // default implementation of getDigest.
   private static final class DigestBuffersHolder {
-    private static final int DIGEST_BUFFER_SIZE = 8192;
+    private static final int DIGEST_BUFFER_SIZE = 64 * 1024;
 
     /**
      * A bounded pool of buffers for {@link #getDigest}, meant to reduce allocations while also
@@ -418,12 +418,26 @@ public abstract class FileSystem {
   /**
    * Returns the digest of the file denoted by the path, following symbolic links.
    *
-   * <p>Subclasses may (and do) optimize this computation for a particular digest functions.
+   * <p>Prefer {@link #getDigest(PathFragment, long)} if the size of the file is already known.
    *
    * @return a new byte array containing the file's digest
    * @throws IOException if the digest could not be computed for any reason
    */
-  public byte[] getDigest(PathFragment path) throws IOException {
+  public final byte[] getDigest(PathFragment path) throws IOException {
+    return getDigest(path, getFileSize(path, /* followSymlinks= */ true));
+  }
+
+  /**
+   * Returns the digest of the file denoted by the path, following symbolic links.
+   *
+   * <p>Subclasses may (and do) optimize this computation for a particular digest functions.
+   *
+   * @param size the size of the file, usually from a recent stat. Implementations may digest only
+   *     this many bytes.
+   * @return a new byte array containing the file's digest
+   * @throws IOException if the digest could not be computed for any reason
+   */
+  public byte[] getDigest(PathFragment path, long size) throws IOException {
     var hasher = digestFunction.getHashFunction().newHasher();
     int slot =
         (int) Thread.currentThread().threadId() & (DigestBuffersHolder.digestBuffers.length() - 1);
@@ -432,9 +446,17 @@ public abstract class FileSystem {
     byte[] pooled = DigestBuffersHolder.digestBuffers.getAndSet(slot, null);
     byte[] buffer = pooled != null ? pooled : new byte[DigestBuffersHolder.DIGEST_BUFFER_SIZE];
     try (var in = getInputStream(path)) {
-      int read;
-      while ((read = in.read(buffer)) != -1) {
+      // Requesting only the remaining bytes saves the read that would detect the end of the file.
+      // Since FileInputStream allocates a native buffer of the requested length for reads of more
+      // than 8 KiB, it also keeps small files from causing an allocation.
+      long remaining = size;
+      while (remaining > 0) {
+        int read = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+        if (read == -1) {
+          break;
+        }
         hasher.putBytes(buffer, 0, read);
+        remaining -= read;
       }
     } finally {
       if (pooled != null) {
