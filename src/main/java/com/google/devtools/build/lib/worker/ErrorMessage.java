@@ -56,18 +56,27 @@ record ErrorMessage(String message) {
       return this;
     }
 
-    /** Sets the log file that should be printed as part of the error message. */
+    /**
+     * Sets the log file that should be printed as part of the error message.
+     *
+     * <p>If it doesn't exist, the error message has no log section: the process that writes the log
+     * may not have started.
+     */
+    @CanIgnoreReturnValue
     public Builder logFile(Path logFile) {
       Preconditions.checkNotNull(logFile);
       try {
-        this.logFile = logFile;
-        return logText(FileSystemUtils.readContent(logFile, UTF_8));
+        // The exception of a failed read doesn't tell whether the file exists: some file systems
+        // throw a FileNotFoundException for every error.
+        if (!logFile.exists()) {
+          return this;
+        }
+        logText(FileSystemUtils.readContent(logFile, UTF_8));
       } catch (IOException e) {
-        logSizeLimit(Integer.MAX_VALUE);
-        return logText(
-            "ERROR: IOException while trying to read log file:\n"
-                + Throwables.getStackTraceAsString(e));
+        logText("(could not be read: " + e.getMessage() + ")");
       }
+      this.logFile = logFile;
+      return this;
     }
 
     /**
