@@ -172,11 +172,26 @@ backend. Users have reported success with caching backends such as [Hazelcast](h
 
 ## Authentication {#authentication}
 
-As of version 0.11.0 support for HTTP Basic Authentication was added to Bazel.
-You can pass a username and password to Bazel via the remote cache URL. The
-syntax is `https://username:password@hostname.com:port/path`. Note that
-HTTP Basic Authentication transmits username and password in plaintext over the
-network and it's thus critical to always use it with HTTPS.
+Bazel supports HTTP Basic Authentication for HTTP caches. Add the username and
+password for the cache's hostname to the `.netrc` file in your home directory, or
+to the file specified by the `NETRC` environment variable:
+
+```none
+machine cache.example.com
+login my-username
+password my-password
+```
+
+Make sure that only you can read this file, for example by running
+`chmod 600 ~/.netrc`.
+
+To use short-lived tokens or credentials from a secret manager, configure a
+credential helper with
+[`--credential_helper`](/reference/command-line-reference#flag--credential_helper)
+instead.
+
+Always use an `https://` URL with authentication, since Bazel otherwise sends
+the credentials over the network in plaintext.
 
 ## HTTP caching protocol {#http-caching}
 
