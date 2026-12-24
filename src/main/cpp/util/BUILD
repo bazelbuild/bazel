@@ -108,6 +108,7 @@ cc_library(
         "//src/main/cpp:__subpackages__",
         "//src/main/native:__pkg__",
         "//src/test/cpp/util:__pkg__",
+        "//src/tools/install_base_key:__pkg__",
     ],
 )
 
