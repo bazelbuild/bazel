@@ -44,6 +44,7 @@ import com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtoco
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.ResourceManager;
+import com.google.devtools.build.lib.actions.ResourceManager.ResourcePriority;
 import com.google.devtools.build.lib.actions.ResourceSet;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnInputs;
@@ -146,6 +147,27 @@ public class WorkerSpawnRunnerTest {
     verify(resourceHandle).close();
     verify(resourceHandle, times(0)).invalidateAndClose(any());
     verify(context).lockOutputFiles(eq(0), eq("out"), ArgumentMatchers.isNull());
+  }
+
+  @Test
+  public void testExecInWorker_spawnCompletesStartedAction_goesAheadOfOtherLocalSpawns()
+      throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    when(spawn.completesStartedAction()).thenReturn(true);
+    when(worker.getResponse(0)).thenReturn(WorkResponse.getDefaultInstance());
+
+    var unused =
+        runner.execInWorker(
+            spawn,
+            createWorkerKey(fs, "mnem", false),
+            context,
+            new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+            ImmutableList.of(),
+            inputFileCache,
+            spawnMetrics);
+
+    verify(resourceManager).acquireResources(any(), any(), eq(ResourcePriority.LOCAL_COMPLETING));
   }
 
   @Test

@@ -41,6 +41,7 @@ public final class SimpleSpawn implements Spawn {
   @Nullable private final Set<? extends ActionInput> mandatoryOutputs;
   private final PathMapper pathMapper;
   private final String mnemonic;
+  private final boolean completesStartedAction;
   private final ResourceSetOrBuilder localResources;
   @Nullable private ResourceSet localResourcesCached;
 
@@ -56,8 +57,10 @@ public final class SimpleSpawn implements Spawn {
       @Nullable Set<? extends ActionInput> mandatoryOutputs,
       ResourceSetOrBuilder localResources,
       PathMapper pathMapper,
-      String mnemonic) {
+      String mnemonic,
+      boolean completesStartedAction) {
     this.mnemonic = Preconditions.checkNotNull(mnemonic);
+    this.completesStartedAction = completesStartedAction;
     this.owner = Preconditions.checkNotNull(owner);
     this.arguments = Preconditions.checkNotNull(arguments);
     this.environment = Preconditions.checkNotNull(environment);
@@ -94,7 +97,8 @@ public final class SimpleSpawn implements Spawn {
         mandatoryOutputs,
         localResources,
         pathMapper,
-        owner.getMnemonic());
+        owner.getMnemonic(),
+        /* completesStartedAction= */ false);
   }
 
   @SuppressWarnings("TooManyParameters")
@@ -108,7 +112,8 @@ public final class SimpleSpawn implements Spawn {
       Collection<? extends ActionInput> outputs,
       @Nullable Set<? extends ActionInput> mandatoryOutputs,
       ResourceSetOrBuilder localResources,
-      String mnemonic) {
+      String mnemonic,
+      boolean completesStartedAction) {
     this(
         owner,
         arguments,
@@ -120,7 +125,8 @@ public final class SimpleSpawn implements Spawn {
         mandatoryOutputs,
         localResources,
         PathMapper.NOOP,
-        mnemonic);
+        mnemonic,
+        completesStartedAction);
   }
 
   public SimpleSpawn(
@@ -230,6 +236,11 @@ public final class SimpleSpawn implements Spawn {
   @Override
   public String getMnemonic() {
     return mnemonic;
+  }
+
+  @Override
+  public boolean completesStartedAction() {
+    return completesStartedAction;
   }
 
   @Override

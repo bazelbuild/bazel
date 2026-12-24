@@ -241,6 +241,19 @@ public interface Spawn extends DescribableExecutionUnit {
    */
   ResourceSet getLocalResources() throws ExecException, InterruptedException;
 
+  /**
+   * Returns whether this spawn is a short last step of an action whose work another spawn has
+   * already done, such as writing the test.xml of a test that has run.
+   *
+   * <p>When executed locally, but not under dynamic execution, such a spawn gets resources before
+   * all other spawns. Otherwise the finished work would wait behind every action that hasn't
+   * started, and not be reported if the build is interrupted. It has to be short because it delays
+   * the spawns that it goes ahead of.
+   */
+  default boolean completesStartedAction() {
+    return false;
+  }
+
   /** Returns a mnemonic (string constant) for this kind of spawn. */
   @Override
   String getMnemonic();
