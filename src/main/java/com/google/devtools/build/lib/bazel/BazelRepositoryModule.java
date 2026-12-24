@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.bazel;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
+import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.CharMatcher;
@@ -27,6 +28,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
+import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
@@ -62,6 +64,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.YankedVersionsUtil;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.BazelModRegistrationsFunction;
 import com.google.devtools.build.lib.bazel.commands.FetchCommand;
 import com.google.devtools.build.lib.bazel.commands.ModCommand;
+import com.google.devtools.build.lib.bazel.commands.RequestedReposEvent;
 import com.google.devtools.build.lib.bazel.commands.VendorCommand;
 import com.google.devtools.build.lib.bazel.repository.RepoDefinitionFunction;
 import com.google.devtools.build.lib.bazel.repository.RepoMetadataRequirements;
@@ -80,6 +83,7 @@ import com.google.devtools.build.lib.bazel.repository.downloader.UrlRewriterPars
 import com.google.devtools.build.lib.bazel.repository.starlark.StarlarkRepositoryModule;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
 import com.google.devtools.build.lib.profiler.Profiler;
@@ -104,6 +108,7 @@ import com.google.devtools.build.lib.skyframe.MutableSupplier;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue.Injected;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
+import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.starlarkbuildapi.repository.RepositoryBootstrap;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -113,17 +118,24 @@ import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.skyframe.InMemoryGraph;
+import com.google.devtools.build.skyframe.InMemoryNodeEntry;
+import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsParsingResult;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 
@@ -159,6 +171,13 @@ public class BazelRepositoryModule extends BlazeModule {
   private RequireRepoExtensionMetadataMode requireRepoExtensionMetadataMode =
       RequireRepoExtensionMetadataMode.FALSE;
   private Clock clock;
+
+  /** The Skyframe executor of the current command if it analyzes, see {@link #isUsed}. */
+  @Nullable private SkyframeExecutor analyzingSkyframeExecutor;
+
+  /** The repos that the command line of the current command names. */
+  private ImmutableSet<RepositoryName> requestedRepos = ImmutableSet.of();
+
   private Instant lastRegistryInvalidation = Instant.EPOCH;
 
   private Optional<Path> vendorDirectory = Optional.empty();
@@ -287,6 +306,12 @@ public class BazelRepositoryModule extends BlazeModule {
 
   @Override
   public void beforeCommand(CommandEnvironment env) throws AbruptExitException {
+    // Set first: afterCommand uses them even if this method exits early.
+    boolean analyzes = env.getCommand().buildPhase().analyzes();
+    analyzingSkyframeExecutor = analyzes ? env.getSkyframeExecutor() : null;
+    requestedRepos = ImmutableSet.of();
+    env.getEventBus().register(this);
+    repositoryCache.getRepoContentsCache().setCommandAnalyzes(analyzes);
     DownloadManager downloadManager =
         new DownloadManager(
             repositoryCache.getDownloadCache(),
@@ -817,10 +842,22 @@ public class BazelRepositoryModule extends BlazeModule {
     return env.getDirectories().getWorkspace().getRelative(path);
   }
 
+  @Subscribe
+  public void reposRequested(RequestedReposEvent event) {
+    requestedRepos = event.repos();
+  }
+
   @Override
   public void afterCommand() throws AbruptExitException {
     // The lock isn't held if beforeCommand rejected the repo contents cache path.
     if (repositoryCache.getRepoContentsCache().holdsSharedLock()) {
+      if (analyzingSkyframeExecutor != null) {
+        repositoryCache
+            .getRepoContentsCache()
+            .refreshEntriesUsedBy(
+                isUsed(
+                    analyzingSkyframeExecutor.getEvaluator().getInMemoryGraph(), requestedRepos));
+      }
       try {
         repositoryCache.getRepoContentsCache().releaseSharedLock();
       } catch (IOException e) {
@@ -830,6 +867,52 @@ public class BazelRepositoryModule extends BlazeModule {
             e);
       }
     }
+  }
+
+  /**
+   * Returns a predicate for whether the current command, which analyzes, uses a given repo: whether
+   * a configured target, an aspect, the repos of {@code fetch --all} or a repo that the command
+   * line names is that repo or transitively depends on it. A query that only loads its packages
+   * doesn't create any of these. Without the reverse edges of {@code --notrack_incremental_state},
+   * only the named repos themselves are found.
+   */
+  private static Predicate<String> isUsed(
+      InMemoryGraph graph, ImmutableSet<RepositoryName> requestedRepos) {
+    ImmutableSet<SkyKey> requestedKeys =
+        requestedRepos.stream().map(RepositoryDirectoryValue::key).collect(toImmutableSet());
+    // Every node a failed search visited has no node above it that uses it. Sharing them keeps the
+    // searches for many unused repos with common ancestors linear in the graph size.
+    Set<SkyKey> notUsed = new HashSet<>();
+    return repoName -> {
+      SkyKey repoKey = RepositoryDirectoryValue.key(RepositoryName.createUnvalidated(repoName));
+      Set<SkyKey> seen = new HashSet<>();
+      ArrayDeque<SkyKey> toVisit = new ArrayDeque<>();
+      seen.add(repoKey);
+      toVisit.add(repoKey);
+      while (!toVisit.isEmpty()) {
+        SkyKey key = toVisit.poll();
+        if (key.functionName().equals(SkyFunctions.CONFIGURED_TARGET)
+            || key.functionName().equals(SkyFunctions.ASPECT)
+            || key.functionName().equals(SkyFunctions.BAZEL_FETCH_ALL)
+            || requestedKeys.contains(key)) {
+          return true;
+        }
+        if (notUsed.contains(key)) {
+          continue;
+        }
+        InMemoryNodeEntry entry = graph.getIfPresent(key);
+        if (entry == null || !entry.keepsEdges() || !entry.isDone()) {
+          continue;
+        }
+        for (SkyKey rdep : entry.getReverseDepsForDoneEntry()) {
+          if (seen.add(rdep)) {
+            toVisit.add(rdep);
+          }
+        }
+      }
+      notUsed.addAll(seen);
+      return false;
+    };
   }
 
   @Override
