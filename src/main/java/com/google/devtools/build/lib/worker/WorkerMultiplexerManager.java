@@ -22,6 +22,7 @@ import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Worker.Code;
 import com.google.devtools.build.lib.vfs.Path;
+import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -55,13 +56,32 @@ public class WorkerMultiplexerManager {
    * objects with the same {@code WorkerKey} talk to the same {@code WorkerMultiplexer}. Also,
    * record how many {@code WorkerProxy} objects are talking to this {@code WorkerMultiplexer}.
    */
-  public static synchronized WorkerMultiplexer getInstance(WorkerKey key, Path logFile) {
-    InstanceInfo instanceInfo =
-        multiplexerInstance.computeIfAbsent(
-            key,
-            k ->
-                new InstanceInfo(
-                    new WorkerMultiplexer(logFile, k, multiplexerIdCounter.getAndIncrement())));
+  public static WorkerMultiplexer getInstance(WorkerKey key, Path logFile) throws IOException {
+    return getInstance(key, logFile, /* idFilter= */ id -> true);
+  }
+
+  /** Selects the IDs that a new multiplexer can get. */
+  @FunctionalInterface
+  interface IdFilter {
+    boolean isFree(int id) throws IOException;
+  }
+
+  /**
+   * Like {@link #getInstance(WorkerKey, Path)}, but a new multiplexer gets the next ID that {@code
+   * idFilter} says is free. IDs restart with the server, so an earlier server can have left the
+   * working directory of another multiplexer under an ID.
+   */
+  static synchronized WorkerMultiplexer getInstance(WorkerKey key, Path logFile, IdFilter idFilter)
+      throws IOException {
+    InstanceInfo instanceInfo = multiplexerInstance.get(key);
+    if (instanceInfo == null) {
+      int id = multiplexerIdCounter.getAndIncrement();
+      while (!idFilter.isFree(id)) {
+        id = multiplexerIdCounter.getAndIncrement();
+      }
+      instanceInfo = new InstanceInfo(new WorkerMultiplexer(logFile, key, id));
+      multiplexerInstance.put(key, instanceInfo);
+    }
     instanceInfo.increaseRefCount();
     return instanceInfo.getWorkerMultiplexer();
   }

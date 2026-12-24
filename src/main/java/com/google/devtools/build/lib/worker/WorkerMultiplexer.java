@@ -201,7 +201,8 @@ public class WorkerMultiplexer {
           workDir,
           treeDeleter);
       SandboxHelpers.createDirectories(dirsToCreate, workDir, /* strict= */ false);
-      WorkerExecRoot.createInputs(inputsToCreate, inputFiles.limitedCopy(workerFiles), workDir);
+      WorkerExecRoot.createWorkerFiles(
+          inputsToCreate, inputFiles.limitedCopy(workerFiles), workDir);
       createProcess(workDir, clientEnv);
     }
   }
@@ -299,7 +300,8 @@ public class WorkerMultiplexer {
     }
     if (workDir != null) {
       try {
-        workDir.deleteTree();
+        // The parent directory only exists for this multiplexer.
+        workDir.getParentDirectory().deleteTree();
       } catch (IOException e) {
         logger.atWarning().withCause(e).log("Failed to delete workDir.");
       }

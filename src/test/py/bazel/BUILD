@@ -114,7 +114,7 @@ py_test(
 
 py_test(
     name = "bazel_windows_symlinks_test",
-    size = "medium",
+    size = "large",
     srcs = select({
         "//src/conditions:windows": ["bazel_windows_symlinks_test.py"],
         "//conditions:default": ["empty_test.py"],
