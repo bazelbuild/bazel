@@ -549,4 +549,117 @@ public final class AnalysisFailureInfoTest extends BuildViewTestCase {
         .comparingElementsUsing(analysisFailureCorrespondence)
         .containsExactly(expectedRuleFailure);
   }
+
+  /** Regression test for https://github.com/bazelbuild/bazel/issues/32421. */
+  @Test
+  public void starlarkToolchainFailure_propagatesToDependentTarget() throws Exception {
+    scratch.file(
+        "test/extension.bzl",
+        """
+        def bad_toolchain_impl(ctx):
+            fail("Toolchain Failure")
+
+        bad_toolchain = rule(implementation = bad_toolchain_impl)
+
+        def custom_rule_impl(ctx):
+            return []
+
+        custom_rule = rule(
+            implementation = custom_rule_impl,
+            toolchains = ["//test:toolchain_type"],
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//test:extension.bzl", "bad_toolchain", "custom_rule")
+
+        toolchain_type(name = "toolchain_type")
+
+        bad_toolchain(name = "bad_toolchain_impl")
+
+        toolchain(
+            name = "bad_toolchain",
+            toolchain = ":bad_toolchain_impl",
+            toolchain_type = ":toolchain_type",
+        )
+
+        custom_rule(name = "r")
+        """);
+    useConfiguration("--allow_analysis_failures=true", "--extra_toolchains=//test:bad_toolchain");
+
+    ConfiguredTarget target = getConfiguredTarget("//test:r");
+    AnalysisFailureInfo info =
+        (AnalysisFailureInfo) target.get(AnalysisFailureInfo.STARLARK_CONSTRUCTOR.getKey());
+    AnalysisFailure expected =
+        AnalysisFailure.create(
+            Label.parseCanonicalUnchecked("//test:bad_toolchain_impl"), "Toolchain Failure");
+
+    assertThat(info.getCausesNestedSet().toList())
+        .comparingElementsUsing(analysisFailureCorrespondence)
+        .containsExactly(expected);
+  }
+
+  @Test
+  public void starlarkToolchainFailure_propagatesThroughAspect() throws Exception {
+    scratch.file(
+        "test/extension.bzl",
+        """
+        def bad_toolchain_impl(ctx):
+            fail("Toolchain Failure")
+
+        bad_toolchain = rule(implementation = bad_toolchain_impl)
+
+        def custom_aspect_impl(target, ctx):
+            return []
+
+        custom_aspect = aspect(
+            implementation = custom_aspect_impl,
+            attr_aspects = ["deps"],
+            toolchains = ["//test:toolchain_type"],
+        )
+
+        def custom_rule_impl(ctx):
+            return []
+
+        custom_rule = rule(
+            implementation = custom_rule_impl,
+            attrs = {"deps": attr.label_list(aspects = [custom_aspect])},
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//test:extension.bzl", "bad_toolchain", "custom_rule")
+
+        toolchain_type(name = "toolchain_type")
+
+        bad_toolchain(name = "bad_toolchain_impl")
+
+        toolchain(
+            name = "bad_toolchain",
+            toolchain = ":bad_toolchain_impl",
+            toolchain_type = ":toolchain_type",
+        )
+
+        custom_rule(name = "one")
+
+        custom_rule(
+            name = "two",
+            deps = [":one"],
+        )
+        """);
+    useConfiguration("--allow_analysis_failures=true", "--extra_toolchains=//test:bad_toolchain");
+
+    ConfiguredTarget target = getConfiguredTarget("//test:two");
+    AnalysisFailureInfo info =
+        (AnalysisFailureInfo) target.get(AnalysisFailureInfo.STARLARK_CONSTRUCTOR.getKey());
+    AnalysisFailure expected =
+        AnalysisFailure.create(
+            Label.parseCanonicalUnchecked("//test:bad_toolchain_impl"), "Toolchain Failure");
+
+    assertThat(info.getCausesNestedSet().toList())
+        .comparingElementsUsing(analysisFailureCorrespondence)
+        .containsExactly(expected);
+  }
 }
