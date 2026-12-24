@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.bazel.repository.RepositoryFunctionExceptio
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RequireRepoExtensionMetadataMode;
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache;
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.CandidateRepo;
+import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache.LinkedEntry;
 import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager;
 import com.google.devtools.build.lib.bazel.repository.starlark.NeedsSkyframeRestartException;
 import com.google.devtools.build.lib.bazel.repository.starlark.RepoMetadata;
@@ -40,10 +41,12 @@ import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.cmdline.StarlarkThreadContext;
 import com.google.devtools.build.lib.events.Event;
+import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
+import com.google.devtools.build.lib.repository.RepoContentsMovedEvent;
 import com.google.devtools.build.lib.repository.RepositoryFailedEvent;
 import com.google.devtools.build.lib.repository.RepositoryFetchProgress;
 import com.google.devtools.build.lib.rules.repository.RepoRecordedInput;
@@ -73,6 +76,7 @@ import com.google.devtools.build.skyframe.WorkerSkyKeyComputeState;
 import java.io.IOException;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
@@ -92,6 +96,10 @@ public final class RepositoryFetchFunction implements SkyFunction {
   private final LocalRepoContentsCache repoContentsCache;
   private final Supplier<ImmutableMap<String, String>> repoEnvSupplier;
   private final Supplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier;
+
+  /** The directory with the contents of each repo when this server last set it up. */
+  private final ConcurrentHashMap<RepositoryName, PathFragment> contentsOfRepo =
+      new ConcurrentHashMap<>();
 
   private double timeoutScaling = 1.0;
   @Nullable private DownloadManager downloadManager;
@@ -167,7 +175,12 @@ public final class RepositoryFetchFunction implements SkyFunction {
           return new Failure(String.format("Repository '%s' is not defined", repositoryName));
         }
         case RepoDefinitionValue.RepoOverride(PathFragment repoPath) -> {
-          return setupOverride(repoPath, env, repoRoot, repositoryName);
+          repoContentsCache.forgetLink(repositoryName.getName());
+          return reportMovedContents(
+              setupOverride(repoPath, env, repoRoot, repositoryName),
+              repositoryName,
+              repoRoot,
+              env.getListener());
         }
         case RepoDefinitionValue.Found(RepoDefinition rd) -> {
           repoDefinition = rd;
@@ -183,8 +196,12 @@ public final class RepositoryFetchFunction implements SkyFunction {
               "starlark-repository-" + repositoryName.getName(),
               (workerEnv) -> {
                 var value =
-                    computeInternal(
-                        workerEnv, repositoryName, starlarkSemantics, repoRoot, repoDefinition);
+                    reportMovedContents(
+                        computeInternal(
+                            workerEnv, repositoryName, starlarkSemantics, repoRoot, repoDefinition),
+                        repositoryName,
+                        repoRoot,
+                        workerEnv.getListener());
                 // An ongoing progress event has no matching finished event if computeInternal
                 // returns null for deps in error, or finds the repo up to date after the
                 // CancellationException retry below. A null return is final because the worker
@@ -213,6 +230,35 @@ public final class RepositoryFetchFunction implements SkyFunction {
   }
 
   /**
+   * Posts a {@link RepoContentsMovedEvent} if the repo has been set up and its contents are in
+   * another directory than the last time.
+   *
+   * @param value the result of setting up the repo, which this returns
+   */
+  @Nullable
+  private RepositoryDirectoryValue reportMovedContents(
+      @Nullable RepositoryDirectoryValue value,
+      RepositoryName repositoryName,
+      Path repoRoot,
+      ExtendedEventHandler listener) {
+    if (!(value instanceof Success)) {
+      return value;
+    }
+    PathFragment contents;
+    try {
+      contents = repoRoot.readSymbolicLink();
+    } catch (IOException e) {
+      // Not a symlink, so the contents are in place.
+      contents = repoRoot.asFragment();
+    }
+    PathFragment previousContents = contentsOfRepo.put(repositoryName, contents);
+    if (previousContents != null && !previousContents.equals(contents)) {
+      listener.post(new RepoContentsMovedEvent(repositoryName));
+    }
+    return value;
+  }
+
+  /**
    * The actual SkyFunction logic, run in a worker thread. Note that, although the worker thread
    * never sees Skyframe restarts, {@code env.valuesMissing()} can still be true due to deps in
    * error. So this function still needs to return {@code null} when appropriate. See Javadoc of
@@ -226,6 +272,8 @@ public final class RepositoryFetchFunction implements SkyFunction {
       Path repoRoot,
       RepoDefinition repoDefinition)
       throws InterruptedException, RepositoryFunctionException {
+    // The paths below that set up the repo from the contents cache record the entry again.
+    repoContentsCache.forgetLink(repositoryName.getName());
     var digestWriter =
         DigestWriter.create(env, directories, repositoryName, repoDefinition, starlarkSemantics);
     if (digestWriter == null) {
@@ -258,7 +306,11 @@ public final class RepositoryFetchFunction implements SkyFunction {
 
     if (shouldUseCachedRepoContents(env, repoDefinition)) {
       // Make sure marker file is up-to-date; correctly describes the current repository state
-      if (digestWriter.areRepositoryAndMarkerFileConsistent(env).isEmpty()) {
+      // A repo that links to a cache entry that is gone, or that is in the layout of older Bazel
+      // versions, is set up again.
+      if (digestWriter.areRepositoryAndMarkerFileConsistent(env).isEmpty()
+          && repoContentsCache.useLinkedEntry(repositoryName.getName(), repoRoot)
+              == LinkedEntry.USABLE) {
         return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
       }
       if (env.valuesMissing()) {
@@ -270,6 +322,9 @@ public final class RepositoryFetchFunction implements SkyFunction {
         ImmutableList<CandidateRepo> candidateRepos =
             repoContentsCache.getCandidateRepos(digestWriter.predeclaredInputHash);
         for (CandidateRepo candidate : candidateRepos) {
+          if (!repoContentsCache.useEntry(candidate)) {
+            continue;
+          }
           if (digestWriter
               .areRepositoryAndMarkerFileConsistent(env, candidate.recordedInputsFile())
               .isEmpty()) {
@@ -286,6 +341,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
                 == null) {
               return null;
             }
+            repoContentsCache.recordLink(repositoryName.getName(), candidate);
             candidate.touch();
             return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
           }
@@ -376,7 +432,10 @@ public final class RepositoryFetchFunction implements SkyFunction {
           try {
             newCacheEntry =
                 repoContentsCache.moveToCache(
-                    repoRoot, digestWriter.markerPath, digestWriter.predeclaredInputHash);
+                    repositoryName.getName(),
+                    repoRoot,
+                    digestWriter.markerPath,
+                    digestWriter.predeclaredInputHash);
           } catch (IOException e) {
             throw new RepositoryFunctionException(
                 new IOException(
@@ -415,7 +474,10 @@ public final class RepositoryFetchFunction implements SkyFunction {
           Transience.TRANSIENT);
     }
 
-    if (!repoRootExists) {
+    // A repo that links to a cache entry that is gone can't be used. One that links to an entry in
+    // the layout of older Bazel versions is used like any other repo that isn't up-to-date.
+    if (!repoRootExists
+        || !repoContentsCache.useLinkedEntryWithoutFetching(repositoryName.getName(), repoRoot)) {
       // The repository isn't on the file system, there is nothing we can do.
       throw new RepositoryFunctionException(
           new IOException(

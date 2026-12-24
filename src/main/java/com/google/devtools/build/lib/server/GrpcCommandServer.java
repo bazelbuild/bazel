@@ -74,6 +74,13 @@ public class GrpcCommandServer extends CommandServerGrpc.CommandServerImplBase {
      * @throws IOException if an I/O error occurs
      */
     void onCompleted() throws IOException;
+
+    /**
+     * Sends the last message and waits until the client has cancelled the call or is gone, instead
+     * of completing the call with {@link #onCompleted}. This doesn't react to interrupts, but keeps
+     * the interrupt flag.
+     */
+    void onLastAndAwaitCancelled(T value) throws IOException;
   }
 
   /** The callback interface for handling RPCs. */
@@ -208,6 +215,23 @@ public class GrpcCommandServer extends CommandServerGrpc.CommandServerImplBase {
         observer.onCompleted();
       } catch (StatusRuntimeException e) {
         throw new IOException(e.getMessage(), e);
+      }
+    }
+
+    @Override
+    public synchronized void onLastAndAwaitCancelled(T response) throws IOException {
+      commandInterruptible = false; // the command is over, so the event only has to wake this up
+      onNext(response);
+      boolean interrupted = false;
+      while (!observer.isCancelled()) {
+        try {
+          wait();
+        } catch (InterruptedException e) {
+          interrupted = true;
+        }
+      }
+      if (interrupted) {
+        Thread.currentThread().interrupt();
       }
     }
   }

@@ -1450,6 +1450,7 @@ unsigned int BlazeServer::Communicate(
   request.set_quiet(quiet_);
   request.set_preemptible(preemptible_);
   request.set_client_description("pid=" + blaze::GetProcessIdAsString());
+  request.set_takes_exec_locks(true);
   for (const string &arg : arg_vector) {
     request.add_arg(arg);
   }
@@ -1486,6 +1487,7 @@ unsigned int BlazeServer::Communicate(
   command_server::RunResponse final_response;
   bool finished = false;
   bool finished_warning_emitted = false;
+  bool exec_locks_taken = false;
 
   while (reader->Read(&response)) {
     if (finished && !finished_warning_emitted) {
@@ -1538,6 +1540,20 @@ unsigned int BlazeServer::Communicate(
       command_id_set = true;
       SendAction(CancelThreadAction::COMMAND_ID_RECEIVED);
     }
+
+    if (response.finished() && response.exec_lock_file_size() > 0) {
+      for (const string &file : response.exec_lock_file()) {
+        if (!HoldLockForRunRequest(blaze_util::Path(file))) {
+          // The program can run without it, but may lose files it uses.
+          BAZEL_LOG(WARNING) << "Could not lock " << file << ": "
+                             << GetLastErrorString();
+        }
+      }
+      // The server keeps its locks until the call ends, see exec_lock_file.
+      exec_locks_taken = true;
+      context->TryCancel();
+      break;
+    }
   }
 
   grpc::Status status = reader->Finish();
@@ -1561,7 +1577,7 @@ unsigned int BlazeServer::Communicate(
   SendAction(CancelThreadAction::JOIN);
   cancel_thread.join();
 
-  if (!status.ok()) {
+  if (!status.ok() && !exec_locks_taken) {
     BAZEL_LOG(USER) << "\nServer terminated abruptly (error code: "
                     << status.error_code() << ", error message: '"
                     << status.error_message() << "', log file: '"
