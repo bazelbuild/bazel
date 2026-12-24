@@ -45,6 +45,9 @@ public class Platform implements RuleConfiguredTargetFactory {
   public ConfiguredTarget create(RuleContext ruleContext)
       throws InterruptedException, RuleErrorException, ActionConflictException {
 
+    validateNoConfigurableAliases(ruleContext, PlatformRule.PARENTS_PLATFORM_ATTR);
+    validateNoConfigurableAliases(ruleContext, PlatformRule.CONSTRAINT_VALUES_ATTR);
+
     PlatformInfo.Builder platformBuilder = PlatformInfo.builder().setLabel(ruleContext.getLabel());
 
     ImmutableList<PlatformInfo> parentPlatforms =
@@ -113,6 +116,30 @@ public class Platform implements RuleConfiguredTargetFactory {
         .addProvider(FilesToRunProvider.class, FilesToRunProvider.EMPTY)
         .addNativeDeclaredProvider(platformInfo)
         .build();
+  }
+
+  /**
+   * Verifies that the given attribute doesn't refer to any target through an {@code alias} that uses
+   * {@code select()}.
+   */
+  private static void validateNoConfigurableAliases(RuleContext ruleContext, String attribute)
+      throws RuleErrorException {
+    for (var prerequisite : ruleContext.getPrerequisites(attribute)) {
+      var target = (ConfiguredTarget) prerequisite;
+      while (target.getActualNoFollow() != target) {
+        if (!target.getConfigConditions().isEmpty()) {
+          // Target platforms are analyzed without a configuration, so the select() would only ever
+          // see the default values of flags.
+          throw ruleContext.throwWithAttributeError(
+              attribute,
+              String.format(
+                  "alias '%s' uses select(), which is not supported since a platform can't depend on"
+                      + " the configuration",
+                  target.getOriginalLabel()));
+        }
+        target = target.getActualNoFollow();
+      }
+    }
   }
 
   /**

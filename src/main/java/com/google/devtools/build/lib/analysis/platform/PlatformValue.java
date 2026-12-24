@@ -159,11 +159,12 @@ public record PlatformValue(PlatformInfo platformInfo, Optional<ParsedFlagsValue
 
       platformTarget = pkg.getTarget(platformLabel.getName());
       if (platformTarget.getRuleClass().equals("alias")) {
-        // TODO(bazel-team): RawAttributeMapper won't handle alias(actual = select(...)). Provide
-        //   some user signal when that happens.
-        platformLabel =
-            RawAttributeMapper.of(platformTarget.getAssociatedRule())
-                .get("actual", BuildType.LABEL);
+        var attributes = RawAttributeMapper.of(platformTarget.getAssociatedRule());
+        if (attributes.isConfigurable("actual")) {
+          throw new NoSuchTargetException(
+              String.format("%s is an alias that uses select()", platformLabel));
+        }
+        platformLabel = attributes.get("actual", BuildType.LABEL);
       } else if (!platformTarget.getRuleClass().equals("platform")) {
         throw new NoSuchTargetException(String.format("%s is not a platform rule", platformLabel));
       }
