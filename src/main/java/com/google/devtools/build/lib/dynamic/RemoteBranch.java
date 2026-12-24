@@ -152,7 +152,7 @@ class RemoteBranch extends Branch {
       }
       throw e;
     } finally {
-      done.release();
+      done.countDown();
     }
   }
 

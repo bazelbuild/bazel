@@ -32,9 +32,9 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import java.io.IOException;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -67,11 +67,11 @@ abstract class Branch implements Callable<ImmutableList<SpawnResult>> {
   protected final AtomicReference<DynamicMode> strategyThatCancelled;
 
   /**
-   * Semaphore that indicates whether this branch is done, i.e. either completed or cancelled. This
-   * is needed to wait for the branch to finish its own cleanup (e.g. terminating subprocesses) once
-   * it has been cancelled.
+   * Latch that indicates whether this branch is done, i.e. either completed or cancelled. This is
+   * needed to wait for the branch to finish its own cleanup (e.g. terminating subprocesses) once it
+   * has been cancelled.
    */
-  protected final Semaphore done = new Semaphore(0);
+  protected final CountDownLatch done = new CountDownLatch(1);
 
   protected final DynamicExecutionOptions options;
   protected final ActionExecutionContext context;
@@ -99,9 +99,12 @@ abstract class Branch implements Callable<ImmutableList<SpawnResult>> {
     return future.isDone();
   }
 
-  /** Returns the {@code Semaphore} indicating whether this branch is done. */
-  Semaphore getDoneSemaphore() {
-    return done;
+  /**
+   * Waits until this branch is done and thus no longer accesses the outputs of the spawn. If it was
+   * cancelled, this may be later than the completion of its future.
+   */
+  void awaitDone() throws InterruptedException {
+    done.await();
   }
 
   /** Returns whether this branch has already been cancelled. */
@@ -143,9 +146,9 @@ abstract class Branch implements Callable<ImmutableList<SpawnResult>> {
     future.addListener(
         () -> {
           if (starting.compareAndSet(true, false)) {
-            // If the current branch got cancelled before even starting, we release its semaphore
+            // If the current branch got cancelled before even starting, we count down its latch
             // for it.
-            done.release();
+            done.countDown();
           }
           // If the current branch succeeds, there is no need to keep the other branch running.
           // If the current branch fails, cancel the other branch as well. However, that one may
