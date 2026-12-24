@@ -31,6 +31,8 @@ import com.google.devtools.build.lib.actions.ActionExecutionContext.LostInputsCh
 import com.google.devtools.build.lib.actions.ActionExecutionException;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.CommandLines;
 import com.google.devtools.build.lib.actions.DiscoveredModulesPruner;
@@ -42,6 +44,7 @@ import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.SimpleSpawn;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnInputs;
+import com.google.devtools.build.lib.actions.StaticInputMetadataProvider;
 import com.google.devtools.build.lib.actions.ThreadStateReceiver;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.analysis.actions.SpawnAction;
@@ -55,6 +58,7 @@ import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.StoredEventHandler;
+import com.google.devtools.build.lib.exec.SpawnInputExpander;
 import com.google.devtools.build.lib.exec.util.TestExecutorBuilder;
 import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
@@ -544,6 +548,41 @@ public class LtoBackendActionTest extends BuildViewTestCase {
     assertThat(mapperA.cacheKey()).isEqualTo(mapperA2.cacheKey());
     assertThat(mapperA.cacheKey()).isNotEqualTo(mapperB.cacheKey());
     assertThat(mapperA.cacheKey()).isNotInstanceOf(Integer.class);
+  }
+
+  @Test
+  public void ltoBackendPathMapper_stagesTreeFilesAtPathsInArguments() throws Exception {
+    useConfiguration("--experimental_output_paths=off");
+
+    Artifact bitcode = getBinArtifactWithNoOwner("pkg/_objs/lib/file.pic.o");
+    TreeArtifact indexAndImportsTree = createTreeArtifact("pkg/test.lto/pkg/_objs/tree");
+    TreeFileArtifact index =
+        TreeFileArtifact.createTreeOutput(indexAndImportsTree, "sub/file.pic.o.thinlto.bc");
+    TreeFileArtifact imports =
+        TreeFileArtifact.createTreeOutput(indexAndImportsTree, "sub/file.pic.o.imports");
+    TreeFileArtifact output =
+        TreeFileArtifact.createTreeOutput(
+            createTreeArtifact("pkg/test.lto-obj/pkg/_objs/tree"), "sub/file.pic.o");
+    LtoBackendAction action = createSingleLtoCompileAction(bitcode, index, imports, output);
+
+    Spawn spawn = action.getSpawn(context);
+    String mappedTree = output.getRoot().getExecPathString() + "/_lto/pkg/_objs/tree";
+    String mappedIndex = mappedTree + "/sub/file.pic.o.thinlto.bc";
+    assertThat(spawn.getArguments()).contains("-fthinlto-index=" + mappedIndex);
+    assertThat(
+            new SpawnInputExpander().getInputMapping(spawn, StaticInputMetadataProvider.empty()))
+        .containsExactly(
+            bitcode.getExecPath(),
+            bitcode,
+            PathFragment.create(mappedIndex),
+            index,
+            PathFragment.create(mappedTree + "/sub/file.pic.o.imports"),
+            imports);
+  }
+
+  private TreeArtifact createTreeArtifact(String rootRelativePath) {
+    return ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+        targetConfig.getBinDirectory(), rootRelativePath);
   }
 
   @Test
