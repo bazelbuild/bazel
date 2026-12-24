@@ -142,23 +142,6 @@ public final class SpawnInputExpander {
     }
   }
 
-  /**
-   * Returns the path, relative to the exec root, at which a spawn with the given {@link PathMapper}
-   * finds an input that is neither a runfiles tree nor a fileset.
-   */
-  public static PathFragment getMappedExecPath(ActionInput input, PathMapper pathMapper) {
-    if (!(input instanceof TreeFileArtifact child)) {
-      return pathMapper.map(input.getExecPath());
-    }
-    Artifact parent = child.getParent();
-    PathFragment parentPath = pathMapper.map(parent.getExecPath());
-    // If the PathMapper was no-op for the parent, we can use the child's exec path and avoid path
-    // concatenation.
-    return parentPath.equals(parent.getExecPath())
-        ? child.getExecPath()
-        : parentPath.getRelative(child.getParentRelativePath());
-  }
-
   private void addInputs(
       Map<PathFragment, ActionInput> inputMap,
       SpawnInputs inputFiles,
@@ -187,7 +170,7 @@ public final class SpawnInputExpander {
                 fileset,
                 inputMetadataProvider.getFileset(fileset),
                 inputMap);
-        default -> addMapping(inputMap, getMappedExecPath(input, pathMapper), input);
+        default -> addMapping(inputMap, pathMapper.getMappedExecPath(input), input);
       }
     }
   }

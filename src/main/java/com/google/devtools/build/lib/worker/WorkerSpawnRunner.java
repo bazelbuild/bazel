@@ -44,7 +44,6 @@ import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.exec.BinTools;
 import com.google.devtools.build.lib.exec.RunfilesTreeUpdater;
 import com.google.devtools.build.lib.exec.SpawnExecutingEvent;
-import com.google.devtools.build.lib.exec.SpawnInputExpander;
 import com.google.devtools.build.lib.exec.SpawnRunner;
 import com.google.devtools.build.lib.exec.SpawnSchedulingEvent;
 import com.google.devtools.build.lib.exec.local.AllowedLocalActions;
@@ -282,7 +281,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
     PathMapper pathMapper = spawn.getPathMapper();
     Set<PathFragment> mappedPaths = new HashSet<>();
     for (ActionInput input : inputs) {
-      PathFragment path = SpawnInputExpander.getMappedExecPath(input, pathMapper);
+      PathFragment path = pathMapper.getMappedExecPath(input);
       // Inputs from different configurations can be mapped to the same path if their contents are
       // the same.
       if (!pathMapper.isNoop() && !mappedPaths.add(path)) {
