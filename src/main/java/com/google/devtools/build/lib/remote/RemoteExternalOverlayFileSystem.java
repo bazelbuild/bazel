@@ -32,6 +32,7 @@ import com.google.common.collect.Iterables;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
+import com.google.common.util.concurrent.Striped;
 import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
@@ -79,6 +80,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
@@ -102,6 +106,14 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
   // externalFs.
   private final ConcurrentHashMap<String, String> markerFileContents = new ConcurrentHashMap<>();
   private final Set<String> reposWithLostFiles = ConcurrentHashMap.newKeySet();
+  // A materialization writes to the native directory of its repo until its task ends, which may be
+  // after the future of the task has been cancelled. It holds the read locks of both
+  // allReposMaterializationLock and the lock of its repo in repoMaterializationLocks for as long as
+  // it runs. Tree deletions hold the corresponding write lock so that they neither race with nor
+  // are undone by a materialization.
+  private final ReadWriteLock allReposMaterializationLock = new ReentrantReadWriteLock();
+  private final Striped<ReadWriteLock> repoMaterializationLocks =
+      Striped.lazyWeakReadWriteLock(Integer.MAX_VALUE);
 
   // Per-build information that is set in beforeCommand and cleared in afterCommand.
   @Nullable private CombinedCache cache;
@@ -511,6 +523,23 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
 
   private void doMaterialize(RepositoryName repo, @Nullable String requester)
       throws IOException, InterruptedException {
+    Lock allReposLock = allReposMaterializationLock.readLock();
+    allReposLock.lockInterruptibly();
+    try {
+      Lock repoLock = repoMaterializationLocks.get(repo.getName()).readLock();
+      repoLock.lockInterruptibly();
+      try {
+        doMaterializeLocked(repo, requester);
+      } finally {
+        repoLock.unlock();
+      }
+    } finally {
+      allReposLock.unlock();
+    }
+  }
+
+  private void doMaterializeLocked(RepositoryName repo, @Nullable String requester)
+      throws IOException, InterruptedException {
     // Show the materialization in the progress bar only while it is ongoing. This uses the reporter
     // of the command rather than a Skyframe listener of the requester, as the requesting
     // SkyFunction may no longer be running by the time the materialization finishes (e.g. after an
@@ -701,14 +730,80 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
 
   @Override
   public void deleteTree(PathFragment path) throws IOException {
-    nativeFs.deleteTree(path);
-    externalFs.deleteTree(path);
+    deleteExcludingMaterializations(
+        path,
+        () -> {
+          if (isRepoDirectory(path)) {
+            // A refetch deletes the marker file before the directory, but a materialization that was
+            // still running may have written it again since. It would then declare the repo up to
+            // date if the refetch is killed halfway.
+            var unused = nativeFs.delete(getMarkerFile(path));
+          }
+          nativeFs.deleteTree(path);
+          externalFs.deleteTree(path);
+        });
   }
 
   @Override
   public void deleteTreesBelow(PathFragment dir) throws IOException {
-    nativeFs.deleteTreesBelow(dir);
-    externalFs.deleteTreesBelow(dir);
+    deleteExcludingMaterializations(
+        dir,
+        () -> {
+          nativeFs.deleteTreesBelow(dir);
+          externalFs.deleteTreesBelow(dir);
+        });
+  }
+
+  private boolean isRepoDirectory(PathFragment path) {
+    return path.startsWith(externalDirectory)
+        && path.segmentCount() == externalDirectorySegmentCount + 1;
+  }
+
+  private PathFragment getMarkerFile(PathFragment repoDir) {
+    return externalDirectory.getChild(
+        RepositoryName.createUnvalidated(repoDir.getBaseName()).getMarkerFileName());
+  }
+
+  private interface Deletion {
+    void run() throws IOException;
+  }
+
+  /**
+   * Runs the given deletion of the tree at the given path once no materialization writes below it.
+   *
+   * <p>The materialization of a repo may still be running after all its requesters have been
+   * interrupted. Deleting its directory concurrently would fail on files it adds in the meantime
+   * or leave them behind.
+   */
+  private void deleteExcludingMaterializations(PathFragment path, Deletion deletion)
+      throws IOException {
+    Lock lock;
+    if (externalDirectory.startsWith(path)) {
+      lock = allReposMaterializationLock.writeLock();
+    } else if (path.startsWith(externalDirectory)) {
+      lock =
+          repoMaterializationLocks.get(path.getSegment(externalDirectorySegmentCount)).writeLock();
+    } else {
+      deletion.run();
+      return;
+    }
+    try {
+      // Only wait interruptibly if a materialization holds the lock, so that a delete that doesn't
+      // have to wait still succeeds with a pending interrupt, e.g. while cleaning up after an
+      // interrupted repo fetch.
+      if (!lock.tryLock()) {
+        lock.lockInterruptibly();
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new InterruptedIOException(
+          "Interrupted while waiting for materializations to finish before deleting " + path);
+    }
+    try {
+      deletion.run();
+    } finally {
+      lock.unlock();
+    }
   }
 
   // All other methods delegate to the file system given by this method. It is important to override

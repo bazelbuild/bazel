@@ -44,6 +44,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Priority;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Reason;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -1269,5 +1270,69 @@ public abstract class ActionInputPrefetcherTestBase {
         assertTreeReadableWritableAndExecutable(path.getChild(dirent.getName()));
       }
     }
+  }
+
+  @Test
+  public void prefetchFiles_externalRepoFile_cancellationWaitsForOngoingMoveIntoRepo()
+      throws Exception {
+    Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
+    Map<HashCode, byte[]> cas = new HashMap<>();
+    Path path = fs.getPath("/external/repo/file");
+    ActionInput input = ActionInputHelper.fromPath(path.asFragment());
+    byte[] contents = "hello world".getBytes(UTF_8);
+    HashCode hashCode = HASH_FUNCTION.getHashFunction().hashBytes(contents);
+    metadata.put(
+        input,
+        FileArtifactValue.createForRemoteFileWithMaterializationData(
+            hashCode.asBytes(),
+            contents.length,
+            /* locationIndex= */ 1,
+            /* expirationTime= */ null,
+            /* inMemoryOutput= */ false));
+    cas.put(hashCode, contents);
+    AbstractActionInputPrefetcher prefetcher = spy(createPrefetcher(cas));
+    SettableFuture<Void> download = SettableFuture.create();
+    mockDownload(prefetcher, cas, () -> download);
+    CountDownLatch moveStarted = new CountDownLatch(1);
+    CountDownLatch moveMayFinish = new CountDownLatch(1);
+    LinkedBlockingQueue<String> events = new LinkedBlockingQueue<>();
+    doAnswer(
+            invocation -> {
+              moveStarted.countDown();
+              moveMayFinish.await();
+              invocation.callRealMethod();
+              events.add("moved into repo");
+              return null;
+            })
+        .when(fs)
+        .renameTo(any(), eq(path.asFragment()));
+
+    ListenableFuture<Void> prefetch =
+        prefetcher.prefetchFilesInterruptibly(
+            action, metadata.keySet(), metadata::get, Priority.MEDIUM, Reason.INPUTS);
+    // The download completes and is moved into the repo on the thread that completes it.
+    Thread completingThread = new Thread(() -> download.set(null));
+    completingThread.start();
+    moveStarted.await();
+    // The only caller cancels the prefetch, e.g. because it has been interrupted.
+    Thread cancellingThread =
+        new Thread(
+            () -> {
+              prefetch.cancel(/* mayInterruptIfRunning= */ true);
+              events.add("cancelled");
+            });
+    cancellingThread.start();
+    while (cancellingThread.getState() != Thread.State.WAITING
+        && cancellingThread.getState() != Thread.State.TERMINATED) {
+      Thread.onSpinWait();
+    }
+    moveMayFinish.countDown();
+    completingThread.join();
+    cancellingThread.join();
+
+    // Once the cancellation has returned, the download no longer writes to the repo, which may thus
+    // be deleted safely.
+    assertThat(events).containsExactly("moved into repo", "cancelled").inOrder();
+    assertThat(tempPathGenerator.getTempDir().getDirectoryEntries()).isEmpty();
   }
 }
