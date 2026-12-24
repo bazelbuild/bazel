@@ -71,7 +71,9 @@ java_test(
     test_class = "com.google.devtools.build.lib.AllTests",
     runtime_deps = ["//src/test/java/com/google/devtools/build/lib:AllTests"],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/authandtls:grpc",
         "//src/main/java/com/google/devtools/build/lib/authandtls/credentialhelper",
+        "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:build_event_service_client",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:build_event_service_grpc_client",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:build_event_service_proto_util",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:command_context",
@@ -84,9 +86,9 @@ java_test(
         "//third_party/google/devtools/build/v1:publish_build_event_java_proto",
         "//third_party/google/devtools/build/v1:publish_build_event_proto_grpc",
         "//third_party/google/protobuf:any_java_proto",
+        "//third_party/google/protobuf:empty_java_proto",
         "//third_party/google/protobuf:timestamp_java_proto",
         "//third_party/java/auth_kit:credentials",
-        "//third_party/java/grpc:auth",
         "//third_party/java/grpc:core",
         "//third_party/java/grpc:inprocess",
         "//third_party/java/grpc:stub",
@@ -105,6 +107,7 @@ java_library(
     runtime_deps = ["//third_party/java/grpc:netty"],
     deps = [
         ":AbstractBuildEventServiceTransportTest",
+        "//src/main/java/com/google/devtools/build/lib/authandtls:grpc",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:build_event_service_client",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:build_event_service_grpc_client",
         "//src/main/java/com/google/devtools/build/lib/util:pair",

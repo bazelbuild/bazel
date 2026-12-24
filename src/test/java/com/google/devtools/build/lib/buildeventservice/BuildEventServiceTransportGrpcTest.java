@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.buildeventservice;
 
 import static com.google.common.base.Preconditions.checkState;
 
+import com.google.devtools.build.lib.authandtls.CallCredentialsProvider;
 import com.google.devtools.build.lib.buildeventservice.client.BuildEventServiceClient;
 import com.google.devtools.build.lib.buildeventservice.client.BuildEventServiceGrpcClient;
 import com.google.devtools.build.lib.remote.util.FreePortFinder;
@@ -61,7 +62,7 @@ public class BuildEventServiceTransportGrpcTest extends AbstractBuildEventServic
   protected BuildEventServiceClient createBesClient(int serverPort) {
     return new BuildEventServiceGrpcClient(
         ManagedChannelBuilder.forTarget("localhost:" + serverPort).usePlaintext().build(),
-        /* callCredentials= */ null,
+        CallCredentialsProvider.NO_CREDENTIALS,
         /* interceptor= */ null);
   }
 
