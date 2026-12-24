@@ -406,9 +406,10 @@ public class ByteStreamUploaderTest {
                 assertThat(writeRequest.getFinishWrite()).isEqualTo(receivedComplete);
 
                 if (initialOffset == 0) {
-                  streamObserver.onError(Status.DEADLINE_EXCEEDED.asException());
+                  // The client can react to the error before onError returns.
                   mustQueryWriteStatus = true;
                   initialOffset = nextOffset;
+                  streamObserver.onError(Status.DEADLINE_EXCEEDED.asException());
                 }
               }
 
@@ -513,10 +514,11 @@ public class ByteStreamUploaderTest {
                 }
 
                 if (initialOffset == 0) {
-                  streamObserver.onError(Status.DEADLINE_EXCEEDED.asException());
+                  // The client can react to the error before onError returns.
                   mustQueryWriteStatus = true;
                   initialOffset = skipSize;
                   nextOffset = initialOffset;
+                  streamObserver.onError(Status.DEADLINE_EXCEEDED.asException());
                 } else {
                   ByteString data = writeRequest.getData();
                   try {
@@ -730,8 +732,9 @@ public class ByteStreamUploaderTest {
               @Override
               public void onNext(WriteRequest writeRequest) {
                 if (expireCall) {
-                  streamObserver.onError(Status.DEADLINE_EXCEEDED.asException());
+                  // The client can react to the error before onError returns.
                   expireCall = false;
+                  streamObserver.onError(Status.DEADLINE_EXCEEDED.asException());
                 } else if (!sawReset && writeRequest.getWriteOffset() != 0) {
                   streamObserver.onError(Status.INVALID_ARGUMENT.asException());
                 } else {
