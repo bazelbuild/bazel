@@ -20,6 +20,8 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.eventbus.Subscribe;
+import com.google.devtools.build.lib.actions.RunfilesTreeInUseEvent;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.events.Event;
@@ -245,6 +247,18 @@ public class WorkerModule extends BlazeModule {
         checkNotNull(env.getOptions().getOptions(ExecutionOptions.class));
     registryBuilder.registerStrategy(
         new WorkerSpawnStrategy(spawnRunner, executionOptions), "worker");
+  }
+
+  /**
+   * Destroys the idle workers, since a worker from an earlier build may run or have loaded an
+   * outdated file in the runfiles tree. Such a worker is idle, because outdated files are replaced
+   * before the first action of a build that uses the tree.
+   */
+  @Subscribe
+  public void runfilesTreeInUse(RunfilesTreeInUseEvent event) {
+    if (workerPool != null) {
+      workerPool.destroyIdleWorkers();
+    }
   }
 
   @Override

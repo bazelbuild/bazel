@@ -47,6 +47,7 @@ import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.TargetUtils;
 import com.google.devtools.build.lib.packages.Types;
 import com.google.devtools.build.lib.util.Fingerprint;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -89,6 +90,7 @@ public final class RunfilesSupport {
   private static final String RUNFILES_DIR_EXT = ".runfiles";
   public static final String INPUT_MANIFEST_EXT = ".runfiles_manifest";
   private static final String OUTPUT_MANIFEST_BASENAME = "MANIFEST";
+  private static final String TREE_STAMP_SUFFIX = "_stamp";
   private static final String REPO_MAPPING_MANIFEST_EXT = ".repo_mapping";
 
   /** The implementation of {@link RunfilesTree}. */
@@ -551,6 +553,14 @@ public final class RunfilesSupport {
     BuildConfigurationValue config = context.getConfiguration();
     Artifact outputManifest =
         context.getDerivedArtifact(outputManifestPath, context.getBinDirectory());
+    // On Windows, the tree may contain copies of files, whose contents aren't described by the
+    // output manifest. This doesn't depend on --windows_enable_symlinks, since the copies may be
+    // from an earlier build without it.
+    Artifact treeStamp =
+        config.getRunfileSymlinksMode() == RunfileSymlinksMode.CREATE
+                && OS.getCurrent() == OS.WINDOWS
+            ? context.getDerivedArtifact(treeStampPath(runfilesDir), context.getBinDirectory())
+            : null;
     context
         .getAnalysisEnvironment()
         .registerAction(
@@ -560,6 +570,7 @@ public final class RunfilesSupport {
                 inputManifest,
                 runfiles,
                 outputManifest,
+                treeStamp,
                 repoMappingManifest));
     return outputManifest;
   }
@@ -706,6 +717,20 @@ public final class RunfilesSupport {
    */
   public static PathFragment outputManifestExecPath(PathFragment runfilesDirExecPath) {
     return runfilesDirExecPath.getRelative(OUTPUT_MANIFEST_BASENAME);
+  }
+
+  /**
+   * Returns the path of the stamp next to the given {@code .runfiles} directory.
+   *
+   * <p>With {@code --build_runfile_links}, it is an additional output of {@link SymlinkTreeAction}
+   * if the tree may contain copies of files. It is deleted when the tree is updated without that
+   * action, i.e. with {@code --nobuild_runfile_links}. The output manifest can't show that the tree
+   * has changed since the action ran, as it only lists paths and stays the same when the copies are
+   * replaced. The missing stamp does, so the action runs again instead of being an action cache
+   * hit.
+   */
+  public static PathFragment treeStampPath(PathFragment runfilesDir) {
+    return runfilesDir.replaceName(runfilesDir.getBaseName() + TREE_STAMP_SUFFIX);
   }
 
   @Nullable
