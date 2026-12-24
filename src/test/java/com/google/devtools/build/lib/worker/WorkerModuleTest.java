@@ -23,6 +23,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.eventbus.EventBus;
+import com.google.devtools.build.lib.actions.RunfilesTreeInUseEvent;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
@@ -322,6 +323,23 @@ public class WorkerModuleTest {
       assertThat(module.workerPool).isNotNull();
     }
     assertThat(module.workerLifecycleManager).isNull();
+  }
+
+  @Test
+  public void runfilesTreeInUse_destroysIdleWorkers() throws Exception {
+    WorkerModule module = new WorkerModule();
+    when(request.getOptions(WorkerOptions.class)).thenReturn(WorkerOptions.DEFAULTS);
+    setupEnvironment("/outputRoot");
+    module.beforeCommand(env);
+    module.buildStarting(request);
+    WorkerKey workerKey = WorkerTestUtils.createWorkerKey(JSON, fs);
+    Worker worker = module.workerPool.borrowWorker(workerKey);
+    module.workerPool.returnWorker(workerKey, worker);
+    assertThat(module.workerPool.getIdleWorkers()).containsExactly(worker.getWorkerId());
+
+    module.runfilesTreeInUse(new RunfilesTreeInUseEvent(PathFragment.create("tool.runfiles")));
+
+    assertThat(module.workerPool.getIdleWorkers()).isEmpty();
   }
 
   private void setupEnvironment(String rootDir) throws IOException, AbruptExitException {

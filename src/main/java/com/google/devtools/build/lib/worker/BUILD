@@ -118,6 +118,7 @@ java_library(
         ":worker_pool_impl",
         ":worker_process_metrics",
         ":worker_spawn_runner",
+        "//src/main/java/com/google/devtools/build/lib/actions:action_events",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_request",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
         "//src/main/java/com/google/devtools/build/lib/events",

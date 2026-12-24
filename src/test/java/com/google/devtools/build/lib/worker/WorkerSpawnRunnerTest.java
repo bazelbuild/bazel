@@ -25,6 +25,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -39,27 +41,35 @@ import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionInputHelper;
+import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.ArtifactRoot;
+import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtocolFormat;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.ResourceManager;
 import com.google.devtools.build.lib.actions.ResourceSet;
+import com.google.devtools.build.lib.actions.RunfilesTree;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnInputs;
 import com.google.devtools.build.lib.actions.SpawnMetrics;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
+import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.clock.JavaClock;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
+import com.google.devtools.build.lib.exec.RunfilesTreeUpdater;
 import com.google.devtools.build.lib.exec.SpawnExecutingEvent;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.local.LocalEnvProvider;
 import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
+import com.google.devtools.build.lib.exec.util.FakeActionInputFileCache;
+import com.google.devtools.build.lib.exec.util.FakeOwner;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
 import com.google.devtools.build.lib.util.io.FileOutErr;
@@ -77,6 +87,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.Semaphore;
+import javax.annotation.Nullable;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -84,6 +95,7 @@ import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
@@ -167,6 +179,44 @@ public class WorkerSpawnRunnerTest {
         .isEqualTo("Action type Javac is not allowed to run locally due to regex filter: none\n");
     verify(context, never()).prefetchInputsAndWait();
     verify(resourceManager, never()).acquireResources(any(), any(), any());
+  }
+
+  /**
+   * On Windows without --windows_enable_symlinks, a runfile that doesn't exist yet when its
+   * runfiles tree is created becomes a junction through which it can't be opened.
+   */
+  @Test
+  public void testExec_prefetchesInputsBeforeUpdatingRunfiles() throws Exception {
+    RunfilesTreeUpdater runfilesTreeUpdater = mock(RunfilesTreeUpdater.class);
+    WorkerSpawnRunner runner =
+        createWorkerSpawnRunner(
+            Options.getDefaults(WorkerOptions.class),
+            Options.getDefaults(LocalExecutionOptions.class),
+            runfilesTreeUpdater);
+    Artifact runfilesTreeArtifact =
+        ActionsTestUtil.createRunfilesArtifact(
+            ArtifactRoot.asDerivedRoot(fs.getPath("/execRoot"), RootType.OUTPUT, "out"),
+            "tool.runfiles");
+    FakeActionInputFileCache inputMetadata = new FakeActionInputFileCache();
+    RunfilesTree runfilesTree = mock(RunfilesTree.class);
+    inputMetadata.putRunfilesTree(runfilesTreeArtifact, runfilesTree);
+    NestedSet<ActionInput> toolFiles =
+        NestedSetBuilder.create(Order.STABLE_ORDER, runfilesTreeArtifact);
+    // Using `thenAnswer` to work around Mockito type capture issues.
+    when(spawn.getToolFiles()).thenAnswer((Answer<NestedSet<ActionInput>>) invocation -> toolFiles);
+    when(spawn.getExecutionInfo()).thenReturn(ImmutableMap.of());
+    when(spawn.getMnemonic()).thenReturn("Mnemonic");
+    when(spawn.getResourceOwner()).thenReturn(new FakeOwner("Mnemonic", "message", "//foo:bar"));
+    when(context.getInputMetadataProvider()).thenReturn(inputMetadata);
+    IOException stop = new IOException("stop after updating the runfiles trees");
+    doThrow(stop).when(runfilesTreeUpdater).updateRunfiles(any());
+
+    IOException e = assertThrows(IOException.class, () -> runner.exec(spawn, context));
+
+    assertThat(e).isSameInstanceAs(stop);
+    InOrder inOrder = inOrder(context, runfilesTreeUpdater);
+    inOrder.verify(context).prefetchInputsAndWait();
+    inOrder.verify(runfilesTreeUpdater).updateRunfiles(ImmutableList.of(runfilesTree));
   }
 
   @Test
@@ -667,6 +717,14 @@ public class WorkerSpawnRunnerTest {
 
   private WorkerSpawnRunner createWorkerSpawnRunner(
       WorkerOptions workerOptions, LocalExecutionOptions localExecutionOptions) {
+    return createWorkerSpawnRunner(
+        workerOptions, localExecutionOptions, /* runfilesTreeUpdater= */ null);
+  }
+
+  private WorkerSpawnRunner createWorkerSpawnRunner(
+      WorkerOptions workerOptions,
+      LocalExecutionOptions localExecutionOptions,
+      @Nullable RunfilesTreeUpdater runfilesTreeUpdater) {
     return new WorkerSpawnRunner(
         fs.getPath("/execRoot"),
         WorkerTestUtils.createTestWorkerPool(worker),
@@ -674,7 +732,7 @@ public class WorkerSpawnRunnerTest {
         localEnvProvider,
         /* binTools= */ null,
         resourceManager,
-        /* runfilesTreeUpdater= */ null,
+        runfilesTreeUpdater,
         workerOptions,
         localExecutionOptions,
         metricsCollector,

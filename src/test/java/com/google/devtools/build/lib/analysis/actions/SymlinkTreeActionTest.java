@@ -69,6 +69,7 @@ public final class SymlinkTreeActionTest extends BuildViewTestCase {
                           ? new Runfiles.Builder().addArtifact(runfile).build()
                           : new Runfiles.Builder().addArtifact(runfile2).build(),
                       outputManifest,
+                      /* treeStamp= */ null,
                       /* repoMappingManifest= */ null,
                       createActionEnvironment(
                           attributesToFlip.contains(RunfilesActionAttributes.FIXED_ENVIRONMENT),
