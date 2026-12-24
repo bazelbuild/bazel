@@ -16,7 +16,6 @@ package com.google.devtools.build.lib.starlarkbuildapi;
 
 import com.google.devtools.build.docgen.annot.DocCategory;
 import com.google.devtools.build.lib.collect.nestedset.Depset;
-import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import java.io.IOException;
 import javax.annotation.Nullable;
 import net.starlark.java.annot.StarlarkBuiltin;
@@ -144,13 +143,16 @@ public interface ActionApi extends StarlarkValue {
       name = "execution_info",
       structField = true,
       doc =
-          "The execution requirements for this action, set for this action specifically. This is a"
-              + " dictionary that maps strings specifying execution info to arbitrary strings."
-              + " This is in order to match the structure of execution info in other parts of the"
-              + " code base; all relevant info is in the keyset. Returns None if this action does"
-              + " not expose execution requirements.",
-      allowReturnNones = true,
-      enableOnlyWithFlag = BuildLanguageOptions.EXPERIMENTAL_GOOGLE_LEGACY_API)
-  @Nullable
-  public Dict<String, String> getExecutionInfoDict();
+          "The execution requirements of this action as an immutable dict. For most requirements"
+              + " only the key matters, not the value. For an action of <a"
+              + " href=\"../builtins/actions.html#run\">ctx.actions.run()</a> or <a"
+              + " href=\"../builtins/actions.html#run_shell\">ctx.actions.run_shell()</a>, these"
+              + " are the <code>execution_requirements</code> with the changes made by"
+              + " <code>--modify_execution_info</code>, and the execution properties of the"
+              + " action. For an action of <a"
+              + " href=\"../builtins/actions.html#write\">ctx.actions.write()</a>, neither the"
+              + " <code>execution_requirements</code> nor these changes are included, except for"
+              + " <code>supports-path-mapping</code> if the content is an <code>Args</code> object"
+              + " and the action uses path mapping.")
+  Dict<String, String> getExecutionInfoDict();
 }

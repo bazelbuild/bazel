@@ -122,6 +122,7 @@ public class StarlarkActionProviderTest extends AnalysisTestCase {
                 toolchain = None,
                 mnemonic = "MyAction0",
                 env = {"foo": "bar", "pet": "puppy"},
+                execution_requirements = {"supports-path-mapping": "1"},
             )
             ctx.actions.run_shell(
                 outputs = [executable, output_file1],
@@ -143,7 +144,6 @@ public class StarlarkActionProviderTest extends AnalysisTestCase {
         )
         """);
 
-    useConfiguration("--experimental_google_legacy_api");
     AnalysisResult analysisResult =
         update(ImmutableList.of("test/aspect.bzl%MyAspect"), "//test:xxx");
 
@@ -171,7 +171,10 @@ public class StarlarkActionProviderTest extends AnalysisTestCase {
 
     Sequence<Dict<String, String>> executionInfo =
         (Sequence<Dict<String, String>>) fooProvider.getValue("execution_info");
-    assertThat(executionInfo).isNotNull();
+    assertThat(executionInfo)
+        .containsExactly(
+            Dict.builder().put("supports-path-mapping", "1").buildImmutable(), Dict.empty())
+        .inOrder();
 
     Sequence<Sequence<Artifact>> inputs =
         (Sequence<Sequence<Artifact>>) fooProvider.getValue("inputs");
