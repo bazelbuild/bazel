@@ -64,6 +64,12 @@ public interface WorkerPool {
   ImmutableSet<Integer> evictWorkers(ImmutableSet<Integer> workerIdsToEvict)
       throws InterruptedException;
 
+  /**
+   * Makes sure that no action that borrows a worker from now on gets a process that exists already.
+   * Destroys the idle workers, and each active one when it is returned. Doesn't shrink the pool.
+   */
+  void retireWorkers();
+
   /** Returns the idle workers in the pool (note that these workers can still become active). */
   ImmutableSet<Integer> getIdleWorkers() throws InterruptedException;
 

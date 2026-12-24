@@ -107,6 +107,13 @@ public class WorkerPoolImpl implements WorkerPool {
   }
 
   @Override
+  public void retireWorkers() {
+    for (WorkerKeyPool pool : pools.values()) {
+      pool.retireWorkers();
+    }
+  }
+
+  @Override
   public ImmutableSet<Integer> getIdleWorkers() throws InterruptedException {
     return pools.values().stream()
         .flatMap(p -> p.getIdleWorkers().stream())
@@ -218,6 +225,9 @@ public class WorkerPoolImpl implements WorkerPool {
 
     private final Set<Worker> activeSet = new HashSet<>();
 
+    /** The active workers that are destroyed when they are returned, without shrinking the pool. */
+    private final Set<Worker> retiredWorkers = new HashSet<>();
+
     public WorkerKeyPool(WorkerKey key, int max) {
       this.key = key;
       this.max = max;
@@ -239,6 +249,21 @@ public class WorkerPoolImpl implements WorkerPool {
         }
       }
       return evictedWorkerIds;
+    }
+
+    private synchronized void retireWorkers() {
+      for (Worker worker : idleWorkers) {
+        invalidateWorker(worker, /* shouldShrinkPool= */ false);
+        logger.atInfo().log(
+            "Destroyed idle %s worker (id %d, key hash %d).",
+            worker.getWorkerKey().getMnemonic(),
+            worker.getWorkerId(),
+            worker.getWorkerKey().hashCode());
+      }
+      for (Worker worker : activeSet) {
+        worker.retire();
+        retiredWorkers.add(worker);
+      }
     }
 
     private synchronized int getNumActive() {
@@ -300,7 +325,9 @@ public class WorkerPoolImpl implements WorkerPool {
         worker = factory.create(key);
       }
 
-      activeSet.add(worker);
+      synchronized (this) {
+        activeSet.add(worker);
+      }
       return worker;
     }
 
@@ -347,8 +374,10 @@ public class WorkerPoolImpl implements WorkerPool {
                 worker.getWorkerKey().getMnemonic(), worker.getWorkerId()));
       }
 
+      boolean retired = retiredWorkers.remove(worker);
+
       // We don't want to shrink the pool to 0.
-      if (shouldShrinkPool && getEffectiveMax() > 1) {
+      if (shouldShrinkPool && !retired && getEffectiveMax() > 1) {
         // When shrinking, there is no effective change in the availability, so there is no need to
         // signal a waiting thread to proceed.
         acquired.decrementAndGet();

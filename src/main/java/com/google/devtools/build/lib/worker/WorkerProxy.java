@@ -78,9 +78,15 @@ class WorkerProxy extends Worker {
   }
 
   @Override
+  void retire() {
+    super.retire();
+    WorkerMultiplexerManager.retireInstance(workerKey, workerMultiplexer);
+  }
+
+  @Override
   synchronized void destroy() {
     try {
-      WorkerMultiplexerManager.removeInstance(workerKey);
+      WorkerMultiplexerManager.removeInstance(workerKey, workerMultiplexer);
     } catch (UserExecException e) {
       logger.atWarning().withCause(e).log("Exception");
     }
