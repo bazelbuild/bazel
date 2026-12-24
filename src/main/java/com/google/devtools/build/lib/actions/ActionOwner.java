@@ -144,6 +144,15 @@ public abstract class ActionOwner {
   }
 
   /**
+   * Returns the platform that the output directory of the configuration for this {@link ActionOwner}
+   * is named after, or null if it isn't named after a single platform.
+   */
+  @Nullable
+  public final Label getPlatformInOutputDirectoryName() {
+    return getBuildConfigurationInfo().getPlatformInOutputDirectoryName();
+  }
+
+  /**
    * Returns the short cache key for the configuration for this {@link ActionOwner}.
    *
    * <p>Special action owners that are not targets can return any string here. If the underlying
