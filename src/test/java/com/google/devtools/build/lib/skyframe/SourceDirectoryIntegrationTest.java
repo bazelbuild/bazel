@@ -29,7 +29,6 @@ import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import org.junit.Before;
-import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -203,7 +202,6 @@ public final class SourceDirectoryIntegrationTest extends BuildIntegrationTestCa
   }
 
   @Test
-  @Ignore("TODO(#25834)")
   public void emptyDirReplacedWithIdenticalSymlink_doesNotInvalidateAction() throws Exception {
     Path dir = sourceDir.getRelative("subdir/nested2");
     dir.delete();

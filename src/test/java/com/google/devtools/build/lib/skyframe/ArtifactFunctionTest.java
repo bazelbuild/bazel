@@ -160,6 +160,52 @@ public class ArtifactFunctionTest extends ArtifactFunctionTestCase {
   }
 
   @Test
+  public void sourceDirectoriesWithSameContents_haveEqualMetadata() throws Throwable {
+    writeFile(root.getRelative("first/dir/sub/file"), "content");
+    root.getRelative("first/dir/empty").createDirectoryAndParents();
+    writeFile(root.getRelative("second/dir/sub/file"), "content");
+    root.getRelative("second/dir/empty").createDirectoryAndParents();
+
+    assertThat(evaluateArtifactValue(createSourceArtifact("first/dir")))
+        .isEqualTo(evaluateArtifactValue(createSourceArtifact("second/dir")));
+  }
+
+  @Test
+  public void sourceDirectoryAndItsOnlySubdirectory_haveDifferentMetadata() throws Throwable {
+    writeFile(root.getRelative("dir/sub/file"), "content");
+
+    assertThat(evaluateArtifactValue(createSourceArtifact("dir")))
+        .isNotEqualTo(evaluateArtifactValue(createSourceArtifact("dir/sub")));
+  }
+
+  @Test
+  public void sourceDirectoriesWithSymlinksToDirectoriesWithSameContents_haveEqualMetadata()
+      throws Throwable {
+    for (String prefix : ImmutableList.of("first", "second")) {
+      writeFile(root.getRelative(prefix + "/real/file"), "content");
+      root.getRelative(prefix + "/real/empty").createDirectoryAndParents();
+      root.getRelative(prefix + "/dir").createDirectoryAndParents();
+      root.getRelative(prefix + "/dir/link").createSymbolicLink(PathFragment.create("../real"));
+    }
+
+    assertThat(evaluateArtifactValue(createSourceArtifact("first/dir")))
+        .isEqualTo(evaluateArtifactValue(createSourceArtifact("second/dir")));
+  }
+
+  @Test
+  public void sourceDirectoriesWithFileAndSymlinkToEmptyDirectory_haveDifferentMetadata()
+      throws Throwable {
+    root.getRelative("first/empty").createDirectoryAndParents();
+    root.getRelative("first/dir").createDirectoryAndParents();
+    root.getRelative("first/dir/x").createSymbolicLink(PathFragment.create("../empty"));
+    // The digest of a file with these contents equals the one of a symlink to an empty directory.
+    writeFile(root.getRelative("second/dir/x"), "DirectoryFileStateValue");
+
+    assertThat(evaluateArtifactValue(createSourceArtifact("first/dir")))
+        .isNotEqualTo(evaluateArtifactValue(createSourceArtifact("second/dir")));
+  }
+
+  @Test
   public void testActionTreeArtifactOutput() throws Throwable {
     TreeArtifact artifact = createDerivedTreeArtifactWithAction("treeArtifact");
     TreeFileArtifact treeFileArtifact1 = createFakeTreeFileArtifact(artifact, "child1", "hello1");
