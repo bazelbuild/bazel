@@ -90,6 +90,12 @@ public abstract sealed class StarlarkDefinedConfigTransition implements Configur
   private final ImmutableMap<Label, String> outputsCanonicalizedToGiven;
   final Label parentLabel;
   private final Location location;
+
+  /**
+   * Resolves the labels that the transition is declared with, and those it returns as values of
+   * settings. Equal strings can be different labels in another package or repository, so equality
+   * of transitions has to include this.
+   */
   private final Label.PackageContext packageContext;
 
   // The values in this cache should always be instances of StarlarkTransition, but referencing that
@@ -326,7 +332,8 @@ public abstract sealed class StarlarkDefinedConfigTransition implements Configur
           location,
           disallowedOptions);
       this.changedSettings = changedSettings;
-      this.hashCode = HashCodes.hashObjects(getInputs(), getOutputs(), changedSettings);
+      this.hashCode =
+          HashCodes.hashObjects(getPackageContext(), getInputs(), getOutputs(), changedSettings);
     }
 
     @Override
@@ -363,7 +370,8 @@ public abstract sealed class StarlarkDefinedConfigTransition implements Configur
       if (object instanceof AnalysisTestTransition otherTransition) {
         return Objects.equals(otherTransition.getInputs(), this.getInputs())
             && Objects.equals(otherTransition.getOutputs(), this.getOutputs())
-            && Objects.equals(otherTransition.changedSettings, this.changedSettings);
+            && Objects.equals(otherTransition.changedSettings, this.changedSettings)
+            && Objects.equals(otherTransition.getPackageContext(), this.getPackageContext());
       }
       return false;
     }
@@ -395,7 +403,7 @@ public abstract sealed class StarlarkDefinedConfigTransition implements Configur
       this.impl = impl;
       this.semantics = semantics;
       this.repoMapping = repoMapping;
-      this.hashCode = HashCodes.hashObjects(getInputs(), getOutputs(), impl);
+      this.hashCode = HashCodes.hashObjects(getPackageContext(), getInputs(), getOutputs(), impl);
     }
 
     @Override
@@ -741,7 +749,8 @@ public abstract sealed class StarlarkDefinedConfigTransition implements Configur
       if (object instanceof RegularTransition otherTransition) {
         return Objects.equals(otherTransition.getInputs(), this.getInputs())
             && Objects.equals(otherTransition.getOutputs(), this.getOutputs())
-            && Objects.equals(otherTransition.impl, this.impl);
+            && Objects.equals(otherTransition.impl, this.impl)
+            && Objects.equals(otherTransition.getPackageContext(), this.getPackageContext());
       }
       return false;
     }

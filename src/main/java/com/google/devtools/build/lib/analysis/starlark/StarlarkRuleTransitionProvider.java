@@ -36,7 +36,7 @@ import com.google.devtools.build.lib.packages.ConfiguredAttributeMapper;
 import com.google.devtools.build.lib.packages.RawAttributeMapper;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.RuleTransitionData;
-import com.google.devtools.build.lib.packages.StructImpl;
+import com.google.devtools.build.lib.packages.StarlarkInfo;
 import com.google.devtools.build.lib.packages.StructProvider;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -119,7 +119,7 @@ public final class StarlarkRuleTransitionProvider implements TransitionFactory<R
       attributes.put(attribute.getPublicName(), Attribute.valueToStarlark(val));
     }
 
-    StructImpl attrObject =
+    StarlarkInfo attrObject =
         StructProvider.STRUCT.create(
             attributes,
             "No attribute '%s'. Either this attribute does not exist for this rule or the attribute"
@@ -204,10 +204,10 @@ public final class StarlarkRuleTransitionProvider implements TransitionFactory<R
   /** The actual transition used by the rule. */
   private final class FunctionPatchTransition extends StarlarkTransition
       implements PatchTransition {
-    private final StructImpl attrObject;
+    private final StarlarkInfo attrObject;
     private final int hashCode;
 
-    private FunctionPatchTransition(StructImpl attrObject) {
+    private FunctionPatchTransition(StarlarkInfo attrObject) {
       super(starlarkDefinedConfigTransition);
       this.attrObject = attrObject;
       this.hashCode = Objects.hash(attrObject, super.hashCode());
@@ -261,7 +261,7 @@ public final class StarlarkRuleTransitionProvider implements TransitionFactory<R
       if (!(object instanceof FunctionPatchTransition other)) {
         return false;
       }
-      return Objects.equals(attrObject, other.attrObject) && super.equals(other);
+      return super.equals(other) && lookTheSame(attrObject, other.attrObject);
     }
 
     @Override

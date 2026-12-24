@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.analysis.config.StarlarkDefinedConfigTransi
 import com.google.devtools.build.lib.analysis.config.transitions.ConfigurationTransition;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
+import com.google.devtools.build.lib.packages.StarlarkInfo;
 import com.google.devtools.build.lib.packages.Type;
 import com.google.devtools.build.lib.packages.Type.ConversionException;
 import java.util.ArrayList;
@@ -77,6 +78,31 @@ public abstract class StarlarkTransition implements ConfigurationTransition {
   public StarlarkTransition withAdditionalScopeDetails(
       StarlarkBuildSettingsDetailsValue scopeDetails) {
     return this;
+  }
+
+  /**
+   * Returns whether {@code a} and {@code b}, the attributes of two targets, look the same to a
+   * transition function.
+   *
+   * <p>This is stricter than their equality only for dicts, which are equal in any order although a
+   * function can iterate over them. No attribute type has dicts inside other values, so only the
+   * attributes themselves are checked.
+   */
+  static boolean lookTheSame(StarlarkInfo a, StarlarkInfo b) {
+    if (a == b) {
+      return true;
+    }
+    if (!a.equals(b)) {
+      return false;
+    }
+    for (String name : a.getFieldNames()) {
+      if (a.getValue(name) instanceof Map<?, ?> aDict
+          && b.getValue(name) instanceof Map<?, ?> bDict
+          && !Iterables.elementsEqual(aDict.keySet(), bDict.keySet())) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // Get the inputs of the starlark transition as a set of canonicalized Labels.
