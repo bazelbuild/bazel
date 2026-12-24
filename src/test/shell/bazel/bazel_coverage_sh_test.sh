@@ -587,4 +587,76 @@ EOF
   expect_log "processes: [0-9]* disk cache hit, [0-9]* internal\.$"
 }
 
+# The report action doesn't run if one of the tests can't be built. Its output is then missing or
+# left over from an earlier build.
+function test_bep_has_combined_report_only_if_it_was_built() {
+  add_rules_shell "MODULE.bazel"
+  mkdir -p tests
+  cat <<'EOF' > tests/BUILD
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "good",
+    srcs = ["test.sh"],
+)
+
+sh_test(
+    name = "sometimes_broken",
+    srcs = ["test.sh"],
+    data = [":gen"],
+)
+
+genrule(
+    name = "gen",
+    srcs = ["in.txt"],
+    outs = ["out.txt"],
+    cmd = "grep good $< > $@",
+)
+EOF
+  cat <<'EOF' > tests/test.sh
+#!/usr/bin/env bash
+cat <<LCOV > "$COVERAGE_DIR/test.dat"
+SF:tests/test.sh
+DA:1,1
+end_of_record
+LCOV
+EOF
+  chmod +x tests/test.sh
+
+  function run_coverage() {
+    bazel coverage --combined_report=lcov --keep_going --build_event_text_file=bep.txt \
+      "$@" //tests/... &>$TEST_log
+  }
+
+  echo bad > tests/in.txt
+  run_coverage && fail "Coverage succeeded without a report"
+  assert_contains 'last_message: true' bep.txt
+  assert_not_contains '"coverage_report.lcov"' bep.txt
+
+  echo good > tests/in.txt
+  run_coverage || fail "Coverage failed"
+  assert_contains '"coverage_report.lcov"' bep.txt
+  assert_contains '"baseline_report.lcov"' bep.txt
+
+  # Nothing has changed, so the report from the previous build is still valid.
+  run_coverage || fail "Coverage failed without changes"
+  assert_contains '"coverage_report.lcov"' bep.txt
+  assert_contains '"baseline_report.lcov"' bep.txt
+
+  echo bad > tests/in.txt
+  run_coverage && fail "Coverage succeeded without a new report"
+  assert_contains 'last_message: true' bep.txt
+  assert_not_contains '"coverage_report.lcov"' bep.txt
+
+  # These commands start with a new graph.
+  run_coverage --notrack_incremental_state && fail "Coverage succeeded without a new report"
+  assert_contains 'last_message: true' bep.txt
+  assert_not_contains '"coverage_report.lcov"' bep.txt
+
+  echo good > tests/in.txt
+  run_coverage --notrack_incremental_state || fail "Coverage failed with a new graph"
+  assert_contains '"coverage_report.lcov"' bep.txt
+  assert_contains '"baseline_report.lcov"' bep.txt
+}
+
 run_suite "test tests"
