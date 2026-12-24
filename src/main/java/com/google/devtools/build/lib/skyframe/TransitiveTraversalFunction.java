@@ -14,7 +14,6 @@
 package com.google.devtools.build.lib.skyframe;
 
 import com.google.common.base.Preconditions;
-import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.packages.AdvertisedProviderSet;
@@ -77,9 +76,6 @@ public class TransitiveTraversalFunction
         continue;
       }
       if (transitiveTraversalValue == null) {
-        BugReport.sendBugReport(
-            new IllegalStateException(
-                "TransitiveTargetValue " + skyKey + " was missing, this should never happen"));
         continue;
       }
       String errorMessage = transitiveTraversalValue.getErrorMessage();
