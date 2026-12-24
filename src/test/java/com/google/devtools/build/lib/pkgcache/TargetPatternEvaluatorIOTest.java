@@ -90,6 +90,27 @@ public class TargetPatternEvaluatorIOTest extends AbstractTargetPatternEvaluator
     };
   }
 
+  @Test
+  public void wildcardConflictCheckDoesNotStatMissingTarget() throws Exception {
+    scratch.file("pkg/BUILD", "filegroup(name = 'files')");
+    scratch.file("literal/BUILD", "filegroup(name = 'all')", "filegroup(name = 'other')");
+    PathFragment missingTarget = scratch.resolve("pkg/all").asFragment();
+    transformer =
+        new Transformer() {
+          @Override
+          @Nullable
+          public FileStatus stat(
+              @Nullable FileStatus stat, PathFragment path, boolean followSymlinks) {
+            assertThat(path).isNotEqualTo(missingTarget);
+            return stat;
+          }
+        };
+
+    assertThat(parseListKeepGoing("//pkg:all", "//literal:all").getFirst())
+        .containsExactlyElementsIn(labels("//pkg:files", "//literal:all"));
+    assertContainsEvent("The target pattern '//literal:all' is ambiguous");
+  }
+
   /**
    * Tests that a child with an inconsistent stat (first a directory, then not) is handled properly.
    * Even keep-going mode aborts eagerly in the face of inconsistent stats.
