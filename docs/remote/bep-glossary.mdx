@@ -35,6 +35,27 @@ BEP contains an event like the following:
 }
 ```
 
+A package that can't be loaded, or is loaded with errors, is also reported with
+an `Aborted` event, even in commands that don't build anything, such as `query`.
+With `--keep_going`, there is one for each such package; otherwise, Bazel stops
+early and reports at least the first failure. There is no such event for packages
+that load without errors, or for packages that Bazel loads only to resolve
+Starlark flags on the command line:
+
+```json
+{
+  "id": {
+    "package": {
+      "name": "//foo/bar"
+    }
+  },
+  "aborted": {
+    "reason": "LOADING_FAILURE",
+    "description": "no such package 'foo/bar': ..."
+  }
+}
+```
+
 ## ActionExecuted {#actionexecuted}
 
 Provides details about the execution of a specific
