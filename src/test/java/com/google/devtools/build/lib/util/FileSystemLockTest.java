@@ -20,6 +20,7 @@ import com.google.devtools.build.lib.testutil.ExternalFileSystemLock;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.FileSystemLock.LockAlreadyHeldException;
 import com.google.devtools.build.lib.util.FileSystemLock.LockMode;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
@@ -155,6 +156,52 @@ public final class FileSystemLockTest {
           assertThrows(
               IOException.class, () -> ExternalFileSystemLock.getExclusive(lockPath).close());
       assertThat(e).hasMessageThat().contains("external helper process failed");
+    }
+  }
+
+  @Test
+  public void deleteLockFile_marksDeletedFile() throws Exception {
+    try (var lock = FileSystemLock.tryGet(lockPath, LockMode.EXCLUSIVE)) {
+      assertThat(lock.isLockFileDeleted()).isFalse();
+
+      lock.deleteLockFile();
+
+      assertThat(lockPath.exists()).isFalse();
+      // As seen by a process that opened the file before it was deleted and locks it afterwards.
+      assertThat(lock.isLockFileDeleted()).isTrue();
+    }
+    try (var lock = FileSystemLock.tryGet(lockPath, LockMode.SHARED)) {
+      assertThat(lock.isLockFileDeleted()).isFalse();
+    }
+  }
+
+  @Test
+  public void deleteLockFile_interrupted_marksDeletedFileAndKeepsInterrupt() throws Exception {
+    try (var lock = FileSystemLock.tryGet(lockPath, LockMode.EXCLUSIVE)) {
+      // Any I/O on an interruptible channel while the thread is interrupted closes the channel, and
+      // with it the lock, and throws ClosedByInterruptException.
+      Thread.currentThread().interrupt();
+      try {
+        lock.deleteLockFile();
+        assertThat(lock.isLockFileDeleted()).isTrue();
+        assertThat(Thread.currentThread().isInterrupted()).isTrue();
+      } finally {
+        Thread.interrupted();
+      }
+      assertThat(lockPath.exists()).isFalse();
+    }
+  }
+
+  @Test
+  public void tryGet_shared_readOnlyLockFile() throws Exception {
+    lockPath.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.touchFile(lockPath);
+    // E.g. created by another user in a cache shared by several users.
+    lockPath.setWritable(false);
+
+    try (var lock = FileSystemLock.tryGet(lockPath, LockMode.SHARED)) {
+      assertThat(lock.isShared()).isTrue();
+      assertThat(lock.isLockFileDeleted()).isFalse();
     }
   }
 
