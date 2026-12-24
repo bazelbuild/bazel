@@ -364,15 +364,15 @@ EOF
   fi
 }
 
-# Returns 0 on macOS if an IPv6 default route is present according to netstat.
+# Returns 0 if this machine has a route to global IPv6 addresses.
+#
+# `netstat -rn` isn't enough to tell: macOS lists a default route for each
+# tunnel interface (utun0, ...), even on a machine without IPv6. The kernel
+# doesn't use those routes for connections that aren't bound to the interface,
+# so connecting fails with "No route to host".
 function has_ipv6_default_route() {
-  if ! is_darwin; then
-    return 1
-  fi
-  if netstat -rn -f inet6 2>/dev/null | grep -q '^default'; then
-    return 0
-  fi
-  return 1
+  # Connecting a UDP socket only looks up the route. It sends nothing.
+  (exec 3<>/dev/udp/2001:4860:4860::8888/53) 2>/dev/null
 }
 
 function enable_disk_cache() {
