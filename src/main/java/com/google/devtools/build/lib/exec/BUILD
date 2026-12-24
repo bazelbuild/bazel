@@ -446,6 +446,7 @@ java_library(
         ":spawn_exec_exception",
         ":spawn_strategy_resolver",
         ":standalone_test_result",
+        ":test_log_xml_writer",
         ":test_policy",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:action_input",
@@ -550,6 +551,16 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//third_party/java/guava:collect",
+    ],
+)
+
+java_library(
+    name = "test_log_xml_writer",
+    srcs = ["TestLogXmlWriter.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/protobuf:test_status_java_proto",
     ],
 )
 

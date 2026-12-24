@@ -1654,8 +1654,9 @@ EOF
     --remote_executor=grpc://localhost:${worker_port} \
     --remote_download_minimal \
     //a:test0 >& $TEST_log || fail "Failed to test"
-  # 2 remote spawns: 1 for executing the test, 1 for generating the test.xml
-  expect_log "2 processes:.* 2 remote"
+  # only 1 remote spawn: Bazel generates the test.xml from the test.log itself
+  expect_log "2 processes:.* 1 internal, 1 remote"
+  assert_contains "Hello" bazel-testlogs/a/test0/test.xml
 
   bazel test \
     --remote_executor=grpc://localhost:${worker_port} \
