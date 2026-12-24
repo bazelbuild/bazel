@@ -118,7 +118,7 @@ public class SandboxStash {
       SandboxOutputs outputs,
       Label target) {
     try {
-      if (isTestXmlGenerationOrCoverageSpawn(mnemonic, outputs)) {
+      if (isCoverageSpawn(mnemonic, outputs)) {
         return null;
       }
 
@@ -229,7 +229,7 @@ public class SandboxStash {
     Path sandboxes = instance.getSandboxStashDir(mnemonic, path.getFileSystem());
     try {
       if (sandboxes == null
-          || isTestXmlGenerationOrCoverageSpawn(mnemonic, outputs)
+          || isCoverageSpawn(mnemonic, outputs)
           || !path.exists()) {
         return;
       }
@@ -520,17 +520,15 @@ public class SandboxStash {
   }
 
   /**
-   * Test actions are split in two spawns. The first one runs the test and the second generates the
-   * XML output from the test log. We do not want the second spawn to reuse the stash because it
-   * doesn't contain the inputs needed to run the test; if it reused it, it would be expensive in
-   * two ways: it would have to clean up all the inputs, and it would destroy a valid stash that a
-   * different test could potentially use. If we are running coverage, there might be a third spawn
-   * for coverage where we apply the same reasoning.
+   * If we are running coverage, a test action may have a second spawn that postprocesses the
+   * coverage data. We do not want it to reuse the stash because it doesn't contain the inputs
+   * needed to run the test; if it reused it, it would be expensive in two ways: it would have to
+   * clean up all the inputs, and it would destroy a valid stash that a different test could
+   * potentially use.
    *
-   * <p>We identify the second and third spawn because they have a single output.
+   * <p>We identify the second spawn because it has a single output.
    */
-  private static boolean isTestXmlGenerationOrCoverageSpawn(
-      String mnemonic, SandboxOutputs outputs) {
+  private static boolean isCoverageSpawn(String mnemonic, SandboxOutputs outputs) {
     return isTestAction(mnemonic) && outputs.files().size() == 1;
   }
 

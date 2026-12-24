@@ -84,11 +84,6 @@ filegroup(
     srcs = ["test-setup.sh"],
 )
 
-filegroup(
-    name = "test_xml_generator",
-    srcs = ["generate-xml.sh"],
-)
-
 sh_binary(
     name = "collect_coverage",
     srcs = ["collect_coverage.sh"],
@@ -122,17 +117,6 @@ filegroup(
     # See https://github.com/bazelbuild/bazel/issues/5508
     srcs = select({
         "@bazel_tools//src/conditions:windows": ["tw.exe"],
-        "//conditions:default": ["dummy.sh"],
-    }),
-)
-
-filegroup(
-    name = "xml_writer",
-    # "xml" is the Windows-native test XML writer. It has a short name because
-    # paths have short limits on Windows.
-    # On other platforms this binary is a no-op.
-    srcs = select({
-        "@bazel_tools//src/conditions:windows": ["xml.exe"],
         "//conditions:default": ["dummy.sh"],
     }),
 )
