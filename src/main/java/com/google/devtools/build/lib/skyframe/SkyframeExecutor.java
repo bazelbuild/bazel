@@ -342,6 +342,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   protected final FileSystem fileSystem;
   protected final BlazeDirectories directories;
   final ExternalFilesHelper externalFilesHelper;
+  @Nullable private Path previousRepoContentsCachePath;
   protected final BugReporter bugReporter;
 
   /**
@@ -4060,6 +4061,29 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
         });
   }
 
+  private void invalidateMissingRepoContentsCacheDirs() {
+    Path cache = getRepoContentsCachePath();
+    if (cache != null && !cache.equals(previousRepoContentsCachePath)) {
+      // While this cache was disabled or another cache was in use, external file checking
+      // could have injected a negative lookup for the cache root or a hash directory.
+      // Once active, these directories are excluded from diffing. Let Skyframe read them
+      // again after the repository rule recreates them.
+      recordingDiffer.invalidate(
+          memoizingEvaluator.getInMemoryGraph().getAllNodeEntries().parallelStream()
+              .filter(
+                  entry ->
+                      entry.getKey() instanceof RootedPath path
+                          && entry.isDone()
+                          && Objects.equals(
+                              entry.getValue(), FileStateValue.NONEXISTENT_FILE_STATE_NODE)
+                          && (cache.equals(path.asPath())
+                              || cache.equals(path.asPath().getParentDirectory())))
+              .map(InMemoryNodeEntry::getKey)
+              .collect(toImmutableList()));
+    }
+    previousRepoContentsCachePath = cache;
+  }
+
   @CanIgnoreReturnValue
   @Nullable
   protected WorkspaceInfoFromDiff handleDiffs(
@@ -4078,6 +4102,8 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     Path workspacePath = directories.getWorkspace();
     EvaluationResult<SkyValue> evaluationResult =
         evaluateSkyKeys(eventHandler, ImmutableList.of(IgnoredSubdirectoriesValue.key()));
+    // The initial evaluation applies any filesystem values queued by the previous command.
+    invalidateMissingRepoContentsCacheDirs();
     IgnoredSubdirectoriesValue ignoredSubdirectoriesValue =
         (IgnoredSubdirectoriesValue) evaluationResult.get(IgnoredSubdirectoriesValue.key());
 

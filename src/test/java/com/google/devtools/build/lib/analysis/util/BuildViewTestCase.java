@@ -344,6 +344,7 @@ public abstract class BuildViewTestCase extends FoundationTestCase {
             .setSyscallCache(SyscallCache.NO_CACHE)
             .setDiffAwarenessFactories(diffAwarenessFactories)
             .allowExternalRepositories(allowExternalRepositories())
+            .setRepoContentsCachePathSupplier(this::getRepoContentsCachePath)
             .setGlobUnderSingleDep(globUnderSingleDep)
             .build();
     if (usesInliningBzlLoadFunction()) {
@@ -379,6 +380,12 @@ public abstract class BuildViewTestCase extends FoundationTestCase {
   protected final PathPackageLocator createPackageLocator() {
     return new PathPackageLocator(
         outputBase, ImmutableList.of(root), BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY);
+  }
+
+  @Nullable
+  @ForOverride
+  protected Path getRepoContentsCachePath() {
+    return null;
   }
 
   @ForOverride
