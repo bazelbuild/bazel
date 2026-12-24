@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.remote.grpc;
 
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -25,6 +26,7 @@ import io.reactivex.rxjava3.core.Single;
 import io.reactivex.rxjava3.observers.TestObserver;
 import io.reactivex.rxjava3.plugins.RxJavaPlugins;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -203,6 +205,49 @@ public class DynamicConnectionPoolTest {
 
     TestObserver<SharedConnection> observer = pool.create().test();
 
+    observer
+        .assertError(IllegalStateException.class)
+        .assertError(e -> e.getMessage().contains("closed"));
+  }
+
+  @Test
+  public void closePool_whileConnectionIsCreated_noNewConnectionAllowed() throws Exception {
+    DynamicConnectionPool pool = new DynamicConnectionPool(connectionFactory, 1);
+    TestObserver<SharedConnection> observer = new TestObserver<>();
+    Thread creation = new Thread(() -> pool.create().subscribe(observer));
+    synchronized (pool) {
+      creation.start();
+      while (creation.getState() != Thread.State.BLOCKED) {
+        Thread.onSpinWait();
+      }
+      pool.close();
+    }
+    creation.join();
+
+    observer
+        .assertError(IllegalStateException.class)
+        .assertError(e -> e.getMessage().contains("closed"));
+  }
+
+  @Test
+  public void closePool_whileConnectionTerminates_createDoesNotBlock() throws Exception {
+    DynamicConnectionPool pool = new DynamicConnectionPool(connectionFactory, 1);
+    pool.create().test().assertComplete();
+    TestObserver<SharedConnection> observer = new TestObserver<>();
+    AtomicBoolean blocked = new AtomicBoolean(false);
+    doAnswer(
+            invocation -> {
+              Thread creation = new Thread(() -> pool.create().subscribe(observer));
+              creation.start();
+              blocked.set(!creation.join(Duration.ofSeconds(10)));
+              return null;
+            })
+        .when(connection0)
+        .close();
+
+    pool.close();
+
+    assertThat(blocked.get()).isFalse();
     observer
         .assertError(IllegalStateException.class)
         .assertError(e -> e.getMessage().contains("closed"));

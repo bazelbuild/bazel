@@ -147,6 +147,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/remote:client_api_version",
         "//src/main/java/com/google/devtools/build/lib/remote:combined_cache",
         "//src/main/java/com/google/devtools/build/lib/remote:combined_cache_client_factory",
+        "//src/main/java/com/google/devtools/build/lib/remote:google_channel_connection_factory",
         "//src/main/java/com/google/devtools/build/lib/remote:grpc_cache_client",
         "//src/main/java/com/google/devtools/build/lib/remote:grpc_remote_executor",
         "//src/main/java/com/google/devtools/build/lib/remote:live_output_streamer",
