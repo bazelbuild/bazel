@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.actions;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -55,6 +56,8 @@ import java.util.Collection;
 import java.util.NoSuchElementException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
@@ -708,6 +711,56 @@ public final class ResourceManagerTest {
   }
 
   @Test
+  public void acquireResources_workerFailsToStart_keepsNoResources() throws Exception {
+    WorkerPool workerPool = mock(WorkerPool.class);
+    when(workerPool.hasAvailableQuota(any())).thenReturn(true);
+    when(workerPool.borrowWorker(any())).thenThrow(new IOException("failed to start"));
+    manager.setWorkerPool(workerPool);
+
+    assertThrows(
+        IOException.class,
+        () -> acquire(/* ram= */ 100, /* cpu= */ 1, /* tests= */ 1, /* mnemonic= */ "dummy"));
+
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void waitingRequest_workerFailsToStart_failsAloneAndLetsOthersGoOn() throws Exception {
+    WorkerPool workerPool = mock(WorkerPool.class);
+    when(workerPool.hasAvailableQuota(any())).thenReturn(true);
+    when(workerPool.borrowWorker(any())).thenThrow(new IOException("failed to start"));
+    manager.setWorkerPool(workerPool);
+    ResourceHandle running = acquire(/* ram= */ 0, /* cpu= */ 1, /* tests= */ 0);
+    TestThread failing =
+        new TestThread(
+            () -> {
+              IOException e =
+                  assertThrows(
+                      IOException.class,
+                      () -> acquire(/* ram= */ 0, /* cpu= */ 1, /* tests= */ 0, "dummy"));
+              assertThat(e).hasMessageThat().isEqualTo("failed to start");
+              assertThat(manager.threadHasResources()).isFalse();
+            });
+    failing.start();
+    while (manager.getWaitCount() < 1) {
+      Thread.yield();
+    }
+    TestThread next =
+        new TestThread(() -> release(acquire(/* ram= */ 0, /* cpu= */ 1, /* tests= */ 0)));
+    next.start();
+    while (manager.getWaitCount() < 2) {
+      Thread.yield();
+    }
+
+    // Doesn't throw: the worker is none of the business of this action.
+    release(running);
+
+    failing.joinAndAssertState(10000);
+    next.joinAndAssertState(10000);
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
   public void testInvalidateAndClose() throws IOException, InterruptedException, ExecException {
     ResourceHandle handle;
     verify(workerStatus, times(0)).maybeUpdateStatus(any());
@@ -1042,6 +1095,607 @@ public final class ResourceManagerTest {
     // Can't allocate because there is a hard limit x3 total CPU number.
     AssertionError e = assertThrows(AssertionError.class, () -> thread4.joinAndAssertState(1000));
     assertThat(e).hasCauseThat().hasMessageThat().contains("is still alive");
+  }
+
+  /** A request made on its own thread, so that the test can go on when it has to wait. */
+  private final class AsyncRequest {
+    private final FutureTask<ResourceHandle> acquisition;
+    private final Thread thread;
+
+    AsyncRequest(double ram, double cpu) {
+      this(ResourceSet.createWithRamCpu(ram, cpu));
+    }
+
+    AsyncRequest(ResourceSet resources) {
+      this(resources, ResourcePriority.LOCAL);
+    }
+
+    AsyncRequest(ResourceSet resources, ResourcePriority priority) {
+      acquisition =
+          new FutureTask<>(() -> manager.acquireResources(resourceOwner, resources, priority));
+      thread = new Thread(acquisition);
+      thread.start();
+    }
+
+    /**
+     * Returns whether the request has its resources, once it has them or waits for them.
+     *
+     * @param waitCountIfBlocked how many requests wait if this one does
+     */
+    @SuppressWarnings("ThreadPriorityCheck")
+    boolean isGranted(int waitCountIfBlocked) {
+      while (!acquisition.isDone() && manager.getWaitCount() != waitCountIfBlocked) {
+        Thread.yield();
+      }
+      return acquisition.isDone();
+    }
+
+    void release() throws Exception {
+      ResourceHandle handle =
+          acquisition.get(TestUtils.WAIT_TIMEOUT_MILLISECONDS, TimeUnit.MILLISECONDS);
+      manager.acquireResourceOwnership();
+      handle.close();
+    }
+
+    void interrupt() {
+      thread.interrupt();
+      assertThat(failure()).isInstanceOf(InterruptedException.class);
+    }
+
+    Throwable failure() {
+      return assertThrows(
+              ExecutionException.class,
+              () -> acquisition.get(TestUtils.WAIT_TIMEOUT_MILLISECONDS, TimeUnit.MILLISECONDS))
+          .getCause();
+    }
+  }
+
+  private void preventStarvationWithTwoCpus() {
+    manager.setAvailableResources(
+        ResourceSet.create(
+            ImmutableMap.of(ResourceSet.MEMORY, 1000.0, ResourceSet.CPU, 2.0, "gpu", 1.0),
+            /* localTestCount= */ 1));
+    manager.setPreventLocalStarvation(true);
+  }
+
+  private static ImmutableMap<String, Double> cpus(double cpu) {
+    return ImmutableMap.of(ResourceSet.CPU, cpu);
+  }
+
+  @Test
+  public void preventStarvation_wideRequestIsNotPassedForItsResource() throws Exception {
+    preventStarvationWithTwoCpus();
+    AsyncRequest first = new AsyncRequest(0, 1);
+    AsyncRequest second = new AsyncRequest(0, 1);
+    assertThat(first.isGranted(1)).isTrue();
+    assertThat(second.isGranted(1)).isTrue();
+    AsyncRequest wide = new AsyncRequest(0, 2);
+    assertThat(wide.isGranted(1)).isFalse();
+    AsyncRequest queuedBefore = new AsyncRequest(0, 1);
+    assertThat(queuedBefore.isGranted(2)).isFalse();
+
+    first.release();
+
+    // One CPU is free, but neither a waiting nor a new request gets it.
+    assertThat(manager.getWaitCount()).isEqualTo(2);
+    AsyncRequest newRequest = new AsyncRequest(0, 1);
+    assertThat(newRequest.isGranted(3)).isFalse();
+    AsyncRequest memoryOnly = new AsyncRequest(100, 0);
+    assertThat(memoryOnly.isGranted(4)).isTrue();
+    memoryOnly.release();
+    assertThat(manager.getWaitCount()).isEqualTo(3);
+
+    second.release();
+    assertThat(wide.isGranted(3)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(2);
+
+    wide.release();
+    queuedBefore.release();
+    newRequest.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void withoutPreventStarvation_wideRequestIsPassed() throws Exception {
+    preventStarvationWithTwoCpus();
+    manager.setPreventLocalStarvation(false);
+    AsyncRequest first = new AsyncRequest(0, 1);
+    AsyncRequest second = new AsyncRequest(0, 1);
+    assertThat(first.isGranted(1)).isTrue();
+    assertThat(second.isGranted(1)).isTrue();
+    AsyncRequest wide = new AsyncRequest(0, 2);
+    assertThat(wide.isGranted(1)).isFalse();
+
+    first.release();
+    AsyncRequest younger = new AsyncRequest(0, 1);
+    assertThat(younger.isGranted(2)).isTrue();
+
+    second.release();
+    younger.release();
+    wide.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_severalWideRequestsGetTheirTurnInOrder() throws Exception {
+    preventStarvationWithTwoCpus();
+    AsyncRequest running = new AsyncRequest(0, 1);
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest firstWide = new AsyncRequest(0, 2);
+    assertThat(firstWide.isGranted(1)).isFalse();
+    AsyncRequest secondWide = new AsyncRequest(0, 2);
+    assertThat(secondWide.isGranted(2)).isFalse();
+    AsyncRequest thirdWide = new AsyncRequest(0, 2);
+    assertThat(thirdWide.isGranted(3)).isFalse();
+    AsyncRequest narrow = new AsyncRequest(0, 1);
+    assertThat(narrow.isGranted(4)).isFalse();
+
+    running.release();
+    assertThat(firstWide.isGranted(4)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(3);
+    firstWide.release();
+    assertThat(secondWide.isGranted(3)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(2);
+    secondWide.release();
+    assertThat(thirdWide.isGranted(2)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(1);
+    thirdWide.release();
+    narrow.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_wideRequestsForDifferentResourcesAreBothNotPassed()
+      throws Exception {
+    preventStarvationWithTwoCpus();
+    AsyncRequest running = new AsyncRequest(600, 1);
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest wideMemory = new AsyncRequest(500, 0);
+    assertThat(wideMemory.isGranted(1)).isFalse();
+    AsyncRequest wideCpu = new AsyncRequest(0, 2);
+    assertThat(wideCpu.isGranted(2)).isFalse();
+
+    AsyncRequest memory = new AsyncRequest(100, 0);
+    assertThat(memory.isGranted(3)).isFalse();
+    AsyncRequest cpu = new AsyncRequest(0, 1);
+    assertThat(cpu.isGranted(4)).isFalse();
+    AsyncRequest gpu = new AsyncRequest(ResourceSet.create(ImmutableMap.of("gpu", 1.0)));
+    assertThat(gpu.isGranted(5)).isTrue();
+
+    gpu.release();
+    running.release();
+    wideMemory.release();
+    wideCpu.release();
+    memory.release();
+    cpu.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  /**
+   * Checks that a request that is missing two things only blocks CPUs once it has the other one.
+   *
+   * @param holder takes one CPU and all of something else
+   * @param wide needs two CPUs and the same other thing
+   * @param other needs only that other thing
+   */
+  private void checkCpusAreCollectedLast(ResourceSet holder, ResourceSet wide, ResourceSet other)
+      throws Exception {
+    AsyncRequest holderRequest = new AsyncRequest(holder);
+    assertThat(holderRequest.isGranted(1)).isTrue();
+    AsyncRequest wideRequest = new AsyncRequest(wide);
+    assertThat(wideRequest.isGranted(1)).isFalse();
+    AsyncRequest running = new AsyncRequest(0, 1);
+    assertThat(running.isGranted(2)).isTrue();
+    AsyncRequest otherRequest = new AsyncRequest(other);
+    assertThat(otherRequest.isGranted(2)).isFalse();
+
+    holderRequest.release();
+
+    // Keeps the other thing and waits for the second CPU.
+    assertThat(manager.getWaitCount()).isEqualTo(2);
+    AsyncRequest cpuRequest = new AsyncRequest(0, 1);
+    assertThat(cpuRequest.isGranted(3)).isFalse();
+
+    running.release();
+    assertThat(wideRequest.isGranted(3)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(2);
+    wideRequest.release();
+    otherRequest.release();
+    cpuRequest.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_missingExtraResource_leavesCpusToOthers() throws Exception {
+    preventStarvationWithTwoCpus();
+    checkCpusAreCollectedLast(
+        ResourceSet.create(ImmutableMap.of(ResourceSet.CPU, 1.0, "gpu", 1.0)),
+        ResourceSet.create(ImmutableMap.of(ResourceSet.CPU, 2.0, "gpu", 1.0)),
+        ResourceSet.create(ImmutableMap.of("gpu", 1.0)));
+  }
+
+  @Test
+  public void preventStarvation_missingMemory_leavesCpusToOthers() throws Exception {
+    preventStarvationWithTwoCpus();
+    checkCpusAreCollectedLast(
+        ResourceSet.createWithRamCpu(1000, 1),
+        ResourceSet.create(ImmutableMap.of(ResourceSet.CPU, 2.0, ResourceSet.MEMORY, 1000.0)),
+        ResourceSet.createWithRamCpu(1000, 0));
+  }
+
+  @Test
+  public void preventStarvation_missingTestSlot_leavesCpusToOthers() throws Exception {
+    preventStarvationWithTwoCpus();
+    checkCpusAreCollectedLast(
+        ResourceSet.create(cpus(1), /* localTestCount= */ 1),
+        ResourceSet.create(cpus(2), /* localTestCount= */ 1),
+        ResourceSet.createWithLocalTestCount(1));
+  }
+
+  @Test
+  public void preventStarvation_missingWorker_leavesCpusToOthers() throws Exception {
+    preventStarvationWithTwoCpus();
+    WorkerKey key = createWorkerKey("dummy");
+    when(worker.getWorkerKey()).thenReturn(key);
+    AtomicInteger active = new AtomicInteger();
+    WorkerPool workerPool = mock(WorkerPool.class);
+    when(workerPool.getMaxTotalPerKey(key)).thenReturn(1);
+    when(workerPool.getNumActive(key)).thenAnswer(invocation -> active.get());
+    when(workerPool.hasAvailableQuota(key)).thenAnswer(invocation -> active.get() < 1);
+    when(workerPool.borrowWorker(key))
+        .thenAnswer(
+            invocation -> {
+              active.incrementAndGet();
+              return worker;
+            });
+    doAnswer(
+            invocation -> {
+              active.decrementAndGet();
+              return null;
+            })
+        .when(workerPool)
+        .returnWorker(key, worker);
+    manager.setWorkerPool(workerPool);
+
+    checkCpusAreCollectedLast(
+        ResourceSet.create(cpus(1), /* localTestCount= */ 0, key),
+        ResourceSet.create(cpus(2), /* localTestCount= */ 0, key),
+        ResourceSet.create(ImmutableMap.of(), /* localTestCount= */ 0, key));
+  }
+
+  @Test
+  public void preventStarvation_requestThatLeavesEnoughIsGranted() throws Exception {
+    preventStarvationWithTwoCpus();
+    AsyncRequest running = new AsyncRequest(0, 1);
+    assertThat(running.isGranted(1)).isTrue();
+    // Keeps 600 MB while it waits for CPUs.
+    AsyncRequest wide = new AsyncRequest(600, 2);
+    assertThat(wide.isGranted(1)).isFalse();
+
+    AsyncRequest small = new AsyncRequest(400, 0);
+    assertThat(small.isGranted(2)).isTrue();
+    small.release();
+    AsyncRequest large = new AsyncRequest(401, 0);
+    assertThat(large.isGranted(2)).isFalse();
+
+    running.release();
+    wide.release();
+    large.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_requestThatIsOnlyMissingReservedMemoryIsNotPassed()
+      throws Exception {
+    preventStarvationWithTwoCpus();
+    AsyncRequest running = new AsyncRequest(0, 1);
+    assertThat(running.isGranted(1)).isTrue();
+    // Keeps 600 MB while it waits for CPUs. No running action uses memory.
+    AsyncRequest wide = new AsyncRequest(600, 2);
+    assertThat(wide.isGranted(1)).isFalse();
+    AsyncRequest large = new AsyncRequest(500, 0);
+    assertThat(large.isGranted(2)).isFalse();
+
+    AsyncRequest small = new AsyncRequest(100, 0);
+    assertThat(small.isGranted(3)).isFalse();
+
+    running.release();
+    wide.release();
+    large.release();
+    small.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_dynamicRequestsDoNotPassLocalOnes() throws Exception {
+    preventStarvationWithTwoCpus();
+    AsyncRequest running = new AsyncRequest(0, 1);
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest wide = new AsyncRequest(0, 2);
+    assertThat(wide.isGranted(1)).isFalse();
+
+    AsyncRequest dynamicWorker =
+        new AsyncRequest(ResourceSet.create(cpus(1)), ResourcePriority.DYNAMIC_WORKER);
+    assertThat(dynamicWorker.isGranted(2)).isFalse();
+    AsyncRequest dynamicStandalone =
+        new AsyncRequest(ResourceSet.create(cpus(1)), ResourcePriority.DYNAMIC_STANDALONE);
+    assertThat(dynamicStandalone.isGranted(3)).isFalse();
+
+    // Makes the manager go through the waiting requests.
+    AsyncRequest memoryOnly = new AsyncRequest(100, 0);
+    memoryOnly.release();
+    assertThat(manager.getWaitCount()).isEqualTo(3);
+
+    running.release();
+    assertThat(wide.isGranted(3)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(2);
+    wide.release();
+    dynamicWorker.release();
+    dynamicStandalone.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_dynamicRequestsBlockNobody() throws Exception {
+    preventStarvationWithTwoCpus();
+    AsyncRequest running = new AsyncRequest(0, 1);
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest wideWorker =
+        new AsyncRequest(ResourceSet.create(cpus(2)), ResourcePriority.DYNAMIC_WORKER);
+    assertThat(wideWorker.isGranted(1)).isFalse();
+    AsyncRequest wideStandalone =
+        new AsyncRequest(ResourceSet.create(cpus(2)), ResourcePriority.DYNAMIC_STANDALONE);
+    assertThat(wideStandalone.isGranted(2)).isFalse();
+
+    for (ResourcePriority priority : ResourcePriority.values()) {
+      AsyncRequest narrow = new AsyncRequest(ResourceSet.create(cpus(1)), priority);
+      assertThat(narrow.isGranted(3)).isTrue();
+      narrow.release();
+    }
+
+    // The newest request is looked at first, but the older one still gets the CPU.
+    AsyncRequest second = new AsyncRequest(0, 1);
+    assertThat(second.isGranted(3)).isTrue();
+    AsyncRequest waitingNarrow =
+        new AsyncRequest(ResourceSet.create(cpus(1)), ResourcePriority.DYNAMIC_WORKER);
+    assertThat(waitingNarrow.isGranted(3)).isFalse();
+    AsyncRequest newestWide =
+        new AsyncRequest(ResourceSet.create(cpus(2)), ResourcePriority.DYNAMIC_WORKER);
+    assertThat(newestWide.isGranted(4)).isFalse();
+    second.release();
+    assertThat(waitingNarrow.isGranted(4)).isTrue();
+
+    waitingNarrow.release();
+    running.release();
+    newestWide.release();
+    wideWorker.release();
+    wideStandalone.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  /**
+   * Checks a wide request that the load of other processes leaves no room for: it is not passed
+   * while actions run, but they start again when none does.
+   */
+  private void checkLoadOfOtherProcessesDoesNotStopActions(
+      ResourceSet narrow, ResourceSet wide, Runnable endLoad) throws Exception {
+    AsyncRequest wideRequest = new AsyncRequest(wide);
+    assertThat(wideRequest.isGranted(1)).isFalse();
+    AsyncRequest first = new AsyncRequest(narrow);
+    assertThat(first.isGranted(2)).isTrue();
+    // The load that is measured now stands for the first action too.
+    manager.windowUpdate();
+    AsyncRequest second = new AsyncRequest(narrow);
+    assertThat(second.isGranted(2)).isFalse();
+
+    first.release();
+    assertThat(second.isGranted(2)).isTrue();
+    manager.windowUpdate();
+    AsyncRequest third = new AsyncRequest(narrow);
+    assertThat(third.isGranted(2)).isFalse();
+
+    endLoad.run();
+    second.release();
+    assertThat(wideRequest.isGranted(2)).isTrue();
+    wideRequest.release();
+    third.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_cpuLoadOfOtherProcessesDoesNotStopActions() throws Exception {
+    preventStarvationWithTwoCpus();
+    manager.initializeLoadFunctionality(
+        machineLoadProvider,
+        /* cpuLoadScheduling= */ true,
+        /* memoryLoadScheduling= */ false,
+        Duration.ofSeconds(5));
+    when(machineLoadProvider.getCurrentCpuUsage()).thenReturn(1.5);
+
+    // The narrow requests need the memory too that the wide one could already get.
+    checkLoadOfOtherProcessesDoesNotStopActions(
+        ResourceSet.createWithRamCpu(100, 0.5),
+        ResourceSet.createWithRamCpu(1000, 2),
+        () -> when(machineLoadProvider.getCurrentCpuUsage()).thenReturn(0.0));
+  }
+
+  @Test
+  public void preventStarvation_memoryLoadOfOtherProcessesDoesNotStopActions() throws Exception {
+    preventStarvationWithTwoCpus();
+    manager.initializeLoadFunctionality(
+        machineLoadProvider,
+        /* cpuLoadScheduling= */ false,
+        /* memoryLoadScheduling= */ true,
+        Duration.ofSeconds(5));
+    when(machineLoadProvider.getCurrentMemoryUsageMb()).thenReturn(700.0);
+
+    checkLoadOfOtherProcessesDoesNotStopActions(
+        ResourceSet.createWithRamCpu(100, 0),
+        ResourceSet.createWithRamCpu(500, 0),
+        () -> when(machineLoadProvider.getCurrentMemoryUsageMb()).thenReturn(0.0));
+  }
+
+  @Test
+  public void preventStarvation_oversizedRequestGetsItsTurn() throws Exception {
+    preventStarvationWithTwoCpus();
+    manager.setAllowOneActionOnResourceUnavailable(true);
+    AsyncRequest first = new AsyncRequest(0, 1);
+    AsyncRequest second = new AsyncRequest(0, 1);
+    assertThat(first.isGranted(1)).isTrue();
+    assertThat(second.isGranted(1)).isTrue();
+    AsyncRequest oversized = new AsyncRequest(0, 10);
+    assertThat(oversized.isGranted(1)).isFalse();
+
+    first.release();
+    AsyncRequest younger = new AsyncRequest(0, 1);
+    assertThat(younger.isGranted(2)).isFalse();
+
+    second.release();
+    assertThat(oversized.isGranted(2)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(1);
+    oversized.release();
+    younger.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_oversizedTestGetsItsTurn() throws Exception {
+    preventStarvationWithTwoCpus();
+    manager.setAllowOneActionOnResourceUnavailable(true);
+    AsyncRequest running = new AsyncRequest(ResourceSet.create(cpus(1), /* localTestCount= */ 1));
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest oversized = new AsyncRequest(ResourceSet.createWithLocalTestCount(5));
+    assertThat(oversized.isGranted(1)).isFalse();
+    AsyncRequest younger = new AsyncRequest(ResourceSet.createWithLocalTestCount(1));
+    assertThat(younger.isGranted(2)).isFalse();
+
+    running.release();
+    assertThat(oversized.isGranted(2)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(1);
+    oversized.release();
+    younger.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_requestWhoseWorkerFailsToStartBlocksNobody() throws Exception {
+    preventStarvationWithTwoCpus();
+    WorkerKey key = createWorkerKey("dummy");
+    WorkerPool workerPool = mock(WorkerPool.class);
+    when(workerPool.hasAvailableQuota(key)).thenReturn(true);
+    when(workerPool.borrowWorker(key)).thenThrow(new IOException("failed to start"));
+    manager.setWorkerPool(workerPool);
+    AsyncRequest running = new AsyncRequest(0, 2);
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest wide =
+        new AsyncRequest(ResourceSet.create(cpus(2), /* localTestCount= */ 0, key));
+    assertThat(wide.isGranted(1)).isFalse();
+    AsyncRequest waiting = new AsyncRequest(0, 1);
+    assertThat(waiting.isGranted(2)).isFalse();
+
+    // The last running action. After it, nothing else would make the manager look at the queue.
+    running.release();
+
+    assertThat(wide.failure()).hasMessageThat().isEqualTo("failed to start");
+    waiting.release();
+    AsyncRequest newRequest = new AsyncRequest(0, 2);
+    newRequest.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_newRequestsGoOnAfterWorkerFailedToStart() throws Exception {
+    preventStarvationWithTwoCpus();
+    WorkerKey key = createWorkerKey("dummy");
+    WorkerPool workerPool = mock(WorkerPool.class);
+    when(workerPool.hasAvailableQuota(key)).thenReturn(true);
+    when(workerPool.borrowWorker(key)).thenThrow(new IOException("failed to start"));
+    manager.setWorkerPool(workerPool);
+    AsyncRequest running = new AsyncRequest(0, 2);
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest wide =
+        new AsyncRequest(ResourceSet.create(cpus(2), /* localTestCount= */ 0, key));
+    assertThat(wide.isGranted(1)).isFalse();
+
+    running.release();
+
+    // Nothing runs or waits any more, so only the failed request could be in the way.
+    assertThat(wide.failure()).hasMessageThat().isEqualTo("failed to start");
+    AsyncRequest first = new AsyncRequest(0, 1);
+    AsyncRequest second = new AsyncRequest(0, 1);
+    first.release();
+    second.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_requestIsNotPassedByOneThatOnlyFitsOverallocated()
+      throws Exception {
+    preventStarvationWithTwoCpus();
+    manager.initializeLoadFunctionality(
+        machineLoadProvider,
+        /* cpuLoadScheduling= */ true,
+        /* memoryLoadScheduling= */ false,
+        Duration.ofSeconds(5));
+    AsyncRequest running = new AsyncRequest(0, 0.1);
+    assertThat(running.isGranted(1)).isTrue();
+    when(machineLoadProvider.getCurrentCpuUsage()).thenReturn(2.0);
+    AsyncRequest waiting = new AsyncRequest(0, 1);
+    assertThat(waiting.isGranted(1)).isFalse();
+    // The waiting request fits from now on, but gets its CPU only when the queue is processed.
+    when(machineLoadProvider.getCurrentCpuUsage()).thenReturn(0.0);
+
+    // Bazel would start it next to an action for one CPU, but not the other way round.
+    AsyncRequest younger = new AsyncRequest(0, 1.4);
+    assertThat(younger.isGranted(2)).isFalse();
+
+    running.release();
+    waiting.release();
+    younger.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_interruptedRequestBlocksNobody() throws Exception {
+    preventStarvationWithTwoCpus();
+    AsyncRequest running = new AsyncRequest(0, 1);
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest wide = new AsyncRequest(0, 2);
+    assertThat(wide.isGranted(1)).isFalse();
+    AsyncRequest narrow = new AsyncRequest(0, 1);
+    assertThat(narrow.isGranted(2)).isFalse();
+
+    wide.interrupt();
+
+    // Gets its CPU although the other action still runs.
+    assertThat(narrow.isGranted(1)).isTrue();
+    narrow.release();
+    running.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void preventStarvation_requestIsInterruptedEvenIfOtherWorkerFailsToStart()
+      throws Exception {
+    preventStarvationWithTwoCpus();
+    WorkerKey key = createWorkerKey("dummy");
+    WorkerPool workerPool = mock(WorkerPool.class);
+    when(workerPool.hasAvailableQuota(key)).thenReturn(true);
+    when(workerPool.borrowWorker(key)).thenThrow(new IOException("failed to start"));
+    manager.setWorkerPool(workerPool);
+    AsyncRequest running = new AsyncRequest(0, 1);
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest wide = new AsyncRequest(0, 2);
+    assertThat(wide.isGranted(1)).isFalse();
+    AsyncRequest workerRequest =
+        new AsyncRequest(ResourceSet.create(cpus(1), /* localTestCount= */ 0, key));
+    assertThat(workerRequest.isGranted(2)).isFalse();
+
+    wide.interrupt();
+
+    assertThat(workerRequest.failure()).hasMessageThat().isEqualTo("failed to start");
+    running.release();
+    assertThat(manager.inUse()).isFalse();
   }
 
   synchronized boolean isAvailable(ResourceManager rm, double ram, double cpu, int localTestCount) {

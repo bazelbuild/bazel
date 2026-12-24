@@ -1009,6 +1009,7 @@ public class ExecutionTool {
 
     resourceMgr.setAllowOneActionOnResourceUnavailable(
         options.getAllowOneActionOnResourceUnavailable());
+    resourceMgr.setPreventLocalStarvation(options.getPreventLocalActionStarvation());
   }
 
   /**
