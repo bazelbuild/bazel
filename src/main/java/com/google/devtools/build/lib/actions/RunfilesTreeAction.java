@@ -18,6 +18,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
+import com.google.devtools.build.lib.actions.RunfilesFiles.Block;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
@@ -57,40 +58,86 @@ public final class RunfilesTreeAction extends AbstractAction implements RichData
   }
 
   private RunfilesArtifactValue createRunfilesArtifactValue(
-      InputMetadataProvider inputMetadataProvider)
-      throws IOException {
-    ImmutableList<Artifact> inputs = getInputs().toList();
-    ImmutableList.Builder<Artifact> files = ImmutableList.builder();
-    ImmutableList.Builder<FileArtifactValue> fileValues = ImmutableList.builder();
-    ImmutableList.Builder<Artifact> trees = ImmutableList.builder();
-    ImmutableList.Builder<TreeArtifactValue> treeValues = ImmutableList.builder();
-    ImmutableList.Builder<Artifact> filesets = ImmutableList.builder();
-    ImmutableList.Builder<FilesetOutputTree> filesetValues = ImmutableList.builder();
+      InputMetadataProvider inputMetadataProvider) throws IOException {
+    var order = RunfilesInputOrder.sorted(getInputs());
+    int treeCount = 0;
+    int filesetCount = 0;
+    int[] fileCounts = new int[order.parts().size()];
+    for (int i = 0; i < order.parts().size(); i++) {
+      var part = order.parts().get(i);
+      if (part instanceof Block) {
+        continue;
+      }
+      for (Artifact input : part.files()) {
+        if (input.isFileset()) {
+          filesetCount++;
+        } else if (input.isTreeArtifact()) {
+          treeCount++;
+        } else {
+          fileCounts[i]++;
+        }
+      }
+    }
 
-    // Sort for better equality in RunfilesArtifactValue.
-    ImmutableList<Artifact> sortedInputs =
-        ImmutableList.sortedCopyOf(Artifact.EXEC_PATH_COMPARATOR, inputs);
-    for (Artifact input : sortedInputs) {
-      if (input.isFileset()) {
-        filesets.add(input);
-        filesetValues.add(inputMetadataProvider.getFileset(input));
-      } else if (input.isTreeArtifact()) {
-        trees.add(input);
-        treeValues.add(inputMetadataProvider.getTreeMetadata(input));
-      } else {
-        files.add(input);
-        fileValues.add(inputMetadataProvider.getInputMetadata(input));
+    var blocks = ImmutableList.<Block>builderWithExpectedSize(order.parts().size());
+    var trees = ImmutableList.<Artifact>builderWithExpectedSize(treeCount);
+    var treeValues = ImmutableList.<TreeArtifactValue>builderWithExpectedSize(treeCount);
+    var filesets = ImmutableList.<Artifact>builderWithExpectedSize(filesetCount);
+    var filesetValues = ImmutableList.<FilesetOutputTree>builderWithExpectedSize(filesetCount);
+    for (int i = 0; i < order.parts().size(); i++) {
+      var part = order.parts().get(i);
+      if (part instanceof Block shared) {
+        blocks.add(withCurrentMetadata(shared, inputMetadataProvider));
+        continue;
+      }
+      int count = fileCounts[i];
+      var files =
+          count == part.files().size()
+              ? null
+              : ImmutableList.<Artifact>builderWithExpectedSize(count);
+      var values = ImmutableList.<FileArtifactValue>builderWithExpectedSize(count);
+      for (Artifact input : part.files()) {
+        if (input.isFileset()) {
+          filesets.add(input);
+          filesetValues.add(inputMetadataProvider.getFileset(input));
+        } else if (input.isTreeArtifact()) {
+          trees.add(input);
+          treeValues.add(inputMetadataProvider.getTreeMetadata(input));
+        } else {
+          if (files != null) {
+            files.add(input);
+          }
+          values.add(inputMetadataProvider.getInputMetadata(input));
+        }
+      }
+      if (count != 0) {
+        blocks.add(new Block(files == null ? part.files() : files.build(), values.build()));
       }
     }
 
     return new RunfilesArtifactValue(
         runfilesTree,
-        files.build(),
-        fileValues.build(),
+        order.finish(blocks.build()),
         trees.build(),
         treeValues.build(),
         filesets.build(),
         filesetValues.build());
+  }
+
+  @SuppressWarnings("ReferenceEquality") // Equal metadata may have different expiration times.
+  static Block withCurrentMetadata(Block block, InputMetadataProvider provider) throws IOException {
+    ImmutableList.Builder<FileArtifactValue> changed = null;
+    for (int i = 0; i < block.files().size(); i++) {
+      FileArtifactValue value = provider.getInputMetadata(block.files().get(i));
+      if (changed == null && value != block.metadata().get(i)) {
+        changed = ImmutableList.builderWithExpectedSize(block.files().size());
+        changed.addAll(block.metadata().subList(0, i));
+      }
+      if (changed != null) {
+        changed.add(value);
+      }
+    }
+    return changed == null ? block : new Block(block.files(), changed.build());
   }
 
   @Override
@@ -108,8 +155,7 @@ public final class RunfilesTreeAction extends AbstractAction implements RichData
   public ActionResult execute(ActionExecutionContext actionExecutionContext) {
     try {
       RunfilesArtifactValue runfilesArtifactValue =
-          createRunfilesArtifactValue(
-              actionExecutionContext.getInputMetadataProvider());
+          createRunfilesArtifactValue(actionExecutionContext.getInputMetadataProvider());
       actionExecutionContext.setRichArtifactData(runfilesArtifactValue);
     } catch (IOException e) {
       throw new IllegalStateException(e);
