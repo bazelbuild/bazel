@@ -103,7 +103,11 @@ public class InstrumentedFilesCollectorTest extends BuildViewTestCase {
     assertThat(prettyArtifactNames(target.getInstrumentedFiles()))
         .containsExactly("foo/impl.cc", "foo/impl.h", "foo/test.cc");
     assertThat(prettyArtifactNames(target.getInstrumentationMetadataFiles()))
-        .containsExactly("foo/_objs/test/test.gcno", "foo/_objs/impl/impl.gcno");
+        .containsExactly(
+            "foo/testruntime_objects_list.txt",
+            "foo/test",
+            "foo/_objs/test/test.gcno",
+            "foo/_objs/impl/impl.gcno");
   }
 
   @Test
@@ -237,7 +241,8 @@ public class InstrumentedFilesCollectorTest extends BuildViewTestCase {
     assertThat(prettyArtifactNames(target.getInstrumentedFiles()))
         .containsExactly("foo/bin.cc", "foo/bin.h");
     assertThat(prettyArtifactNames(target.getInstrumentationMetadataFiles()))
-        .containsExactly("foo/_objs/bin/bin.gcno");
+        .containsExactly(
+            "foo/binruntime_objects_list.txt", "foo/bin", "foo/_objs/bin/bin.gcno");
   }
 
   @Test
