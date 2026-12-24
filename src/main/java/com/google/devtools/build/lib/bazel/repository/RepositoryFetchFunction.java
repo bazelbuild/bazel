@@ -41,10 +41,12 @@ import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.cmdline.StarlarkThreadContext;
 import com.google.devtools.build.lib.events.Event;
+import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
+import com.google.devtools.build.lib.repository.RepoContentsMovedEvent;
 import com.google.devtools.build.lib.repository.RepositoryFailedEvent;
 import com.google.devtools.build.lib.repository.RepositoryFetchProgress;
 import com.google.devtools.build.lib.rules.repository.RepoRecordedInput;
@@ -74,6 +76,7 @@ import com.google.devtools.build.skyframe.WorkerSkyKeyComputeState;
 import java.io.IOException;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
@@ -93,6 +96,10 @@ public final class RepositoryFetchFunction implements SkyFunction {
   private final LocalRepoContentsCache repoContentsCache;
   private final Supplier<ImmutableMap<String, String>> repoEnvSupplier;
   private final Supplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier;
+
+  /** The directory with the contents of each repo when this server last set it up. */
+  private final ConcurrentHashMap<RepositoryName, PathFragment> contentsOfRepo =
+      new ConcurrentHashMap<>();
 
   private double timeoutScaling = 1.0;
   @Nullable private DownloadManager downloadManager;
@@ -169,7 +176,11 @@ public final class RepositoryFetchFunction implements SkyFunction {
         }
         case RepoDefinitionValue.RepoOverride(PathFragment repoPath) -> {
           repoContentsCache.forgetLink(repositoryName.getName());
-          return setupOverride(repoPath, env, repoRoot, repositoryName);
+          return reportMovedContents(
+              setupOverride(repoPath, env, repoRoot, repositoryName),
+              repositoryName,
+              repoRoot,
+              env.getListener());
         }
         case RepoDefinitionValue.Found(RepoDefinition rd) -> {
           repoDefinition = rd;
@@ -185,8 +196,12 @@ public final class RepositoryFetchFunction implements SkyFunction {
               "starlark-repository-" + repositoryName.getName(),
               (workerEnv) -> {
                 var value =
-                    computeInternal(
-                        workerEnv, repositoryName, starlarkSemantics, repoRoot, repoDefinition);
+                    reportMovedContents(
+                        computeInternal(
+                            workerEnv, repositoryName, starlarkSemantics, repoRoot, repoDefinition),
+                        repositoryName,
+                        repoRoot,
+                        workerEnv.getListener());
                 // An ongoing progress event has no matching finished event if computeInternal
                 // returns null for deps in error, or finds the repo up to date after the
                 // CancellationException retry below. A null return is final because the worker
@@ -212,6 +227,35 @@ public final class RepositoryFetchFunction implements SkyFunction {
         }
       }
     }
+  }
+
+  /**
+   * Posts a {@link RepoContentsMovedEvent} if the repo has been set up and its contents are in
+   * another directory than the last time.
+   *
+   * @param value the result of setting up the repo, which this returns
+   */
+  @Nullable
+  private RepositoryDirectoryValue reportMovedContents(
+      @Nullable RepositoryDirectoryValue value,
+      RepositoryName repositoryName,
+      Path repoRoot,
+      ExtendedEventHandler listener) {
+    if (!(value instanceof Success)) {
+      return value;
+    }
+    PathFragment contents;
+    try {
+      contents = repoRoot.readSymbolicLink();
+    } catch (IOException e) {
+      // Not a symlink, so the contents are in place.
+      contents = repoRoot.asFragment();
+    }
+    PathFragment previousContents = contentsOfRepo.put(repositoryName, contents);
+    if (previousContents != null && !previousContents.equals(contents)) {
+      listener.post(new RepoContentsMovedEvent(repositoryName));
+    }
+    return value;
   }
 
   /**

@@ -14,6 +14,7 @@ filegroup(
 java_library(
     name = "repository_events",
     srcs = [
+        "RepoContentsMovedEvent.java",
         "RepositoryFailedEvent.java",
         "RepositoryFetchProgress.java",
     ],
