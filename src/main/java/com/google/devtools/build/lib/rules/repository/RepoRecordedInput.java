@@ -130,16 +130,40 @@ public abstract sealed class RepoRecordedInput {
     return NeverUpToDateRepoRecordedInput.PARSE_FAILURE;
   }
 
-  /** A recorded input along with its recorded value. */
+  /**
+   * A recorded input along with its recorded value.
+   *
+   * @param requestedWithPrevious whether the fetch requested this input together with the one
+   *     recorded before it, that is, without knowing the value of that one
+   */
   @AutoCodec
-  public record WithValue(RepoRecordedInput input, @Nullable String value) {
+  public record WithValue(
+      RepoRecordedInput input, @Nullable String value, boolean requestedWithPrevious) {
+    /**
+     * Precedes an input with {@link #requestedWithPrevious}. A Bazel that doesn't know it fails to
+     * parse the input, which makes it fetch the repo again.
+     */
+    private static final String REQUESTED_WITH_PREVIOUS_PREFIX = "+";
+
+    @AutoCodec.Instantiator
+    public WithValue {}
+
+    public WithValue(RepoRecordedInput input, @Nullable String value) {
+      this(input, value, /* requestedWithPrevious= */ false);
+    }
+
     /** Parses a {@link WithValue} from its string representation. */
     public static Optional<RepoRecordedInput.WithValue> parse(String s) {
+      boolean requestedWithPrevious = s.startsWith(REQUESTED_WITH_PREVIOUS_PREFIX);
+      if (requestedWithPrevious) {
+        s = s.substring(REQUESTED_WITH_PREVIOUS_PREFIX.length());
+      }
       int sChar = s.indexOf(' ');
       if (sChar > 0) {
         var input = RepoRecordedInput.parse(s.substring(0, sChar));
         if (!input.equals(NeverUpToDateRepoRecordedInput.PARSE_FAILURE)) {
-          return Optional.of(new WithValue(input, unescape(s.substring(sChar + 1))));
+          return Optional.of(
+              new WithValue(input, unescape(s.substring(sChar + 1)), requestedWithPrevious));
         }
       }
       return Optional.empty();
@@ -150,7 +174,9 @@ public abstract sealed class RepoRecordedInput {
      * recorded inputs's {@link SkyKey}s can be requested together.
      *
      * <p>A batch is only requested after all inputs in the previous batches have been verified to
-     * be up to date.
+     * be up to date. Inputs that the fetch requested together share a batch that starts with the
+     * first of them: if the inputs in the previous batches are up to date, the fetch would request
+     * all of them again.
      */
     public static ImmutableList<ImmutableList<WithValue>> splitIntoBatches(
         List<WithValue> recordedInputValues) {
@@ -158,9 +184,15 @@ public abstract sealed class RepoRecordedInput {
       var currentBatch = new ArrayList<WithValue>();
       // The external repos that inputs in the current or previous batches depend on.
       var requestedRepos = new HashSet<RepositoryName>();
-      for (var recordedInputValue : recordedInputValues) {
+      for (int i = 0; i < recordedInputValues.size(); i++) {
+        var recordedInputValue = recordedInputValues.get(i);
         var input = recordedInputValue.input();
-        if (!input.canBeRequestedUnconditionally(requestedRepos) && !currentBatch.isEmpty()) {
+        boolean nextRequestedTogether =
+            i + 1 < recordedInputValues.size()
+                && recordedInputValues.get(i + 1).requestedWithPrevious();
+        if (!recordedInputValue.requestedWithPrevious()
+            && (nextRequestedTogether || !input.canBeRequestedUnconditionally(requestedRepos))
+            && !currentBatch.isEmpty()) {
           batches.add(ImmutableList.copyOf(currentBatch));
           currentBatch.clear();
         }
@@ -181,7 +213,10 @@ public abstract sealed class RepoRecordedInput {
     /** Converts this {@link WithValue} to a string in a format compatible with {@link #parse}. */
     @Override
     public String toString() {
-      return input + " " + escape(value);
+      return (requestedWithPrevious ? REQUESTED_WITH_PREVIOUS_PREFIX : "")
+          + input
+          + " "
+          + escape(value);
     }
   }
 
