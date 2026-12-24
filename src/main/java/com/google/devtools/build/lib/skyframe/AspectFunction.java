@@ -606,6 +606,8 @@ final class AspectFunction implements SkyFunction {
     } catch (ConfiguredValueCreationException e) {
       throw new AspectFunctionException(e);
     } catch (ToolchainException | InvalidExecGroupException e) {
+      // Skyframe doesn't replay the events of the targets that toolchain resolution looked up.
+      MissingTargetEvent.maybePost(env.getListener(), e);
       throw new AspectFunctionException(
           new AspectCreationException(
               e.getMessage(), new LabelCause(key.getLabel(), e.getDetailedExitCode())));

@@ -19,12 +19,14 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
+import com.google.common.eventbus.Subscribe;
 import com.google.common.io.ByteStreams;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.util.AnalysisMock;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
+import com.google.devtools.build.lib.skyframe.MissingTargetEvent;
 import com.google.devtools.build.lib.skyframe.TransitiveTargetKey;
 import com.google.protobuf.ByteString;
 import com.google.testing.junit.testparameterinjector.TestParameter;
@@ -170,6 +172,45 @@ public class GenQueryIntegrationTest extends BuildIntegrationTestCase {
     assertThrows(expectedExceptionClass(), () -> buildTarget("//vegetables:q"));
 
     assertContainsEvent("is not within the scope of the query");
+  }
+
+  @Test
+  public void testTargetOutOfScopeIsNotReportedAsMissing() throws Exception {
+    // siblings() returns all targets of the package, but the scope only has //p:in_scope.
+    write(
+        "p/BUILD",
+        """
+        filegroup(name = "in_scope")
+
+        filegroup(
+            name = "sibling",
+            srcs = [":existing"],
+        )
+
+        filegroup(name = "existing")
+        """);
+    write(
+        "q/BUILD",
+        """
+        genquery(
+            name = "q",
+            expression = "deps(siblings(//p:in_scope))",
+            scope = ["//p:in_scope"],
+        )
+        """);
+    List<MissingTargetEvent> missingTargets = Collections.synchronizedList(new ArrayList<>());
+    runtimeWrapper.registerSubscriber(
+        new Object() {
+          @Subscribe
+          public void missingTarget(MissingTargetEvent event) {
+            missingTargets.add(event);
+          }
+        });
+
+    assertThrows(expectedExceptionClass(), () -> buildTarget("//q"));
+
+    assertContainsEvent("no such target '//p:existing': is not within the scope of the query");
+    assertThat(missingTargets).isEmpty();
   }
 
   // Regression test for http://b/29964062.
