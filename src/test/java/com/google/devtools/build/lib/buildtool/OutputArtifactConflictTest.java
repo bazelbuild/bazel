@@ -23,6 +23,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.Iterables;
 import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.actions.ActionConflictException;
+import com.google.devtools.build.lib.actions.AnalysisGraphStatsEvent;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.analysis.AnalysisFailureEvent;
@@ -59,6 +60,8 @@ public class OutputArtifactConflictTest extends BuildIntegrationTestCase {
 
     private final List<TargetCompletedId> eventIds = new ArrayList<>();
     private final List<String> analysisFailures = new ArrayList<>();
+    // Posted once per build that checks for action conflicts.
+    private int analysisGraphStatsEvents;
 
     @Override
     public void beforeCommand(CommandEnvironment env) {
@@ -69,6 +72,11 @@ public class OutputArtifactConflictTest extends BuildIntegrationTestCase {
     public void onAnalysisFailure(AnalysisFailureEvent event) {
       eventIds.add(event.getEventId().getTargetCompleted());
       analysisFailures.add(event.getFailedTarget().getLabel().toString());
+    }
+
+    @Subscribe
+    public void onAnalysisGraphStats(AnalysisGraphStatsEvent event) {
+      analysisGraphStatsEvents++;
     }
   }
 
@@ -981,6 +989,120 @@ public class OutputArtifactConflictTest extends BuildIntegrationTestCase {
     assertThrows(ViewCreationFailedException.class, () -> buildTarget("//foo:bar"));
     events.assertContainsError("One of the output paths");
     events.assertContainsError("is a prefix of the other");
+  }
+
+  @Test
+  public void alternatingBuildsWithoutChanges_checkEachTargetSetOnce() throws Exception {
+    // Without incremental state, every build checks.
+    assume().that(minimizeMemory).isFalse();
+    write("foo/BUILD", "genrule(name = 'foo', outs = ['foo.out'], cmd = 'touch $@')");
+    write("bar/BUILD", "genrule(name = 'bar', outs = ['bar.out'], cmd = 'touch $@')");
+
+    buildTarget("//foo");
+    buildTarget("//bar");
+    // //bar was analyzed in the previous build, so //foo is checked once more.
+    buildTarget("//foo");
+    assertThat(eventListener.analysisGraphStatsEvents).isEqualTo(3);
+
+    buildTarget("//bar");
+    buildTarget("//foo");
+    buildTarget("//bar");
+    assertThat(eventListener.analysisGraphStatsEvents).isEqualTo(3);
+    events.assertNoWarningsOrErrors();
+  }
+
+  @Test
+  public void deletedConfiguredTarget_checkedAgainWhenEvaluatedAgain() throws Exception {
+    assume().that(minimizeMemory).isFalse();
+    write("foo/BUILD", "genrule(name = 'foo', outs = ['foo.out'], cmd = 'touch $@')");
+    // The source file makes the package depend on the lookup of the package bar/sub.
+    write(
+        "bar/BUILD",
+        "genrule(name = 'bar', srcs = ['sub/in.txt'], outs = ['bar.out'], cmd = 'touch $@')");
+    write("bar/sub/in.txt");
+    buildTarget("//foo");
+    buildTarget("//bar");
+    buildTarget("//foo");
+    assertThat(eventListener.analysisGraphStatsEvents).isEqualTo(3);
+
+    // Deletes the package lookup of bar/sub and everything that depends on it, including //bar,
+    // without dirtying anything. //bar is analyzed again in this build, so it must be checked.
+    addOptions("--deleted_packages=//bar/sub");
+    buildTarget("//bar");
+    assertThat(eventListener.analysisGraphStatsEvents).isEqualTo(4);
+
+    buildTarget("//foo");
+    buildTarget("//bar");
+    buildTarget("//foo");
+    assertThat(eventListener.analysisGraphStatsEvents).isEqualTo(6);
+    events.assertNoWarningsOrErrors();
+  }
+
+  @Test
+  public void conflictIntroducedWhileBuildingOtherTargets_detected(
+      @TestParameter boolean keepGoing, @TestParameter boolean keepDirtyNodes) throws Exception {
+    addOptions("--keep_going=" + keepGoing);
+    // By default, the dirty //foo:first is deleted before the last build, which also makes it
+    // check. Keeping it covers the case where nothing but the dirtying does.
+    addOptions("--version_window_for_dirty_node_gc=" + (keepDirtyNodes ? -1 : 0));
+    writeConflictBzl();
+    write(
+        "foo/BUILD",
+        """
+        load("//foo:conflict.bzl", "my_rule")
+
+        my_rule(name = "first")
+        """);
+    write("bar/BUILD", "genrule(name = 'bar', outs = ['bar.out'], cmd = 'touch $@')");
+    buildTarget("//foo:first");
+    buildTarget("//bar");
+    buildTarget("//foo:first");
+    events.assertNoWarningsOrErrors();
+
+    // //foo:first now depends on a target that writes the same output. Building //bar dirties
+    // //foo:first without analyzing it again, so the next build of //foo:first must check it even
+    // though no change is seen in that build.
+    write(
+        "foo/BUILD",
+        """
+        load("//foo:conflict.bzl", "my_rule")
+
+        my_rule(name = "first", deps = [":second"])
+
+        my_rule(name = "second")
+        """);
+    buildTarget("//bar");
+
+    Code errorCode = assertThrowsExceptionWhenBuildingTargets(keepGoing, "//foo:first");
+    assertThat(errorCode)
+        .isEqualTo(keepGoing ? Code.NOT_ALL_TARGETS_ANALYZED : Code.ACTION_CONFLICT);
+    events.assertContainsError(
+        "file 'foo/conflict_output' is generated by these conflicting actions:");
+  }
+
+  @Test
+  public void conflictAfterAlternatingBuilds_detectedWhenTargetsBuiltTogether() throws Exception {
+    writeConflictBzl();
+    write(
+        "foo/BUILD",
+        """
+        load("//foo:conflict.bzl", "my_rule")
+
+        my_rule(name = "first")
+
+        my_rule(name = "second")
+        """);
+    buildTarget("//foo:first");
+    buildTarget("//foo:second");
+    buildTarget("//foo:first");
+    buildTarget("//foo:second");
+    events.assertNoWarningsOrErrors();
+
+    // Each set was found conflict free alone, which says nothing about the two together.
+    assertThrows(
+        ViewCreationFailedException.class, () -> buildTarget("//foo:first", "//foo:second"));
+    events.assertContainsError(
+        "file 'foo/conflict_output' is generated by these conflicting actions:");
   }
 
   private void skipTheRestIfSkymeldAndMinimizeMemory() {
