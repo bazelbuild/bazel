@@ -24,6 +24,17 @@ java_test(
 )
 
 java_test(
+    name = "JarClassPathTest",
+    srcs = ["JarClassPathTest.java"],
+    deps = [
+        "//src/java_tools/buildjar/java/com/google/devtools/build/buildjar:javac",
+        "//third_party/java/guava:collect",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "JavacWorkDirStrippingTest",
     srcs = ["JavacWorkDirStrippingTest.java"],
     deps = [
