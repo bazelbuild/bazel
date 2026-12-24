@@ -649,7 +649,11 @@ public final class FunctionTransitionUtil {
           .equals(LabelConstants.COMMAND_LINE_OPTION_PACKAGE_IDENTIFIER)) {
         // The transition changes a Starlark option.
         Object oldValue = fromOptions.getStarlarkOptions().get(optionKey);
-        if (oldValue instanceof Label) {
+        if (optionValue instanceof NoneType
+            && !starlarkTransition.getOutputsCanonicalizedToGiven().containsKey(optionKey)) {
+          // A native option reset through its flag alias. StarlarkTransition#validate resets the
+          // Starlark flag to its default.
+        } else if (oldValue instanceof Label) {
           // If this is a label-typed build setting, we need to convert the provided new value into
           // a Label object.
           if (optionValue instanceof String) {
