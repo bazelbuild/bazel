@@ -112,7 +112,9 @@ final class TargetProducer implements StateMachine, ValueOrExceptionSink<NoSuchP
       // its dependencies. This error is turned into an exception when the transitive causes are
       // examined after dependency resolution.
       transitiveState.addTransitiveCause(
-          new LoadingFailedCause(label, DetailedExitCode.of(failureDetail)));
+          new LoadingFailedCause(
+              label,
+              DetailedExitCode.of(failureDetail).withLocationIfAbsent(target.getLocation())));
     }
     transitiveState.updateTransitivePackages(pkg.getMetadata());
     sink.acceptTarget(target);

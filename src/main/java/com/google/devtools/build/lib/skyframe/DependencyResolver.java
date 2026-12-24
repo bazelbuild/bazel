@@ -890,7 +890,7 @@ public final class DependencyResolver {
         new AnalysisFailedCause(
             targetAndConfiguration.getLabel(),
             configurationIdMessage(targetAndConfiguration.getConfiguration()),
-            createDetailedExitCode(message));
+            createDetailedExitCode(message).withLocationIfAbsent(location));
     return new DependencyEvaluationException(
         new ConfiguredValueCreationException(
             location,

@@ -14,10 +14,13 @@
 
 package com.google.devtools.build.lib.util;
 
+import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.util.subjects.DetailedExitCodeSubjectFactory.assertThatDetailedExitCode;
 
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Interrupted;
+import com.google.devtools.build.lib.server.FailureDetails.SourceLocation;
+import net.starlark.java.syntax.Location;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -36,5 +39,37 @@ public class DetailedExitCodeTest {
                         Interrupted.newBuilder().setCode(Interrupted.Code.INTERRUPTED_UNKNOWN))
                     .build()))
         .hasExitCode(ExitCode.INTERRUPTED);
+  }
+
+  @Test
+  public void withSubjectAndLocationIfAbsent_keepsFirstValueAndExitCode() {
+    FailureDetail failureDetail =
+        FailureDetail.newBuilder()
+            .setMessage("interrupted")
+            .setInterrupted(
+                Interrupted.newBuilder().setCode(Interrupted.Code.INTERRUPTED_UNKNOWN))
+            .build();
+    Location location = Location.fromFileLineColumn("a/BUILD", 3, 5);
+    SourceLocation sourceLocation =
+        SourceLocation.newBuilder().setFile("a/BUILD").setLine(3).setColumn(5).build();
+
+    // An exit code other than the one registered for the failure detail.
+    DetailedExitCode detailedExitCode =
+        DetailedExitCode.of(ExitCode.BUILD_FAILURE, failureDetail)
+            .withSubjectIfAbsent("//a:a")
+            .withLocationIfAbsent(location)
+            .withSubjectIfAbsent("//b:b")
+            .withLocationIfAbsent(Location.fromFile("b/BUILD"));
+
+    assertThat(detailedExitCode)
+        .isEqualTo(
+            DetailedExitCode.of(
+                ExitCode.BUILD_FAILURE,
+                failureDetail.toBuilder().setSubject("//a:a").setLocation(sourceLocation).build()));
+    assertThat(
+            DetailedExitCode.success()
+                .withSubjectIfAbsent("//a:a")
+                .withLocationIfAbsent(location))
+        .isEqualTo(DetailedExitCode.success());
   }
 }

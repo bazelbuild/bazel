@@ -38,6 +38,7 @@ import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.Collection;
+import net.starlark.java.syntax.Location;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -111,11 +112,14 @@ public class AnalysisFailureReportingTest extends AnalysisTestCase {
                 causeLabel,
                 collector.getOnlyConfigurationId(),
                 createPackageLoadingDetailedExitCode(
-                    "BUILD file not found in any of the following"
-                        + " directories. Add a BUILD file to a directory to mark it as a"
-                        + " package.\n"
-                        + " - bar",
-                    Code.BUILD_FILE_MISSING)));
+                        "BUILD file not found in any of the following"
+                            + " directories. Add a BUILD file to a directory to mark it as a"
+                            + " package.\n"
+                            + " - bar",
+                        Code.BUILD_FILE_MISSING)
+                    .withSubjectIfAbsent("bar")
+                    .withLocationIfAbsent(
+                        Location.fromFileLineColumn("/workspace/foo/BUILD", 1, 8))));
   }
 
   @Test
@@ -140,7 +144,9 @@ public class AnalysisFailureReportingTest extends AnalysisTestCase {
                 topLevel,
                 collector.getOnlyConfigurationId(),
                 createAnalysisDetailedExitCode(
-                    "in cmd attribute of genrule rule //test:bad: variable '$<' : no input file")));
+                    "in cmd attribute of genrule rule //test:bad: variable '$<' : no input file")
+                    .withLocationIfAbsent(
+                        Location.fromFileLineColumn("/workspace/test/BUILD", 1, 8))));
   }
 
   /**
@@ -184,7 +190,10 @@ public class AnalysisFailureReportingTest extends AnalysisTestCase {
             new AnalysisFailedCause(
                 Label.parseCanonical("//cycles1"),
                 collector.getOnlyConfigurationId(),
-                createPackageLoadingDetailedExitCode(message, code)));
+                createPackageLoadingDetailedExitCode(message, code)
+                    .withSubjectIfAbsent("cycles1")
+                    .withLocationIfAbsent(
+                        Location.fromFileLineColumn("/workspace/c/BUILD", 2, 12))));
   }
 
   @Test
@@ -210,7 +219,9 @@ public class AnalysisFailureReportingTest extends AnalysisTestCase {
                 createAnalysisDetailedExitCode(
                     "in foo_library rule //foo:foo: "
                         + createVisibilityErrorMessage(
-                            "target '//bar:bar'", "target '//foo:foo'"))));
+                            "target '//bar:bar'", "target '//foo:foo'"))
+                    .withLocationIfAbsent(
+                        Location.fromFileLineColumn("/workspace/foo/BUILD", 2, 12))));
   }
 
   @Test
@@ -242,7 +253,9 @@ public class AnalysisFailureReportingTest extends AnalysisTestCase {
                         .setAnalysis(
                             Analysis.newBuilder()
                                 .setCode(Analysis.Code.CONFIGURED_VALUE_CREATION_FAILED))
-                        .build())));
+                        .build())
+                    .withLocationIfAbsent(
+                        Location.fromFileLineColumn("/workspace/foo/BUILD", 1, 10))));
   }
 
   @Test
@@ -273,7 +286,9 @@ public class AnalysisFailureReportingTest extends AnalysisTestCase {
             new AnalysisFailedCause(
                 Label.parseCanonical("//foo"),
                 configurationIdMessage(expectedConfig),
-                createAnalysisDetailedExitCode(message)));
+                createAnalysisDetailedExitCode(message)
+                    .withLocationIfAbsent(
+                        Location.fromFileLineColumn("/workspace/foo/BUILD", 2, 9))));
   }
 
   public static DetailedExitCode createPackageLoadingDetailedExitCode(String message, Code code) {
