@@ -97,6 +97,7 @@ import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteHelpersFactory;
 import com.google.devtools.build.lib.runtime.ServerBuilder;
 import com.google.devtools.build.lib.runtime.WorkspaceBuilder;
+import com.google.devtools.build.lib.server.ExecLock;
 import com.google.devtools.build.lib.server.FailureDetails.ExternalRepository;
 import com.google.devtools.build.lib.server.FailureDetails.ExternalRepository.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
@@ -219,7 +220,8 @@ public class BazelRepositoryModule extends BlazeModule {
   public void workspaceInit(
       BlazeRuntime runtime, BlazeDirectories directories, WorkspaceBuilder builder) {
     builder.allowExternalRepositories(true);
-    builder.setRepoContentsCachePathSupplier(repositoryCache.getRepoContentsCache()::getPath);
+    builder.setRepoContentsCachePathSupplier(
+        repositoryCache.getRepoContentsCache()::getEntriesPath);
 
     repositoryFetchFunction =
         new RepositoryFetchFunction(
@@ -419,7 +421,7 @@ public class BazelRepositoryModule extends BlazeModule {
         try (SilentCloseable c =
             Profiler.instance()
                 .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
-          repositoryCache.getRepoContentsCache().acquireSharedLock();
+          repositoryCache.getRepoContentsCache().startCommand();
         } catch (IOException e) {
           throw new AbruptExitException(
               detailedExitCode(
@@ -818,18 +820,13 @@ public class BazelRepositoryModule extends BlazeModule {
   }
 
   @Override
-  public void afterCommand() throws AbruptExitException {
-    // The lock isn't held if beforeCommand rejected the repo contents cache path.
-    if (repositoryCache.getRepoContentsCache().holdsSharedLock()) {
-      try {
-        repositoryCache.getRepoContentsCache().releaseSharedLock();
-      } catch (IOException e) {
-        throw new AbruptExitException(
-            detailedExitCode(
-                "could not release lock on repo contents cache", Code.BAD_REPO_CONTENTS_CACHE),
-            e);
-      }
-    }
+  public ImmutableList<ExecLock> getExecLocks() {
+    return repositoryCache.getRepoContentsCache().handOverLease();
+  }
+
+  @Override
+  public void afterCommand() {
+    repositoryCache.getRepoContentsCache().endCommand();
   }
 
   @Override
