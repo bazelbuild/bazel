@@ -734,8 +734,8 @@ public abstract sealed class RepoRecordedInput {
               } else {
                 return new DirTree(RepoCacheFriendlyPath.parse(s), ImmutableList.of());
               }
-            } catch (LabelSyntaxException e) {
-              // malformed inputs cause refetch
+            } catch (LabelSyntaxException | IllegalArgumentException e) {
+              // malformed inputs cause refetch, including excludes that URLDecoder rejects
               return NeverUpToDateRepoRecordedInput.PARSE_FAILURE;
             }
           }
