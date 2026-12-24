@@ -17,10 +17,14 @@ package com.google.devtools.build.lib.analysis.config;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
+import com.google.devtools.build.lib.analysis.config.CoreOptionConverters.LabelConverter;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters.LabelSetConverter;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters.LabelToStringEntryConverter;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.RepositoryMapping;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.common.options.OptionsParsingException;
 import java.util.Map;
 import org.junit.Test;
@@ -34,6 +38,33 @@ public class CoreOptionConvertersTest {
   private final LabelSetConverter labelSetConverter = new LabelSetConverter();
   private final LabelToStringEntryConverter labelToStringEntryConverter =
       new LabelToStringEntryConverter();
+
+  @Test
+  public void labelConverter_resolvesAgainstContextRepoOfMapping() throws Exception {
+    RepositoryName depRepo = RepositoryName.create("dep+");
+    RepositoryMapping mapping =
+        RepositoryMapping.create(
+            ImmutableMap.of("dep", depRepo, "other", RepositoryName.create("other+")), depRepo);
+    LabelConverter converter = new LabelConverter();
+
+    assertThat(converter.convert("//foo:bar", mapping))
+        .isEqualTo(Label.parseCanonical("@@dep+//foo:bar"));
+    assertThat(converter.convert("foo:bar", mapping))
+        .isEqualTo(Label.parseCanonical("@@dep+//foo:bar"));
+    assertThat(converter.convert("@other//foo:bar", mapping))
+        .isEqualTo(Label.parseCanonical("@@other+//foo:bar"));
+    assertThat(converter.convert("@@//foo:bar", mapping))
+        .isEqualTo(Label.parseCanonical("@@//foo:bar"));
+  }
+
+  @Test
+  public void labelConverter_mainRepoMapping() throws Exception {
+    RepositoryMapping mapping =
+        RepositoryMapping.create(ImmutableMap.of("", RepositoryName.MAIN), RepositoryName.MAIN);
+
+    assertThat(new LabelConverter().convert("//foo:bar", mapping))
+        .isEqualTo(Label.parseCanonical("//foo:bar"));
+  }
 
   @Test
   public void labelSetConverter_empty() throws Exception {

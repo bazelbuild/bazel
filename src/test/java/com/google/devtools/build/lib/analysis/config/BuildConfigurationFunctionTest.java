@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.analysis.config;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.devtools.build.lib.bazel.bzlmod.BzlmodTestUtil.createModuleKey;
 import static com.google.devtools.build.lib.skyframe.BzlLoadValue.keyForBuild;
 
 import com.google.common.collect.ImmutableList;
@@ -471,6 +472,28 @@ public final class BuildConfigurationFunctionTest extends BuildViewTestCase {
     // Verify platform_mappings applied properly
     assertThat(getConfiguration(test).getCpu()).isEqualTo("alpha");
     assertThat(getConfiguration(dep).getCpu()).isEqualTo("beta");
+  }
+
+  @Test
+  public void testPlatformFlags_labelResolvedAgainstRepoOfPlatform() throws Exception {
+    scratch.overwriteFile("MODULE.bazel", "bazel_dep(name = 'dep', version = '1.0')");
+    registry.addModule(createModuleKey("dep", "1.0"), "module(name = 'dep', version = '1.0')");
+    scratch.file("modules/dep+1.0/REPO.bazel");
+    scratch.file(
+        "modules/dep+1.0/platforms/BUILD",
+        """
+        platform(
+            name = "alpha",
+            flags = ["--override_platform_cpu_name=//platforms:alpha=dep_alpha"],
+            visibility = ["//visibility:public"],
+        )
+        """);
+    scratch.file("test/BUILD", "filegroup(name = 'test')");
+    invalidatePackages();
+
+    useConfiguration("--compilation_mode=fastbuild", "--platforms=@dep//platforms:alpha");
+
+    assertThat(getMnemonic(getConfiguredTarget("//test"))).isEqualTo("dep_alpha-fastbuild");
   }
 
   @Test
