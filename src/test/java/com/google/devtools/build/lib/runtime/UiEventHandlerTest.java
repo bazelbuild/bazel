@@ -92,6 +92,7 @@ public class UiEventHandlerTest {
   UiOptions createUiOptions() {
     UiOptions options = Options.getDefaults(UiOptions.class);
     options.setShowProgress(false);
+    options.setEventKindFilters(ImmutableList.of());
     return options;
   }
 
@@ -100,7 +101,6 @@ public class UiEventHandlerTest {
   }
 
   void createUiEventHandler(EventKind outputKind, TerminalSizeMonitor terminalSizeMonitor) {
-    uiOptions.setEventKindFilters(ImmutableList.of());
     output.flush();
     output.flushed.clear();
 
@@ -129,6 +129,40 @@ public class UiEventHandlerTest {
             mock(BuildRequest.class),
             /* workspace= */ null,
             "/pwd"));
+  }
+
+  private static Event.ProcessOutput processOutput(String stdout, String stderr) {
+    return new Event.ProcessOutput() {
+      @Override
+      public String getStdOutPath() {
+        return "stdout.log";
+      }
+
+      @Override
+      public long getStdOutSize() {
+        return stdout.length();
+      }
+
+      @Override
+      public byte[] getStdOut() {
+        return stdout.getBytes(UTF_8);
+      }
+
+      @Override
+      public String getStdErrPath() {
+        return "stderr.log";
+      }
+
+      @Override
+      public long getStdErrSize() {
+        return stderr.length();
+      }
+
+      @Override
+      public byte[] getStdErr() {
+        return stderr.getBytes(UTF_8);
+      }
+    };
   }
 
   /** Test cases that exercise both stdout and stderr. */
@@ -252,40 +286,8 @@ public class UiEventHandlerTest {
           Event.error(
               Location.fromFileLineColumn("pkg/foo/BUILD.bazel", 10, 5),
               "Action failed: command failed");
-      Event.ProcessOutput processOutput =
-          new Event.ProcessOutput() {
-            @Override
-            public String getStdOutPath() {
-              return "stdout.log";
-            }
-
-            @Override
-            public long getStdOutSize() {
-              return 0;
-            }
-
-            @Override
-            public byte[] getStdOut() {
-              return new byte[0];
-            }
-
-            @Override
-            public String getStdErrPath() {
-              return "stderr.log";
-            }
-
-            @Override
-            public long getStdErrSize() {
-              return "compiler error: syntax error\n".length();
-            }
-
-            @Override
-            public byte[] getStdErr() {
-              return "compiler error: syntax error\n".getBytes(UTF_8);
-            }
-          };
-
-      uiEventHandler.handle(errorEvent.withProcessOutput(processOutput));
+      uiEventHandler.handle(
+          errorEvent.withProcessOutput(processOutput("", "compiler error: syntax error\n")));
 
       if (outputKind == EventKind.STDERR) {
         output.assertFlushed(
@@ -310,6 +312,58 @@ public class UiEventHandlerTest {
       // Unterminated strings are saved in memory and not pushed out at all.
       assertThat(output.flushed).isEmpty();
       assertThat(output.writtenSinceFlush).isEmpty();
+    }
+
+    /** A kind that {@code --ui_event_filters} hides, and the prefix of its events on stderr. */
+    private enum FilteredKind {
+      INFO("-info", "\033[32mINFO: \033[0m"),
+      ERROR("-error", "\033[31m\033[1mERROR: \033[0m");
+
+      private final String filter;
+      private final String prefix;
+
+      FilteredKind(String filter, String prefix) {
+        this.filter = filter;
+        this.prefix = prefix;
+      }
+
+      Event event(String message) {
+        return Event.of(EventKind.valueOf(name()), message);
+      }
+    }
+
+    @Test
+    public void filteredKind_hidesActionOutput(@TestParameter FilteredKind kind) throws Exception {
+      uiOptions.setEventKindFilters(
+          ImmutableList.of(new UiOptions.EventFiltersConverter().convert(kind.filter)));
+      createUiEventHandler();
+
+      uiEventHandler.handle(
+          kind.event("Compiling a.cc")
+              .withProcessOutput(processOutput("on stdout\n", "on stderr\n")));
+
+      output.assertFlushed();
+    }
+
+    @Test
+    public void filteredKind_keepActionOutput_hidesOnlyEventsWithoutOutput(
+        @TestParameter FilteredKind kind) throws Exception {
+      uiOptions.setEventKindFilters(
+          ImmutableList.of(new UiOptions.EventFiltersConverter().convert(kind.filter)));
+      uiOptions.setKeepActionOutput(true);
+      createUiEventHandler();
+
+      uiEventHandler.handle(kind.event("without output"));
+      uiEventHandler.handle(
+          kind.event("Compiling a.cc")
+              .withProcessOutput(processOutput("on stdout\n", "on stderr\n")));
+
+      if (outputKind == EventKind.STDOUT) {
+        output.assertFlushed("on stdout\n");
+      } else {
+        output.assertFlushed(
+            kind.prefix + "Compiling a.cc" + System.lineSeparator(), "on stderr\n");
+      }
     }
 
     private Event output(String message) {
