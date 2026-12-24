@@ -230,6 +230,15 @@ final class RepositoryCacheGarbageCollector {
     deleteTrash(trashDir);
   }
 
+  /** Deletes the trash that interrupted runs left, without looking at the entries. */
+  void deleteLeftoverTrash() throws IOException, InterruptedException {
+    Path trashDir = root.getChild(DownloadCache.TRASH_PATH);
+    // Everything in the trash is deleted, so never follow a link to a directory elsewhere.
+    if (trashDir.isDirectory(Symlinks.NOFOLLOW)) {
+      deleteTrash(trashDir);
+    }
+  }
+
   /**
    * Deletes everything in the trash. Nothing uses an entry once it has been renamed into the trash,
    * so this needs no locks.
