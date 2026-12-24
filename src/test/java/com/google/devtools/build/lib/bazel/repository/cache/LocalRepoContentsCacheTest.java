@@ -24,10 +24,12 @@ import com.google.devtools.build.lib.util.FileSystemLock;
 import com.google.devtools.build.lib.util.FileSystemLock.LockMode;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
+import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Duration;
@@ -135,5 +137,66 @@ public final class LocalRepoContentsCacheTest {
     assertThat(abandonedMarker.exists()).isFalse();
     assertThat(new String(FileSystemUtils.readContentAsLatin1(liveMarker)))
         .isEqualTo("live marker");
+  }
+
+  /** Creates a cached repo with the recorded inputs {@code inputs} and returns its contents. */
+  private static Path addRepo(Path cachePath, String name, String inputs) throws IOException {
+    Path contents = cachePath.getRelative("hash").getChild(name);
+    contents.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(contents.getChild("data"), "data");
+    FileSystemUtils.writeContentAsLatin1(
+        contents.replaceName(name + LocalRepoContentsCache.RECORDED_INPUTS_SUFFIX), inputs);
+    return contents;
+  }
+
+  /** A repo that a server fetched, but hasn't moved into the cache yet. */
+  private record FetchedRepo(Path dir, Path markerFile) {
+    static FetchedRepo create(FileSystem fs, String recordedInputs) throws IOException {
+      Path outputBase = TestUtils.createUniqueTmpDir(fs);
+      Path dir = outputBase.getChild("repo");
+      dir.createDirectory();
+      FileSystemUtils.writeContentAsLatin1(dir.getChild("data"), "data");
+      Path markerFile = outputBase.getChild("@repo.marker");
+      FileSystemUtils.writeContentAsLatin1(markerFile, recordedInputs);
+      return new FetchedRepo(dir, markerFile);
+    }
+  }
+
+  @Test
+  public void useIdenticalEntry_linksTheEntryAndDelaysItsGc() throws Exception {
+    var fs = new JavaIoFileSystem(DigestHashFunction.SHA256);
+    Path cachePath = TestUtils.createUniqueTmpDir(fs);
+    Path existing = addRepo(cachePath, "existing", "same inputs");
+    addRepo(cachePath, "other", "other inputs");
+    existing.replaceName("existing.recorded_inputs").setLastModifiedTimeNanos(1);
+    var fetched = FetchedRepo.create(fs, "same inputs");
+    var cache = new LocalRepoContentsCache();
+    cache.setPath(cachePath);
+
+    var entry = cache.useIdenticalEntry(fetched.dir(), fetched.markerFile(), "hash");
+    cache.createGcIdleTask(Duration.ofDays(1), Duration.ZERO).run();
+
+    assertThat(entry.contentsDir()).isEqualTo(existing);
+    assertThat(fetched.dir().resolveSymbolicLinks()).isEqualTo(existing.resolveSymbolicLinks());
+    assertThat(fetched.dir().getChild("data").exists()).isTrue();
+    assertThat(fetched.markerFile().exists()).isFalse();
+  }
+
+  @Test
+  public void useIdenticalEntry_keepsTheFetchedRepoIfNoEntryIsUsable() throws Exception {
+    var fs = new JavaIoFileSystem(DigestHashFunction.SHA256);
+    Path cachePath = TestUtils.createUniqueTmpDir(fs);
+    addRepo(cachePath, "other", "other inputs");
+    addRepo(cachePath, "without_contents", "same inputs").deleteTree();
+    var fetched = FetchedRepo.create(fs, "same inputs");
+    var cache = new LocalRepoContentsCache();
+    cache.setPath(cachePath);
+
+    assertThat(cache.useIdenticalEntry(fetched.dir(), fetched.markerFile(), "hash")).isNull();
+    assertThat(cache.useIdenticalEntry(fetched.dir(), fetched.markerFile(), "missing")).isNull();
+
+    assertThat(fetched.dir().isDirectory(Symlinks.NOFOLLOW)).isTrue();
+    assertThat(fetched.dir().getChild("data").exists()).isTrue();
+    assertThat(fetched.markerFile().exists()).isTrue();
   }
 }

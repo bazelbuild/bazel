@@ -33,6 +33,7 @@ import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -148,6 +149,44 @@ public final class LocalRepoContentsCache {
     Path trashDir = path.getChild(TRASH_PATH);
     trashDir.createDirectoryAndParents();
     return trashDir;
+  }
+
+  /**
+   * Links a freshly fetched repo to an existing entry with the same recorded inputs and deletes the
+   * fetched contents. There is such an entry if another server fetched the repo at the same time
+   * and finished first. If one finishes between this method and {@link #moveToCache}, both entries
+   * stay until garbage collection deletes the duplicate.
+   *
+   * @return the existing entry, or null if there is none, in which case the fetched repo is
+   *     unchanged.
+   */
+  @Nullable
+  public CandidateRepo useIdenticalEntry(
+      Path fetchedRepoDir, Path fetchedRepoMarkerFile, String predeclaredInputHash)
+      throws IOException {
+    byte[] recordedInputs = FileSystemUtils.readContent(fetchedRepoMarkerFile);
+    for (CandidateRepo candidate : getCandidateRepos(predeclaredInputHash)) {
+      if (!hasRecordedInputs(candidate, recordedInputs) || !candidate.contentsDir().isDirectory()) {
+        continue;
+      }
+      // Delete the marker file first: if a following operation fails, the repo is out-of-date.
+      fetchedRepoMarkerFile.delete();
+      fetchedRepoDir.deleteTree();
+      FileSystemUtils.ensureSymbolicLink(fetchedRepoDir, candidate.contentsDir());
+      candidate.touch();
+      return candidate;
+    }
+    return null;
+  }
+
+  private static boolean hasRecordedInputs(CandidateRepo candidate, byte[] recordedInputs) {
+    try {
+      return Arrays.equals(
+          FileSystemUtils.readContent(candidate.recordedInputsFile()), recordedInputs);
+    } catch (IOException e) {
+      // The entry is broken or was deleted, which is as good as no entry.
+      return false;
+    }
   }
 
   /**
