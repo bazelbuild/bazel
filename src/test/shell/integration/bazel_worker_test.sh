@@ -585,6 +585,79 @@ EOF
   assert_not_equals "$hash2" "$hash3"
 }
 
+function test_input_paths_of_path_mapped_action() {
+  prepare_example_worker
+  cat >mapped_work.bzl <<EOF
+def _impl(ctx):
+  tree = ctx.actions.declare_directory(ctx.label.name + "_tree")
+  ctx.actions.run_shell(outputs = [tree], command = "echo hello > \$1/child.txt", arguments = [tree.path])
+  output = ctx.actions.declare_file(ctx.label.name + ".out")
+  args = ctx.actions.args()
+  args.add(output, format = "--output_file=%s")
+  args.add("--print_inputs")
+  args.add_all([tree] + ctx.files.srcs)
+  args.set_param_file_format("multiline")
+  args.use_param_file("@%s", use_always = True)
+  ctx.actions.run(
+      inputs = [tree] + ctx.files.srcs,
+      outputs = [output],
+      executable = ctx.executable.worker,
+      mnemonic = "Work",
+      execution_requirements = {
+          "supports-workers": "1",
+          "supports-path-mapping": "1",
+          "requires-worker-protocol": "$WORKER_PROTOCOL",
+      },
+      arguments = ["--worker_protocol=$WORKER_PROTOCOL", args],
+  )
+  return [DefaultInfo(files = depset([output]))]
+
+mapped_work = rule(
+    implementation = _impl,
+    attrs = {
+        "worker": attr.label(cfg = "exec", mandatory = True, executable = True),
+        "srcs": attr.label_list(allow_files = True),
+    },
+)
+EOF
+  cat >>BUILD <<EOF
+load(":mapped_work.bzl", "mapped_work")
+
+genrule(
+  name = "generated",
+  outs = ["generated.txt"],
+  cmd = "echo hello > \$@",
+)
+
+mapped_work(
+  name = "mapped",
+  worker = ":worker",
+  srcs = [":generated.txt", ":input.txt"],
+)
+EOF
+  echo "hello world" > input.txt
+
+  bazel build --experimental_output_paths=strip :mapped &> "$TEST_log" \
+    || fail "build failed"
+  cp $BINS/mapped.out "$TEST_log"
+  local mapped_bin="${PRODUCT_NAME}-out/cfg/bin/${WORKSPACE_SUBDIR}"
+  # The first line has the arguments. The worker finds the inputs that they name in the request.
+  expect_log "^${mapped_bin}/mapped_tree/child.txt ${mapped_bin}/generated.txt ${WORKSPACE_SUBDIR}/input.txt$" \
+    "arguments aren't path mapped"
+  expect_log "^INPUT ${mapped_bin}/mapped_tree/child.txt "
+  expect_log "^INPUT ${mapped_bin}/generated.txt "
+  expect_log "^INPUT ${WORKSPACE_SUBDIR}/input.txt "
+  if grep "^INPUT ${PRODUCT_NAME}-out/" "$TEST_log" | grep -v "^INPUT ${PRODUCT_NAME}-out/cfg/"; then
+    fail "the request has unmapped paths"
+  fi
+
+  bazel build --experimental_output_paths=off :mapped &> "$TEST_log" \
+    || fail "build failed"
+  cp $BINS/mapped.out "$TEST_log"
+  expect_not_log "${PRODUCT_NAME}-out/cfg/"
+  expect_log "^INPUT ${PRODUCT_NAME}-out/.*/bin/${WORKSPACE_SUBDIR}/generated.txt "
+}
+
 function test_worker_verbose() {
   prepare_example_worker
   cat >>BUILD <<EOF
