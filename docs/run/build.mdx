@@ -351,6 +351,9 @@ downloaded files in the repository cache or a maximum age since their last use.
 Bazel will garbage collect the least recently used files while idling between
 builds; the idle timer can be set with
 `--experimental_repository_cache_gc_idle_delay` (defaulting to 5 minutes).
+It also does so right after a build that has added files to the cache, since a
+server may never be idle for that long. The next command interrupts it, and it
+then runs again after that command.
 Garbage collection skips the files that another Bazel server is reading or
 writing at that moment and collects them in a later run. These limits only
 apply to the downloaded files under `content_addressable`,

@@ -22,6 +22,7 @@ import static org.mockito.Mockito.spy;
 import com.google.common.io.BaseEncoding;
 import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache.KeyType;
 import com.google.devtools.build.lib.clock.JavaClock;
+import com.google.devtools.build.lib.server.IdleTask;
 import com.google.devtools.build.lib.testutil.ExternalFileSystemLock;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.testutil.TestConstants;
@@ -56,6 +57,8 @@ import org.junit.runners.Parameterized.Parameters;
 /** Tests for {@link DownloadCache}. */
 @RunWith(Parameterized.class)
 public class DownloadCacheTest {
+
+  private static final Duration IDLE_DELAY = Duration.ofHours(1);
 
   @Rule public ExpectedException thrown = ExpectedException.none();
 
@@ -482,9 +485,109 @@ public class DownloadCacheTest {
   }
 
   @Test
-  public void testGcIdleTaskRequiresLimit() throws Exception {
-    assertThat(downloadCache.createGcIdleTask(0, Duration.ZERO, Duration.ZERO)).isNull();
-    assertThat(downloadCache.createGcIdleTask(1024, Duration.ZERO, Duration.ZERO)).isNotNull();
-    assertThat(downloadCache.createGcIdleTask(0, Duration.ofDays(1), Duration.ZERO)).isNotNull();
+  public void testGcIdleTasksRequireLimit() throws Exception {
+    assertThat(downloadCache.createGcIdleTasks(0, Duration.ZERO, Duration.ZERO)).isEmpty();
+    assertThat(downloadCache.createGcIdleTasks(1024, Duration.ZERO, Duration.ZERO)).isNotEmpty();
+    assertThat(downloadCache.createGcIdleTasks(0, Duration.ofDays(1), Duration.ZERO)).isNotEmpty();
+  }
+
+  @Test
+  public void testGcAfterCommand_onlyIfAnEntryWasStored() throws Exception {
+    Path root = TestUtils.createUniqueTmpDir(null);
+    downloadCache.setPath(root);
+    var otherServer = new DownloadCache();
+    otherServer.setPath(root);
+    otherServer.put(hash, downloadedFile, keyType, /* canonicalId= */ null);
+
+    var tasks = gcTasks(downloadCache, 1, Duration.ZERO);
+    assertThat(tasks.stream().map(IdleTask::delay))
+        .containsExactly(Duration.ZERO, IDLE_DELAY)
+        .inOrder();
+    tasks.get(0).run();
+    assertThat(downloadCache.exists(hash, keyType)).isTrue();
+
+    downloadCache.put(hash, downloadedFile, keyType, /* canonicalId= */ null);
+    tasks.get(0).run();
+    assertThat(downloadCache.exists(hash, keyType)).isFalse();
+
+    // That run is complete, so only the task with the idle delay looks at the entries again.
+    otherServer.put(hash, downloadedFile, keyType, /* canonicalId= */ null);
+    tasks.get(0).run();
+    assertThat(downloadCache.exists(hash, keyType)).isTrue();
+    tasks.get(1).run();
+    assertThat(downloadCache.exists(hash, keyType)).isFalse();
+  }
+
+  @Test
+  public void testGcAfterCommand_interruptedRunIsDueAfterCommandThatStoresNothing()
+      throws Exception {
+    downloadCache.setPath(TestUtils.createUniqueTmpDir(null));
+    downloadCache.put(hash, downloadedFile, keyType, /* canonicalId= */ null);
+
+    // The next command interrupts the run.
+    Thread.currentThread().interrupt();
+    assertThrows(
+        InterruptedException.class,
+        () -> gcTasks(downloadCache, 1, Duration.ZERO).get(0).run());
+    assertThat(downloadCache.exists(hash, keyType)).isTrue();
+
+    gcTasks(downloadCache, 1, Duration.ZERO).get(0).run();
+    assertThat(downloadCache.exists(hash, keyType)).isFalse();
+  }
+
+  @Test
+  public void testGcAfterCommand_interruptedIdleRunIsDueAfterCommandThatStoresNothing()
+      throws Exception {
+    downloadCache.setPath(TestUtils.createUniqueTmpDir(null));
+    downloadCache.put(hash, downloadedFile, keyType, /* canonicalId= */ null);
+    // Completes, so the stored entry is no longer a reason for another run.
+    gcTasks(downloadCache, Long.MAX_VALUE, Duration.ZERO).get(0).run();
+
+    Thread.currentThread().interrupt();
+    assertThrows(
+        InterruptedException.class,
+        () -> gcTasks(downloadCache, 1, Duration.ZERO).get(1).run());
+    assertThat(downloadCache.exists(hash, keyType)).isTrue();
+
+    gcTasks(downloadCache, 1, Duration.ZERO).get(0).run();
+    assertThat(downloadCache.exists(hash, keyType)).isFalse();
+  }
+
+  @Test
+  public void testGcAfterCommand_deletesLeftoverTrash() throws Exception {
+    Path root = TestUtils.createUniqueTmpDir(null);
+    downloadCache.setPath(root);
+    var otherServer = new DownloadCache();
+    otherServer.setPath(root);
+    otherServer.put(hash, downloadedFile, keyType, /* canonicalId= */ null);
+    Path trashDir = root.getChild(DownloadCache.TRASH_PATH);
+    Path leftover = trashDir.getChild("leftover");
+    leftover.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(leftover.getChild("file"), "contents");
+
+    gcTasks(downloadCache, 1, Duration.ZERO).get(0).run();
+
+    assertThat(trashDir.getDirectoryEntries()).isEmpty();
+    assertThat(downloadCache.exists(hash, keyType)).isTrue();
+  }
+
+  @Test
+  public void testGcAfterCommand_runOfServerWithOtherLimitDoesNotReplaceIt() throws Exception {
+    Path root = TestUtils.createUniqueTmpDir(null);
+    downloadCache.setPath(root);
+    var serverWithMaxAge = new DownloadCache();
+    serverWithMaxAge.setPath(root);
+    downloadCache.put(hash, downloadedFile, keyType, /* canonicalId= */ null);
+    serverWithMaxAge.put(hash, downloadedFile, keyType, /* canonicalId= */ null);
+
+    gcTasks(serverWithMaxAge, 0, Duration.ofDays(7)).get(0).run();
+    assertThat(downloadCache.exists(hash, keyType)).isTrue();
+
+    gcTasks(downloadCache, 1, Duration.ZERO).get(0).run();
+    assertThat(downloadCache.exists(hash, keyType)).isFalse();
+  }
+
+  private static List<IdleTask> gcTasks(DownloadCache cache, long maxSizeBytes, Duration maxAge) {
+    return cache.createGcIdleTasks(maxSizeBytes, maxAge, IDLE_DELAY);
   }
 }

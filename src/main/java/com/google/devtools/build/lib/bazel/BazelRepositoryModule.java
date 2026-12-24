@@ -336,14 +336,12 @@ public class BazelRepositoryModule extends BlazeModule {
       }
       DownloadCache downloadCache = repositoryCache.getDownloadCache();
       if (downloadCache.isEnabled()) {
-        var gcIdleTask =
-            downloadCache.createGcIdleTask(
+        downloadCache
+            .createGcIdleTasks(
                 repoOptions.getRepositoryCacheGcMaxSize(),
                 repoOptions.getRepositoryCacheGcMaxAge(),
-                repoOptions.getRepositoryCacheGcIdleDelay());
-        if (gcIdleTask != null) {
-          env.addIdleTask(gcIdleTask);
-        }
+                repoOptions.getRepositoryCacheGcIdleDelay())
+            .forEach(env::addIdleTask);
       }
       // Note that the repo contents cache stuff has to happen _after_ the repo cache stuff, because
       // the specific settings about the repo contents cache might overwrite the repo cache

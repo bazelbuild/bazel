@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.bazel.repository.cache;
 
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
+import com.google.common.collect.ImmutableList;
 import com.google.common.hash.HashFunction;
 import com.google.common.hash.Hasher;
 import com.google.common.io.BaseEncoding;
@@ -33,7 +34,9 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 
 /**
@@ -125,6 +128,15 @@ public class DownloadCache {
    */
   private final Map<Path, EntryLock> entryLocks = new HashMap<>();
 
+  /**
+   * The cache paths to garbage collect after the next command: this server has stored a value there
+   * since it last started a garbage collection, or its last one was interrupted. One that failed
+   * isn't repeated until then, since it would likely fail after every command. Kept in memory
+   * rather than in the cache, since servers that share a cache may have different limits, so a run
+   * of one of them doesn't replace that of another.
+   */
+  private final Set<Path> gcDue = ConcurrentHashMap.newKeySet();
+
   private static final class EntryLock {
     /** Null if the entry couldn't be locked, for example because the cache is read-only. */
     @Nullable private FileSystemLock lock;
@@ -155,35 +167,73 @@ public class DownloadCache {
   }
 
   /**
-   * Creates an {@link IdleTask} that garbage collects the cache, or returns null if neither limit
-   * is set.
+   * Creates the {@link IdleTask}s that garbage collect the cache, or none if neither limit is set.
+   *
+   * <p>The first one has no idle delay, since servers that run one command after the other are
+   * never idle for {@code idleDelay}. To not look at all entries after every command, it only does
+   * so if this server has stored one since it last started to collect garbage, or was interrupted
+   * then. If not, it just deletes the trash that a killed server may have left. The second one runs
+   * after {@code idleDelay} and always looks at the entries. It also handles what the first one
+   * doesn't notice: entries that have become too old, a lowered limit, and entries stored by
+   * servers that have no limits.
    *
    * @param maxSizeBytes the maximum total size of the cache, or zero for no size limit
    * @param maxAge the maximum time since an entry was last used, or zero for no age limit
-   * @param idleDelay how long the server must be idle before garbage collection runs
+   * @param idleDelay how long the server must be idle before the second task runs
    */
-  @Nullable
-  public IdleTask createGcIdleTask(long maxSizeBytes, Duration maxAge, Duration idleDelay) {
+  public ImmutableList<IdleTask> createGcIdleTasks(
+      long maxSizeBytes, Duration maxAge, Duration idleDelay) {
     Preconditions.checkState(isEnabled());
     if (maxSizeBytes <= 0 && !maxAge.isPositive()) {
-      return null;
+      return ImmutableList.of();
     }
-    var gc = new RepositoryCacheGarbageCollector(path, maxSizeBytes, maxAge);
+    Path root = path;
+    var gc = new RepositoryCacheGarbageCollector(root, maxSizeBytes, maxAge);
+    GcRun fullRun =
+        () -> {
+          gcDue.remove(root);
+          try {
+            gc.run();
+          } catch (InterruptedException e) {
+            gcDue.add(root);
+            throw e;
+          }
+        };
+    GcRun runIfDue =
+        () -> {
+          if (gcDue.contains(root)) {
+            fullRun.run();
+          } else {
+            gc.deleteLeftoverTrash();
+          }
+        };
+    return ImmutableList.of(
+        createGcIdleTask(
+            "Repository cache garbage collection after a command", Duration.ZERO, runIfDue),
+        createGcIdleTask("Repository cache garbage collection", idleDelay, fullRun));
+  }
+
+  /** A run of a {@link RepositoryCacheGarbageCollector}. */
+  private interface GcRun {
+    void run() throws IOException, InterruptedException;
+  }
+
+  private static IdleTask createGcIdleTask(String displayName, Duration delay, GcRun gcRun) {
     return new IdleTask() {
       @Override
       public String displayName() {
-        return "Repository cache garbage collection";
+        return displayName;
       }
 
       @Override
       public Duration delay() {
-        return idleDelay;
+        return delay;
       }
 
       @Override
       public void run() throws InterruptedException, IdleTaskException {
         try {
-          gc.run();
+          gcRun.run();
         } catch (IOException e) {
           throw new IdleTaskException(e);
         }
@@ -457,6 +507,7 @@ public class DownloadCache {
       // Copying may preserve the mtime of the source, but the mtime of an entry is its last use.
       tmpName.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
       FileSystemUtils.renameToleratingConcurrentCreation(tmpName, cacheValue);
+      gcDue.add(path);
 
       if (!Strings.isNullOrEmpty(canonicalId)) {
         String idHash = hashCanonicalId(keyType, canonicalId);
