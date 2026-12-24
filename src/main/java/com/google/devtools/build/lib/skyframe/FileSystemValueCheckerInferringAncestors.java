@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.skyframe.SkyValueDirtinessChecker.DirtyResu
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileStateKey;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.SyscallCache;
@@ -71,7 +72,8 @@ public final class FileSystemValueCheckerInferringAncestors {
   private final SyscallCache syscallCache;
   private final SkyValueDirtinessChecker skyValueDirtinessChecker;
 
-  private final Set<RootedPath> deletedDirectories = Sets.newConcurrentHashSet();
+  // Maps roots of subtrees to invalidate to whether values injected below them are discarded.
+  private final ConcurrentMap<RootedPath, Boolean> subtreesToInvalidate = new ConcurrentHashMap<>();
   private final Set<SkyKey> valuesToInvalidate = Sets.newConcurrentHashSet();
   private final ConcurrentMap<SkyKey, Delta> valuesToInject = new ConcurrentHashMap<>();
 
@@ -113,6 +115,7 @@ public final class FileSystemValueCheckerInferringAncestors {
       }
     }
 
+    /** Returns whether this was the last child to finish. */
     boolean signalFinishedChild(boolean needsToBeVisited) {
       // The order is important, we must update this.needsToBeVisited before decrementing
       // childrenToProcess -- that operation ensures this change is visible to other threads doing
@@ -120,9 +123,8 @@ public final class FileSystemValueCheckerInferringAncestors {
       if (needsToBeVisited) {
         this.needsToBeVisited = true;
       }
-      int childrenLeft = childrenToProcess.decrementAndGet();
       // If we hit 0, we know that all other threads have set and propagated needsToBeVisited.
-      return childrenLeft == 0 && this.needsToBeVisited;
+      return childrenToProcess.decrementAndGet() == 0;
     }
   }
 
@@ -170,7 +172,7 @@ public final class FileSystemValueCheckerInferringAncestors {
         @Nullable NodeVisitState existingState = nodeStates.get(path);
         NodeVisitState state;
         if (existingState == null) {
-          state = new NodeVisitState(/* collectMaybeDeletedChildren= */ true);
+          state = new NodeVisitState(/* collectMaybeDeletedChildren= */ !path.equals(top));
           nodeStates.put(path, state);
         } else {
           state = existingState;
@@ -222,18 +224,32 @@ public final class FileSystemValueCheckerInferringAncestors {
       invalidateParentListingIfMissingExistingEntry(key.argument());
     }
 
-    // If any directory was deleted or replaced by a non-directory, invalidate all FSVs and DLSVs
-    // under it since the diff may only report the root of the deleted subtree.
-    if (!deletedDirectories.isEmpty()) {
-      var treesToInvalidate = new TreeSet<>(deletedDirectories);
+    // The diff may only report the root of a subtree that changed, so invalidate all FSVs and DLSVs
+    // below it.
+    if (!subtreesToInvalidate.isEmpty()) {
+      var treesToInvalidate = new TreeSet<>(PathFragment.HIERARCHICAL_COMPARATOR);
+      subtreesToInvalidate.forEach(
+          (root, discardInjectedValues) -> {
+            PathFragment rootPath = root.asPath().asFragment();
+            treesToInvalidate.add(rootPath);
+            if (discardInjectedValues) {
+              valuesToInject
+                  .keySet()
+                  .removeIf(
+                      key -> {
+                        PathFragment path = ((FileStateKey) key).argument().asPath().asFragment();
+                        return !path.equals(rootPath) && path.startsWith(rootPath);
+                      });
+            }
+          });
       // Optimize the walk over all keys below by trimming those trees that are subtrees of other
       // trees to be invalidated. This allows for O(log r) lookup instead of O(n) for each key
-      // where r is the number of deleted directories that aren't transitive subdirectories of other
-      // deleted directories and n is the number of deleted directories.
-      RootedPath lastTree = null;
+      // where r is the number of trees that aren't subtrees of other trees and n is the number of
+      // trees.
+      PathFragment lastTree = null;
       for (var treeIterator = treesToInvalidate.iterator(); treeIterator.hasNext(); ) {
         var tree = treeIterator.next();
-        if (lastTree != null && tree.asPath().startsWith(lastTree.asPath())) {
+        if (lastTree != null && tree.startsWith(lastTree)) {
           treeIterator.remove();
         } else {
           lastTree = tree;
@@ -252,9 +268,10 @@ public final class FileSystemValueCheckerInferringAncestors {
             } else {
               return;
             }
-            var floorPath = treesToInvalidate.floor(path);
+            PathFragment absolutePath = path.asPath().asFragment();
+            var floorPath = treesToInvalidate.floor(absolutePath);
             if (floorPath != null
-                && path.asPath().startsWith(floorPath.asPath())
+                && absolutePath.startsWith(floorPath)
                 && !valuesToInject.containsKey(key)) {
               valuesToInvalidate.add(key);
             }
@@ -272,17 +289,23 @@ public final class FileSystemValueCheckerInferringAncestors {
       RootedPath parentPath = path.getParentDirectory();
       NodeVisitState parentState =
           parentPath != null ? nodeStates.get(parentPath) : rootParentSentinel;
-      boolean visitParent =
-          visitEntry(
-              path,
-              state.isReported,
-              state.isInferredDirectory,
-              state.maybeDeletedChildren,
-              parentState);
-      boolean processParent = parentState.signalFinishedChild(visitParent);
+      boolean visitParent = false;
+      if (state.needsToBeVisited) {
+        visitParent =
+            visitEntry(
+                path,
+                state.isReported,
+                state.isInferredDirectory,
+                state.maybeDeletedChildren,
+                parentState);
+      } else if (state.isInferredDirectory) {
+        parentState.markInferredDirectory();
+      }
 
-      if (!processParent) {
-        // This is a tree, only one child can trigger parent processing.
+      // Continue with the parent even if this node wasn't visited since the parent may have been
+      // reported or have other children that need it to be visited.
+      if (!parentState.signalFinishedChild(visitParent)) {
+        // This is a tree, only the last child to finish continues with the parent.
         return;
       }
 
@@ -353,8 +376,9 @@ public final class FileSystemValueCheckerInferringAncestors {
       valuesToInvalidate.add(key);
       parentState.addMaybeDeletedChild(path.getRootRelativePath().getBaseName());
       parentListingKey(path).ifPresent(valuesToInvalidate::add);
-      if (oldFsv.isDirectory()) {
-        deletedDirectories.add(path);
+      if (oldFsv.isDirectory() || oldFsv.getType().isSymlink()) {
+        // The path may now be a symlink through which values injected below it were obtained.
+        subtreesToInvalidate.put(path, true);
       }
       return true;
     }
@@ -368,8 +392,9 @@ public final class FileSystemValueCheckerInferringAncestors {
     boolean typeChanged = newFsv.getType() != oldFsv.getType();
     if (typeChanged) {
       parentListingKey(path).ifPresent(valuesToInvalidate::add);
-      if (oldFsv.isDirectory()) {
-        deletedDirectories.add(path);
+      // Values below the path were obtained through the old directory or symlink.
+      if (oldFsv.isDirectory() || oldFsv.getType().isSymlink()) {
+        subtreesToInvalidate.put(path, false);
       }
     } else if (skyValueDirtinessChecker.invalidateListingsOnFileModification()) {
       parentListingKey(path).ifPresent(valuesToInvalidate::add);

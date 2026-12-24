@@ -275,22 +275,27 @@ public class LocalDiffAwarenessIntegrationTest extends SkyframeIntegrationTestBa
         )
         """);
     Path dir = write("foo/dir/sub/file.txt").getParentDirectory().getParentDirectory();
+    dir.getParentDirectory()
+        .getChild("probe.txt")
+        .createSymbolicLink(PathFragment.create("dir/sub/file.txt"));
     write("other/sub/file.txt");
     write("other/sub/other.txt");
     Path staging = write("staging/sub/staged.txt").getParentDirectory().getParentDirectory();
     buildTarget("//foo");
-    assertContents("foo/dir/sub/file.txt", "//foo");
+    assertContents("foo/dir/sub/file.txt foo/probe.txt", "//foo");
 
     dir.deleteTree();
     dir.createSymbolicLink(PathFragment.create("../other"));
     write("foo/marker1.txt");
     buildTargetWithRetryUntilSeesChange("//foo", "foo/marker1.txt");
-    assertContents("foo/dir/sub/file.txt foo/dir/sub/other.txt foo/marker1.txt", "//foo");
+    assertContents(
+        "foo/dir/sub/file.txt foo/dir/sub/other.txt foo/marker1.txt foo/probe.txt", "//foo");
 
     dir.delete();
     staging.renameTo(dir);
     write("foo/marker2.txt");
     buildTargetWithRetryUntilSeesChange("//foo", "foo/marker2.txt");
+    // probe.txt is now a dangling symlink, which glob skips.
     assertContents("foo/dir/sub/staged.txt foo/marker1.txt foo/marker2.txt", "//foo");
   }
 
