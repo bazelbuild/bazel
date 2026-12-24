@@ -575,6 +575,14 @@ numbers correspond to the ranks shown in the [`minrank`](#output-ranked) output
 format.) If the depth parameter is omitted, the
 search is unbounded.
 
+The depth limits only which targets are returned, not which packages are loaded.
+Any target in the transitive closure of the universe set can directly depend on
+a node in the argument set, so Bazel loads the whole closure for every depth.
+This includes fetching the external repositories that the closure refers to.
+With the default `bazel query`,
+[`same_pkg_direct_rdeps`](#same_pkg_direct_rdeps) finds direct reverse
+dependencies in the same package without loading a transitive closure.
+
 ### Transitive closure of all reverse dependencies: allrdeps {#allrdeps}
 
 ```
