@@ -66,6 +66,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import io.reactivex.rxjava3.core.Completable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -85,6 +86,14 @@ import javax.annotation.Nullable;
  */
 public abstract class AbstractActionInputPrefetcher implements ActionInputPrefetcher {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+
+  // Excludes opening a file while a download is being moved to its path. The file is visible at the
+  // path as soon as it has been renamed, but Windows only closes the handle used to rename it
+  // afterwards. Until then, opening the file through java.io, which doesn't share it for deletion,
+  // fails since it is "being used by another process". Keyed by paths on the host file system,
+  // which all prefetchers share. No other lock is acquired while holding one of these.
+  private static final Striped<ReadWriteLock> downloadedFileLocks =
+      Striped.lazyWeakReadWriteLock(Integer.MAX_VALUE);
 
   private final Reporter reporter;
   private final AsyncTaskCache.NoResult<Path> downloadCache = AsyncTaskCache.NoResult.create();
@@ -266,6 +275,19 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
 
   private static boolean shouldDownloadFile(Path path, FileArtifactValue metadata)
       throws IOException {
+    // The download cache doesn't prevent a concurrent move to the path: it forgets about a
+    // cancelled download before an ongoing move has finished.
+    Lock lock = downloadedFileLocks.get(path.asFragment()).readLock();
+    lock.lock();
+    try {
+      return shouldDownloadFileLocked(path, metadata);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  private static boolean shouldDownloadFileLocked(Path path, FileArtifactValue metadata)
+      throws IOException {
     var stat = path.statIfFound();
     if (stat == null) {
       return true;
@@ -297,11 +319,22 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
   }
 
   /**
-   * Returns whether the file with the given metadata is available at the given path, e.g. because
-   * it has been downloaded before.
+   * Opens the file in an external repo at the given path if it is available there with the given
+   * metadata, e.g. because it has been downloaded before. Returns null otherwise.
+   *
+   * <p>May be called while the file is being downloaded.
    */
-  public boolean isAvailable(Path path, FileArtifactValue metadata) throws IOException {
-    return !shouldDownloadFile(path.forHostFileSystem(), metadata);
+  @Nullable
+  public InputStream openRepoFileIfAvailable(Path path, FileArtifactValue metadata)
+      throws IOException {
+    Path hostPath = path.forHostFileSystem();
+    Lock lock = downloadedFileLocks.get(hostPath.asFragment()).readLock();
+    lock.lock();
+    try {
+      return shouldDownloadFileLocked(hostPath, metadata) ? null : hostPath.getInputStream();
+    } finally {
+      lock.unlock();
+    }
   }
 
   /**
@@ -854,7 +887,13 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
         parentDir.createDirectoryAndParents();
       }
 
-      FileSystemUtils.moveFile(tmpPath, finalPath);
+      Lock fileLock = downloadedFileLocks.get(finalPath.asFragment()).writeLock();
+      fileLock.lock();
+      try {
+        FileSystemUtils.moveFile(tmpPath, finalPath);
+      } finally {
+        fileLock.unlock();
+      }
     } finally {
       if (treeArtifactLock != null) {
         treeArtifactLock.unlock();
