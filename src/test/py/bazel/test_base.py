@@ -31,22 +31,20 @@ import runfiles
 
 
 def _HasIpv6DefaultRoute():
-  """Returns True if an IPv6 default route exists on Darwin."""
+  """Returns True if this machine has a route to global IPv6 addresses.
+
+  `netstat -rn` isn't enough to tell: macOS lists a default route for each
+  tunnel interface (utun0, ...), even on a machine without IPv6. The kernel
+  doesn't use those routes for connections that aren't bound to the interface,
+  so connecting fails with "No route to host".
+  """
   try:
-    result = subprocess.run(
-        ['netstat', '-rn', '-f', 'inet6'],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode == 0:
-      for line in result.stdout.splitlines():
-        if line.strip().startswith('default'):
-          return True
-  except (FileNotFoundError, OSError):
-    # netstat not found or failed; assume no IPv6 default route.
-    pass
-  return False
+    with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+      # Connecting a UDP socket only looks up the route. It sends nothing.
+      s.connect(('2001:4860:4860::8888', 53))
+      return True
+  except OSError:
+    return False
 
 
 class Error(Exception):
