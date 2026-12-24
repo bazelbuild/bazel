@@ -1110,7 +1110,7 @@ public class CppCompileAction extends AbstractAction
     ParamFileInfo paramFileInfo = null;
     if (cppConfiguration().useArgsParamsFile()) {
       paramFileInfo =
-          ParamFileInfo.builder(getParameterFileType(featureConfiguration))
+          ParamFileInfo.builder(compileCommandLine.getParameterFileType())
               .setUseAlways(true)
               .build();
     }
@@ -1120,15 +1120,6 @@ public class CppCompileAction extends AbstractAction
     Args args = Args.forRegisteredAction(commandLineAndParamFileInfo, directoryInputs);
 
     return StarlarkList.immutableCopyOf(ImmutableList.of(args));
-  }
-
-  static ParameterFileType getParameterFileType(FeatureConfiguration featureConfiguration) {
-    if (!featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES)) {
-      return ParameterFileType.GCC_QUOTED;
-    }
-    return featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_SINGLE_LINE_COMPILER_PARAM_FILE)
-        ? ParameterFileType.WINDOWS_SINGLE_LINE
-        : ParameterFileType.WINDOWS;
   }
 
   @Override
@@ -1479,7 +1470,7 @@ public class CppCompileAction extends AbstractAction
         compileCommandLine.getEnvironment(PathMapper.NOOP),
         executionInfo,
         getCommandLineKey(),
-        getParameterFileType(featureConfiguration),
+        compileCommandLine.getParameterFileType(),
         ccCompilationContext.getDeclaredIncludeSrcs(),
         mandatoryInputs,
         mandatorySpawnInputs,
@@ -1738,7 +1729,7 @@ public class CppCompileAction extends AbstractAction
               paramFilePath,
               paramFileArg,
               compilerOptions,
-              getParameterFileType(featureConfiguration));
+              compileCommandLine.getParameterFileType());
       args =
           compileCommandLine.getArgumentsWithParameterFile(pathMapper, paramFileArg, paramFilePath);
     }
