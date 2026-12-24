@@ -838,11 +838,11 @@ public abstract class CppOptions extends FragmentOptions {
   public abstract boolean getObjcEnableBinaryStripping();
 
   @Option(
-      name = "experimental_generate_llvm_lcov",
+      name = "generate_llvm_lcov",
+      oldName = "experimental_generate_llvm_lcov",
       defaultValue = "false",
       documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
       effectTags = {OptionEffectTag.AFFECTS_OUTPUTS, OptionEffectTag.LOADING_AND_ANALYSIS},
-      metadataTags = {OptionMetadataTag.EXPERIMENTAL},
       help = "If true, coverage for clang will generate an LCOV report.")
   public abstract boolean getGenerateLlvmLcov();
 
