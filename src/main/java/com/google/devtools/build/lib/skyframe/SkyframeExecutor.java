@@ -2366,6 +2366,50 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   }
 
   /**
+   * Keys of successfully evaluated configurations and configured targets in the graph.
+   *
+   * @param configurationKeys the {@link BuildConfigurationKey}s, as {@link
+   *     #getTransitiveConfigurationKeys} returns them
+   * @param configuredTargetKeys the {@link ConfiguredTargetKey}s that have a configuration, apply
+   *     their rule transition and have no execution platform, i.e. that can be looked up from a
+   *     label and a configuration; null if not requested
+   */
+  public record AnalysisGraphKeys(
+      ImmutableList<SkyKey> configurationKeys,
+      @Nullable ImmutableList<ConfiguredTargetKey> configuredTargetKeys) {}
+
+  /**
+   * Returns {@link #getTransitiveConfigurationKeys} and, if {@code includeConfiguredTargets}, the
+   * configured target keys a post-analysis query can look up, collected in a single walk of the
+   * graph.
+   */
+  public AnalysisGraphKeys getAnalysisGraphKeys(boolean includeConfiguredTargets) {
+    var doneKeys =
+        memoizingEvaluator
+            .getInMemoryGraph()
+            .collectDoneValues(
+                key ->
+                    SkyFunctions.BUILD_CONFIGURATION.equals(key.functionName())
+                        || (includeConfiguredTargets
+                            && key instanceof ConfiguredTargetKey configuredTargetKey
+                            && configuredTargetKey.getConfigurationKey() != null
+                            && configuredTargetKey.shouldApplyRuleTransition()
+                            && configuredTargetKey.getExecutionPlatformLabel() == null))
+            .keySet();
+    var configurationKeys = ImmutableList.<SkyKey>builder();
+    var configuredTargetKeys = ImmutableList.<ConfiguredTargetKey>builder();
+    for (SkyKey key : doneKeys) {
+      if (key instanceof ConfiguredTargetKey configuredTargetKey) {
+        configuredTargetKeys.add(configuredTargetKey);
+      } else {
+        configurationKeys.add(key);
+      }
+    }
+    return new AnalysisGraphKeys(
+        configurationKeys.build(), includeConfiguredTargets ? configuredTargetKeys.build() : null);
+  }
+
+  /**
    * Only for testing:
    *
    * <p>Returns the Starlark transition that implements the exec transition, if one is defined for

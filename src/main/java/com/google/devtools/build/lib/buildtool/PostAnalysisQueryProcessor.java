@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.buildtool;
 
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.analysis.AnalysisResult;
 import com.google.devtools.build.lib.analysis.ConfiguredAspect;
@@ -42,6 +43,8 @@ import com.google.devtools.build.lib.server.FailureDetails.ActionQuery;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Query;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator;
+import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
+import com.google.devtools.build.lib.skyframe.SkyframeExecutor.AnalysisGraphKeys;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -52,6 +55,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.Set;
 import java.util.function.Function;
+import javax.annotation.Nullable;
 
 /**
  * Version of {@link BuildTool} that handles all work for queries based on results from the analysis
@@ -111,7 +115,8 @@ public abstract class PostAnalysisQueryProcessor<T> implements BuildTool.Analysi
           runtime,
           new TopLevelConfigurations(analysisResult.getTopLevelTargetsWithConfigs()),
           analysisResult.getAspectsMap(),
-          env.getSkyframeExecutor().getTransitiveConfigurationKeys(),
+          env.getSkyframeExecutor()
+              .getAnalysisGraphKeys(needsConfiguredTargetKeys(queryExpression)),
           queryRuntimeHelper,
           queryExpression);
     } catch (QueryException e) {
@@ -143,12 +148,21 @@ public abstract class PostAnalysisQueryProcessor<T> implements BuildTool.Analysi
 
   protected abstract CommonQueryOptions getQueryOptions(CommandEnvironment env);
 
+  /**
+   * Whether {@link #getQueryEnvironment} should receive the configured target keys in the graph.
+   * Collecting them costs time and memory proportional to the number of configured targets.
+   */
+  protected boolean needsConfiguredTargetKeys(QueryExpression queryExpression) {
+    return false;
+  }
+
   protected abstract PostAnalysisQueryEnvironment<T> getQueryEnvironment(
       BuildRequest request,
       CommandEnvironment env,
       TopLevelConfigurations topLevelConfigurations,
       ImmutableMap<String, BuildConfigurationValue> transitiveConfigurations,
       ImmutableMap<AspectKeyCreator.AspectKey, ConfiguredAspect> topLevelAspects,
+      @Nullable ImmutableList<ConfiguredTargetKey> configuredTargetKeys,
       WalkableGraph walkableGraph)
       throws InterruptedException;
 
@@ -169,7 +183,7 @@ public abstract class PostAnalysisQueryProcessor<T> implements BuildTool.Analysi
       BlazeRuntime runtime,
       TopLevelConfigurations topLevelConfigurations,
       ImmutableMap<AspectKeyCreator.AspectKey, ConfiguredAspect> topLevelAspects,
-      Collection<SkyKey> transitiveConfigurationKeys,
+      AnalysisGraphKeys analysisGraphKeys,
       QueryRuntimeHelper queryRuntimeHelper,
       QueryExpression queryExpression)
       throws InterruptedException,
@@ -179,7 +193,7 @@ public abstract class PostAnalysisQueryProcessor<T> implements BuildTool.Analysi
           OptionsParsingException {
     WalkableGraph walkableGraph = env.getSkyframeExecutor().getWalkableGraph();
     ImmutableMap<String, BuildConfigurationValue> transitiveConfigurations =
-        getTransitiveConfigurations(transitiveConfigurationKeys, walkableGraph);
+        getTransitiveConfigurations(analysisGraphKeys.configurationKeys(), walkableGraph);
 
     PostAnalysisQueryEnvironment<T> postAnalysisQueryEnvironment =
         getQueryEnvironment(
@@ -188,6 +202,7 @@ public abstract class PostAnalysisQueryProcessor<T> implements BuildTool.Analysi
             topLevelConfigurations,
             transitiveConfigurations,
             topLevelAspects,
+            analysisGraphKeys.configuredTargetKeys(),
             walkableGraph);
 
     Iterable<NamedThreadSafeOutputFormatterCallback<T>> callbacks =

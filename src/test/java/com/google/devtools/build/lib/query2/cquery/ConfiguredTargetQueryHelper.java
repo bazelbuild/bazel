@@ -53,6 +53,7 @@ public class ConfiguredTargetQueryHelper extends PostAnalysisQueryHelper<CqueryN
         mainRepoTargetParser,
         analysisHelper.getPackageManager().getPackagePath(),
         () -> walkableGraph,
+        getSkyframeExecutor().getAnalysisGraphKeys(true).configuredTargetKeys(),
         this.settings,
         null,
         LabelPrinter.legacy());
