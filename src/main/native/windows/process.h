@@ -52,6 +52,8 @@ class WaitableProcess {
 
   int GetExitCode(std::wstring* error);
 
+  // Terminates the process and its subprocesses. May be called while another
+  // thread is in WaitFor().
   bool Terminate(std::wstring* error);
 
   DWORD GetPid() const { return pid_; }
@@ -63,6 +65,14 @@ class WaitableProcess {
               LARGE_INTEGER* opt_out_start_time, bool create_window,
               bool handle_signals, std::wstring* error);
 
+  // These require `lock_`.
+  int GetExitCodeLocked(std::wstring* error);
+  bool TerminateLocked(std::wstring* error);
+
+  // WaitFor() closes the handles while other threads may call Terminate() or
+  // GetExitCode(). It is the only method that changes them after Create(), so
+  // it reads them without the lock, but closes them only with it.
+  SRWLOCK lock_ = SRWLOCK_INIT;
   AutoHandle process_, job_, ioport_;
   DWORD pid_, exit_code_;
 };
