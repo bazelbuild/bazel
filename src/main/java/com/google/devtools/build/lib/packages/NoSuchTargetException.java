@@ -86,9 +86,11 @@ public class NoSuchTargetException extends NoSuchThingException {
   @Override
   public DetailedExitCode getDetailedExitCode() {
     DetailedExitCode uncheckedDetailedExitCode = getUncheckedDetailedExitCode();
-    return uncheckedDetailedExitCode != null
-        ? uncheckedDetailedExitCode
-        : defaultDetailedExitCode();
+    DetailedExitCode detailedExitCode =
+        uncheckedDetailedExitCode != null ? uncheckedDetailedExitCode : defaultDetailedExitCode();
+    return label != null
+        ? detailedExitCode.withSubjectIfAbsent(label.toString())
+        : detailedExitCode;
   }
 
   private DetailedExitCode defaultDetailedExitCode() {
