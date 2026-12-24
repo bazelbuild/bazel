@@ -401,8 +401,10 @@ public class ResourceManager implements ResourceEstimator {
         if (resourceLatch != null) {
           if (resourceLatch.getLatch() == null || resourceLatch.getLatch().getCount() == 0) {
             // Resources already acquired by other side. Release them, but not inside this
-            // synchronized block to avoid deadlock.
-            release(request, resourceLatch.getWorker());
+            // synchronized block to avoid deadlock. A request that failed has none.
+            if (resourceLatch.getFailure() == null) {
+              release(request, resourceLatch.getWorker());
+            }
           } else {
             // Inform other side that resources shouldn't be acquired.
             resourceLatch.getLatch().countDown();
@@ -412,14 +414,16 @@ public class ResourceManager implements ResourceEstimator {
       throw e;
     }
 
-    threadLocked.set(true);
-
     CountDownLatch latch;
     Worker worker;
     synchronized (this) {
+      if (resourceLatch.getFailure() != null) {
+        throw resourceLatch.getFailure();
+      }
       latch = resourceLatch.getLatch();
       worker = resourceLatch.getWorker();
     }
+    threadLocked.set(true);
 
     // Profile acquisition only if it waited for resource to become available.
     if (latch != null) {
@@ -433,6 +437,11 @@ public class ResourceManager implements ResourceEstimator {
   private synchronized Worker incrementResources(ResourceRequest request)
       throws IOException, InterruptedException {
     ResourceSet resources = request.getResourceSet();
+    // Must come first: if the worker fails to start, nobody releases what was marked as used.
+    Worker worker =
+        resources.getWorkerKey() == null
+            ? null
+            : workerPool.borrowWorker(resources.getWorkerKey());
 
     resources
         .getResources()
@@ -448,12 +457,10 @@ public class ResourceManager implements ResourceEstimator {
     windowEstimationCpu += resources.getResources().getOrDefault(ResourceSet.CPU, 0.0);
     windowEstimationMemory += resources.getResources().getOrDefault(ResourceSet.MEMORY, 0.0);
     usedLocalTestCount += resources.getLocalTestCount();
-    if (resources.getWorkerKey() != null) {
-      return this.workerPool.borrowWorker(resources.getWorkerKey());
+    if (worker == null) {
+      runningActions++;
     }
-
-    runningActions++;
-    return null;
+    return worker;
   }
 
   /** Return true if any resources have been claimed through this manager. */
@@ -583,14 +590,14 @@ public class ResourceManager implements ResourceEstimator {
     processAllWaitingRequests();
   }
 
-  private synchronized void processAllWaitingRequests() throws IOException, InterruptedException {
+  private synchronized void processAllWaitingRequests() throws InterruptedException {
     processWaitingRequests(localRequests);
     processWaitingRequests(dynamicWorkerRequests);
     processWaitingRequests(dynamicStandaloneRequests);
   }
 
   private synchronized void processWaitingRequests(Deque<WaitingRequest> requests)
-      throws IOException, InterruptedException {
+      throws InterruptedException {
     if (requests.isEmpty()) {
       return;
     }
@@ -600,8 +607,13 @@ public class ResourceManager implements ResourceEstimator {
       WaitingRequest request = iterator.next();
       if (request.getResourceLatch().getLatch().getCount() != 0) {
         if (areResourcesAvailable(request.getResourceRequest().getResourceSet())) {
-          Worker worker = incrementResources(request.getResourceRequest());
-          request.getResourceLatch().setWorker(worker);
+          try {
+            Worker worker = incrementResources(request.getResourceRequest());
+            request.getResourceLatch().setWorker(worker);
+          } catch (IOException e) {
+            // Only this request failed, not the action on whose thread the queue is processed.
+            request.getResourceLatch().setFailure(e);
+          }
           request.getResourceLatch().getLatch().countDown();
           iterator.remove();
         }
@@ -776,10 +788,11 @@ public class ResourceManager implements ResourceEstimator {
   }
 
   // Latch which indicates the availability of resources. Also via this latch worker could be passed
-  // when it's ready.
+  // when it's ready, or the reason why it couldn't be started.
   private static class ResourceLatch {
     private final CountDownLatch latch;
     private Worker worker;
+    @Nullable private IOException failure;
 
     public ResourceLatch(CountDownLatch latch, Worker worker) {
       this.latch = latch;
@@ -796,6 +809,16 @@ public class ResourceManager implements ResourceEstimator {
 
     public void setWorker(Worker worker) {
       this.worker = worker;
+    }
+
+    /** Returns why the request got no resources, or null if it didn't fail. */
+    @Nullable
+    public IOException getFailure() {
+      return failure;
+    }
+
+    public void setFailure(IOException failure) {
+      this.failure = failure;
     }
   }
 }

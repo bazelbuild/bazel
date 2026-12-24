@@ -708,6 +708,56 @@ public final class ResourceManagerTest {
   }
 
   @Test
+  public void acquireResources_workerFailsToStart_keepsNoResources() throws Exception {
+    WorkerPool workerPool = mock(WorkerPool.class);
+    when(workerPool.hasAvailableQuota(any())).thenReturn(true);
+    when(workerPool.borrowWorker(any())).thenThrow(new IOException("failed to start"));
+    manager.setWorkerPool(workerPool);
+
+    assertThrows(
+        IOException.class,
+        () -> acquire(/* ram= */ 100, /* cpu= */ 1, /* tests= */ 1, /* mnemonic= */ "dummy"));
+
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void waitingRequest_workerFailsToStart_failsAloneAndLetsOthersGoOn() throws Exception {
+    WorkerPool workerPool = mock(WorkerPool.class);
+    when(workerPool.hasAvailableQuota(any())).thenReturn(true);
+    when(workerPool.borrowWorker(any())).thenThrow(new IOException("failed to start"));
+    manager.setWorkerPool(workerPool);
+    ResourceHandle running = acquire(/* ram= */ 0, /* cpu= */ 1, /* tests= */ 0);
+    TestThread failing =
+        new TestThread(
+            () -> {
+              IOException e =
+                  assertThrows(
+                      IOException.class,
+                      () -> acquire(/* ram= */ 0, /* cpu= */ 1, /* tests= */ 0, "dummy"));
+              assertThat(e).hasMessageThat().isEqualTo("failed to start");
+              assertThat(manager.threadHasResources()).isFalse();
+            });
+    failing.start();
+    while (manager.getWaitCount() < 1) {
+      Thread.yield();
+    }
+    TestThread next =
+        new TestThread(() -> release(acquire(/* ram= */ 0, /* cpu= */ 1, /* tests= */ 0)));
+    next.start();
+    while (manager.getWaitCount() < 2) {
+      Thread.yield();
+    }
+
+    // Doesn't throw: the worker is none of the business of this action.
+    release(running);
+
+    failing.joinAndAssertState(10000);
+    next.joinAndAssertState(10000);
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
   public void testInvalidateAndClose() throws IOException, InterruptedException, ExecException {
     ResourceHandle handle;
     verify(workerStatus, times(0)).maybeUpdateStatus(any());
