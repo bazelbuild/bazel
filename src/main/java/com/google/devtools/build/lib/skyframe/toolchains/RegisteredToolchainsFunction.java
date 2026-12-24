@@ -14,31 +14,50 @@
 
 package com.google.devtools.build.lib.skyframe.toolchains;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
+import com.google.common.collect.Collections2;
 import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSetMultimap;
 import com.google.common.collect.ImmutableTable;
 import com.google.common.collect.Table;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
+import com.google.devtools.build.lib.analysis.AliasProvider;
+import com.google.devtools.build.lib.analysis.AliasProvider.TargetMode;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
 import com.google.devtools.build.lib.analysis.PlatformConfiguration;
 import com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider;
+import com.google.devtools.build.lib.analysis.RuleContext.PrerequisiteValidationContext;
+import com.google.devtools.build.lib.analysis.RuleContext.PrerequisiteValidator;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
+import com.google.devtools.build.lib.analysis.config.CommonOptions;
+import com.google.devtools.build.lib.analysis.config.ConfigMatchingProvider;
 import com.google.devtools.build.lib.analysis.config.InvalidConfigurationException;
 import com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo;
 import com.google.devtools.build.lib.analysis.platform.PlatformProviderUtils;
 import com.google.devtools.build.lib.bazel.bzlmod.ExternalDepsException;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
+import com.google.devtools.build.lib.events.Event;
+import com.google.devtools.build.lib.events.ExtendedEventHandler;
+import com.google.devtools.build.lib.packages.Aspect;
+import com.google.devtools.build.lib.packages.Attribute;
+import com.google.devtools.build.lib.packages.NoSuchTargetException;
+import com.google.devtools.build.lib.packages.NoSuchThingException;
+import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.rules.platform.ToolchainRule;
 import com.google.devtools.build.lib.server.FailureDetails.Toolchain.Code;
+import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException;
+import com.google.devtools.build.lib.skyframe.PackageValue;
 import com.google.devtools.build.lib.skyframe.TargetPatternUtil;
+import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.util.StringUtil;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
@@ -47,14 +66,26 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /**
  * {@link SkyFunction} that returns all registered toolchains available for toolchain resolution in
  * a given target configuration.
+ *
+ * <p>Most toolchain declarations are analyzed once without a configuration by {@link
+ * ToolchainDeclarationsFunction}. This function only analyzes the remaining declarations and the
+ * {@code target_settings} of all declarations in the target configuration.
  */
 public class RegisteredToolchainsFunction implements SkyFunction {
+
+  private final PrerequisiteValidator prerequisiteValidator;
+
+  public RegisteredToolchainsFunction(PrerequisiteValidator prerequisiteValidator) {
+    this.prerequisiteValidator = prerequisiteValidator;
+  }
 
   @Nullable
   @Override
@@ -67,8 +98,8 @@ public class RegisteredToolchainsFunction implements SkyFunction {
       return null;
     }
 
-    // Expand the registered toolchains. This is shared by all configurations with the same
-    // --extra_toolchains.
+    // Expand the registered toolchains and get the configuration-independent declarations. This
+    // is shared by all configurations with the same --extra_toolchains and no-config configuration.
     ToolchainDeclarationsValue declarations;
     try {
       declarations =
@@ -76,7 +107,8 @@ public class RegisteredToolchainsFunction implements SkyFunction {
               env.getValueOrThrow(
                   ToolchainDeclarationsValue.Key.create(
                       configuration.getFragment(PlatformConfiguration.class).getExtraToolchains(),
-                      key.restrictToModule()),
+                      key.restrictToModule(),
+                      CommonOptions.noConfigOptions(configuration.getOptions())),
                   InvalidToolchainLabelException.class);
     } catch (InvalidToolchainLabelException e) {
       throw new RegisteredToolchainsFunctionException(e, Transience.PERSISTENT);
@@ -85,14 +117,52 @@ public class RegisteredToolchainsFunction implements SkyFunction {
       return null;
     }
 
-    // Load the configured target for each, and get the declared toolchain providers.
+    // Analyze the remaining declarations in this configuration.
+    ImmutableMap<Label, DeclaredToolchainInfo> configIndependentToolchains =
+        declarations.configIndependentToolchains();
     ImmutableSetMultimap.Builder<Label, Label> toolchainResolutionFlags =
         ImmutableSetMultimap.builder();
-    ImmutableList<DeclaredToolchainInfo> registeredToolchains =
+    Map<Label, DeclaredToolchainInfo> configDependentToolchains =
         configureRegisteredToolchains(
-            env, configuration, declarations.labels(), toolchainResolutionFlags);
-    if (env.valuesMissing()) {
+            env,
+            key.getConfigurationKey(),
+            Collections2.filter(
+                declarations.labels(), label -> !configIndependentToolchains.containsKey(label)),
+            toolchainResolutionFlags);
+    if (configDependentToolchains == null) {
       return null;
+    }
+    ImmutableList<DeclaredToolchainInfo> registeredToolchains =
+        declarations.labels().stream()
+            .map(
+                label ->
+                    configIndependentToolchains.getOrDefault(
+                        label, configDependentToolchains.get(label)))
+            .collect(toImmutableList());
+
+    // Analyze the target settings in this configuration. These are typically shared by many
+    // toolchains.
+    Map<Label, ConfiguredTargetAndData> targetSettings =
+        analyzeTargetSettings(env, key.getConfigurationKey(), registeredToolchains);
+    // The target settings are validated as if they were dependencies of the toolchain, which
+    // requires the toolchain's rule.
+    SkyframeLookupResult toolchainPackages =
+        env.getValuesAndExceptions(
+            registeredToolchains.stream()
+                .filter(toolchain -> !toolchain.targetSettings().isEmpty())
+                .map(toolchain -> toolchain.targetLabel().getPackageIdentifier())
+                .collect(toImmutableSet()));
+    if (targetSettings == null || env.valuesMissing()) {
+      return null;
+    }
+
+    // Toolchain resolution for a toolchain type depends on the flags read by the target settings of
+    // all its registered toolchains, whether or not they match.
+    for (DeclaredToolchainInfo toolchain : registeredToolchains) {
+      for (Label label : toolchain.targetSettings()) {
+        addRequiredStarlarkFlags(
+            toolchain, targetSettings.get(label).getConfiguredTarget(), toolchainResolutionFlags);
+      }
     }
 
     // Check which toolchains are valid according to their configuration.
@@ -109,7 +179,8 @@ public class RegisteredToolchainsFunction implements SkyFunction {
                 : null;
         if (ConfigMatchingUtil.validate(
             toolchain.targetLabel(),
-            toolchain.targetSettings(),
+            validateTargetSettings(
+                toolchain, configuration, targetSettings, toolchainPackages, env.getListener()),
             errorHandler,
             ToolchainRule.TARGET_SETTING_ATTR)) {
           validToolchains.add(toolchain);
@@ -127,16 +198,215 @@ public class RegisteredToolchainsFunction implements SkyFunction {
   }
 
   /**
-   * Configures the {@code toolchain} targets in {@code labels} and returns their {@link
-   * DeclaredToolchainInfo}s.
-   *
-   * <p>Also adds to {@code toolchainResolutionFlags}, keyed by toolchain type, the Starlark flags
-   * each {@code toolchain} target requires. These are the flags its {@code target_settings} read.
+   * Analyzes the target settings of the given toolchains in the given configuration and returns
+   * them by label, or {@code null} if Skyframe values are missing.
    */
   @Nullable
-  private static ImmutableList<DeclaredToolchainInfo> configureRegisteredToolchains(
+  private static Map<Label, ConfiguredTargetAndData> analyzeTargetSettings(
       Environment env,
+      BuildConfigurationKey configurationKey,
+      ImmutableList<DeclaredToolchainInfo> toolchains)
+      throws InterruptedException, RegisteredToolchainsFunctionException {
+    SkyframeLookupResult values =
+        env.getValuesAndExceptions(
+            toolchains.stream()
+                .flatMap(toolchain -> toolchain.targetSettings().stream())
+                .map(label -> configuredTargetKey(label, configurationKey))
+                .collect(toImmutableSet()));
+    Map<Label, ConfiguredTargetValue> targetSettingValues = new HashMap<>();
+    // Report an error for any toolchain before returning due to missing values so that it is
+    // attributed to the toolchain even if the evaluation of other target settings is aborted.
+    for (DeclaredToolchainInfo toolchain : toolchains) {
+      for (Label label : toolchain.targetSettings()) {
+        if (targetSettingValues.containsKey(label)) {
+          continue;
+        }
+        try {
+          var value =
+              (ConfiguredTargetValue)
+                  values.getOrThrow(
+                      configuredTargetKey(label, configurationKey),
+                      ConfiguredValueCreationException.class,
+                      NoSuchThingException.class);
+          if (value != null) {
+            targetSettingValues.put(label, value);
+          }
+        } catch (ConfiguredValueCreationException e) {
+          throw new RegisteredToolchainsFunctionException(
+              new InvalidToolchainLabelException(toolchain.targetLabel(), e),
+              Transience.PERSISTENT);
+        } catch (NoSuchThingException e) {
+          throw new RegisteredToolchainsFunctionException(
+              new InvalidToolchainLabelException(toolchain.targetLabel(), e),
+              Transience.PERSISTENT);
+        }
+      }
+    }
+    if (env.valuesMissing()) {
+      return null;
+    }
+
+    Map<Label, ConfiguredTargetAndData> targetSettings = new HashMap<>();
+    for (Map.Entry<Label, ConfiguredTargetValue> entry : targetSettingValues.entrySet()) {
+      var targetSetting =
+          ConfiguredTargetAndData.fromConfiguredTargetInSkyframe(entry.getValue(), env);
+      if (targetSetting == null) {
+        return null;
+      }
+      targetSettings.put(entry.getKey(), targetSetting);
+    }
+    return targetSettings;
+  }
+
+  private static ConfiguredTargetKey configuredTargetKey(
+      Label label, BuildConfigurationKey configurationKey) {
+    return ConfiguredTargetKey.builder()
+        .setLabel(label)
+        .setConfigurationKey(configurationKey)
+        .build();
+  }
+
+  /**
+   * Returns the {@link ConfigMatchingProvider}s of the target settings of the given toolchain after
+   * validating them as if they were dependencies of the toolchain.
+   */
+  private ImmutableList<ConfigMatchingProvider> validateTargetSettings(
+      DeclaredToolchainInfo toolchain,
       BuildConfigurationValue configuration,
+      Map<Label, ConfiguredTargetAndData> targetSettings,
+      SkyframeLookupResult toolchainPackages,
+      ExtendedEventHandler eventHandler)
+      throws RegisteredToolchainsFunctionException {
+    if (toolchain.targetSettings().isEmpty()) {
+      return ImmutableList.of();
+    }
+    Rule rule = getRule(toolchain.targetLabel(), toolchainPackages);
+    Attribute attribute =
+        rule.getRuleClassObject()
+            .getAttributeProvider()
+            .getAttributeByName(ToolchainRule.TARGET_SETTING_ATTR);
+    var validationContext = new TargetSettingsValidationContext(rule, configuration, eventHandler);
+    ImmutableList.Builder<ConfigMatchingProvider> matchingProviders = ImmutableList.builder();
+    for (Label label : toolchain.targetSettings()) {
+      ConfiguredTargetAndData targetSetting = targetSettings.get(label);
+      ConfigMatchingProvider matchingProvider =
+          targetSetting.getConfiguredTarget().getProvider(ConfigMatchingProvider.class);
+      if (matchingProvider != null) {
+        matchingProviders.add(matchingProvider);
+      } else {
+        validationContext.attributeError(
+            ToolchainRule.TARGET_SETTING_ATTR,
+            String.format(
+                "%s is misplaced here (expected config_setting)",
+                AliasProvider.describeTargetWithAliases(targetSetting, TargetMode.WITH_KIND)));
+      }
+      prerequisiteValidator.validate(validationContext, targetSetting, attribute);
+    }
+    if (validationContext.hasErrors()) {
+      throw new RegisteredToolchainsFunctionException(
+          new InvalidToolchainLabelException(
+              toolchain.targetLabel(), "invalid " + ToolchainRule.TARGET_SETTING_ATTR),
+          Transience.PERSISTENT);
+    }
+    return matchingProviders.build();
+  }
+
+  private static Rule getRule(Label label, SkyframeLookupResult packages) {
+    PackageValue packageValue = (PackageValue) packages.get(label.getPackageIdentifier());
+    try {
+      return (Rule) packageValue.getPackage().getTarget(label.getName());
+    } catch (NoSuchTargetException e) {
+      // The toolchain has already been analyzed successfully.
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /**
+   * Reports the errors and warnings about the target settings of a toolchain in the same way as if
+   * they were dependencies of it.
+   */
+  private static final class TargetSettingsValidationContext
+      implements PrerequisiteValidationContext {
+    private final Rule rule;
+    private final BuildConfigurationValue configuration;
+    private final ExtendedEventHandler eventHandler;
+    private boolean hasErrors = false;
+
+    TargetSettingsValidationContext(
+        Rule rule, BuildConfigurationValue configuration, ExtendedEventHandler eventHandler) {
+      this.rule = rule;
+      this.configuration = configuration;
+      this.eventHandler = eventHandler;
+    }
+
+    @Override
+    public Rule getRule() {
+      return rule;
+    }
+
+    @Override
+    public BuildConfigurationValue getConfiguration() {
+      return configuration;
+    }
+
+    @Override
+    @Nullable
+    public Aspect getMainAspect() {
+      return null;
+    }
+
+    @Override
+    public void ruleWarning(String message) {
+      eventHandler.handle(Event.warn(rule.getLocation(), prefixRuleMessage(message)));
+    }
+
+    @Override
+    public void ruleError(String message) {
+      hasErrors = true;
+      eventHandler.handle(Event.error(rule.getLocation(), prefixRuleMessage(message)));
+    }
+
+    @Override
+    public void attributeWarning(String attrName, String message) {
+      eventHandler.handle(
+          Event.warn(rule.getLocation(), prefixAttributeMessage(attrName, message)));
+    }
+
+    @Override
+    public void attributeError(String attrName, String message) {
+      hasErrors = true;
+      eventHandler.handle(
+          Event.error(rule.getLocation(), prefixAttributeMessage(attrName, message)));
+    }
+
+    @Override
+    public boolean hasErrors() {
+      return hasErrors;
+    }
+
+    private String prefixRuleMessage(String message) {
+      return String.format("in %s rule %s: %s", rule.getRuleClass(), rule.getLabel(), message);
+    }
+
+    private String prefixAttributeMessage(String attrName, String message) {
+      return String.format(
+          "in %s attribute of %s rule %s: %s",
+          attrName, rule.getRuleClass(), rule.getLabel(), message);
+    }
+  }
+
+  /**
+   * Analyzes the given toolchain targets in the given configuration and returns their {@link
+   * DeclaredToolchainInfo}s, or {@code null} if Skyframe values are missing.
+   *
+   * <p>Also adds to {@code toolchainResolutionFlags}, keyed by toolchain type, the Starlark flags
+   * each toolchain target requires. These are the flags read by {@code select()}s, but not those
+   * read by the {@code target_settings}, which aren't dependencies of the target.
+   */
+  @Nullable
+  static Map<Label, DeclaredToolchainInfo> configureRegisteredToolchains(
+      Environment env,
+      BuildConfigurationKey configurationKey,
       Collection<Label> labels,
       ImmutableSetMultimap.Builder<Label, Label> toolchainResolutionFlags)
       throws InterruptedException, RegisteredToolchainsFunctionException {
@@ -146,12 +416,12 @@ public class RegisteredToolchainsFunction implements SkyFunction {
                 label ->
                     ConfiguredTargetKey.builder()
                         .setLabel(label)
-                        .setConfiguration(configuration)
+                        .setConfigurationKey(configurationKey)
                         .build())
             .collect(toImmutableSet());
 
     SkyframeLookupResult values = env.getValuesAndExceptions(keys);
-    ImmutableList.Builder<DeclaredToolchainInfo> toolchains = new ImmutableList.Builder<>();
+    Map<Label, DeclaredToolchainInfo> toolchains = new HashMap<>();
     boolean valuesMissing = false;
     for (ActionLookupKey key : keys) {
       Label toolchainLabel = key.getLabel();
@@ -168,13 +438,8 @@ public class RegisteredToolchainsFunction implements SkyFunction {
           throw new RegisteredToolchainsFunctionException(
               new InvalidToolchainLabelException(toolchainLabel), Transience.PERSISTENT);
         }
-        toolchains.add(toolchainInfo);
-        RequiredConfigFragmentsProvider requiredFragments =
-            target.getProvider(RequiredConfigFragmentsProvider.class);
-        if (requiredFragments != null) {
-          toolchainResolutionFlags.putAll(
-              toolchainInfo.toolchainType().typeLabel(), requiredFragments.starlarkOptions());
-        }
+        toolchains.put(toolchainLabel, toolchainInfo);
+        addRequiredStarlarkFlags(toolchainInfo, target, toolchainResolutionFlags);
       } catch (ConfiguredValueCreationException e) {
         throw new RegisteredToolchainsFunctionException(
             new InvalidToolchainLabelException(toolchainLabel, e), Transience.PERSISTENT);
@@ -184,7 +449,23 @@ public class RegisteredToolchainsFunction implements SkyFunction {
     if (valuesMissing) {
       return null;
     }
-    return toolchains.build();
+    return toolchains;
+  }
+
+  /**
+   * Adds the Starlark flags required by the given target, if known, to {@code
+   * toolchainResolutionFlags} under the type of the given toolchain.
+   */
+  private static void addRequiredStarlarkFlags(
+      DeclaredToolchainInfo toolchain,
+      ConfiguredTarget target,
+      ImmutableSetMultimap.Builder<Label, Label> toolchainResolutionFlags) {
+    RequiredConfigFragmentsProvider requiredFragments =
+        target.getProvider(RequiredConfigFragmentsProvider.class);
+    if (requiredFragments != null) {
+      toolchainResolutionFlags.putAll(
+          toolchain.toolchainType().typeLabel(), requiredFragments.starlarkOptions());
+    }
   }
 
   /**
@@ -210,6 +491,14 @@ public class RegisteredToolchainsFunction implements SkyFunction {
 
     public InvalidToolchainLabelException(Label invalidLabel, ConfiguredValueCreationException e) {
       super(formatMessage(invalidLabel.getCanonicalForm(), e.getMessage()), e);
+    }
+
+    public InvalidToolchainLabelException(Label invalidLabel, NoSuchThingException e) {
+      super(formatMessage(invalidLabel.getCanonicalForm(), e.getMessage()), e);
+    }
+
+    private InvalidToolchainLabelException(Label invalidLabel, String reason) {
+      super(formatMessage(invalidLabel.getCanonicalForm(), reason));
     }
 
     public InvalidToolchainLabelException(Label invalidLabel, InvalidConfigurationException e) {
