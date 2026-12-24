@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.skyframe;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.base.Preconditions;
@@ -51,6 +52,7 @@ import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.events.NullEventHandler;
 import com.google.devtools.build.lib.skyframe.ArtifactFunction.SourceArtifactException;
 import com.google.devtools.build.lib.util.Fingerprint;
+import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileStatusWithDigestAdapter;
 import com.google.devtools.build.lib.vfs.Path;
@@ -66,8 +68,10 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Map;
 import javax.annotation.Nullable;
 import org.junit.Before;
@@ -271,6 +275,96 @@ public class ArtifactFunctionTest extends ArtifactFunctionTestCase {
     assertThat(value2.getChildValues()).doesNotContainKey(treeFileArtifact1);
     assertThat(value.getChildValues().get(treeFileArtifact1).getDigest()).isNotNull();
     assertThat(value2.getChildValues().get(treeFileArtifact2).getDigest()).isNotNull();
+  }
+
+  @Test
+  public void sourceDirectory_metadataHasContents() throws Throwable {
+    file(root.getRelative("pkg/dir/file"), "a");
+    file(root.getRelative("pkg/dir/sub/file"), "bc");
+    root.getRelative("pkg/dir/sub/empty").createDirectoryAndParents();
+    root.getRelative("pkg/dir/link_to_file").createSymbolicLink(PathFragment.create("sub/file"));
+    file(root.getRelative("outside/nested/file"), "def");
+    root.getRelative("pkg/dir/link_to_dir")
+        .createSymbolicLink(PathFragment.create("../../outside"));
+
+    FileArtifactValue metadata =
+        (FileArtifactValue) evaluateArtifactValue(createSourceArtifact("pkg/dir"));
+
+    assertThat(describeContents(metadata))
+        .containsExactly(
+            "file", describe("a"),
+            "sub/file", describe("bc"),
+            "link_to_file", describe("bc"),
+            "link_to_dir/nested/file", describe("def"));
+  }
+
+  @Test
+  public void symlinkToSourceDirectory_metadataHasContents() throws Throwable {
+    file(root.getRelative("outside/sub/file"), "a");
+    root.getRelative("link").createSymbolicLink(PathFragment.create("outside"));
+
+    FileArtifactValue metadata =
+        (FileArtifactValue) evaluateArtifactValue(createSourceArtifact("link"));
+
+    assertThat(describeContents(metadata)).containsExactly("sub/file", describe("a"));
+  }
+
+  @Test
+  public void sourceDirectoryInMemory_metadataIsTheSameAsOnDisk() throws Throwable {
+    var digests = new ArrayList<byte[]>();
+    for (boolean inMemory : new boolean[] {false, true}) {
+      // Replaces the file system and the evaluator.
+      baseSetUp();
+      statHasMetadata = inMemory;
+      file(root.getRelative("dir/file"), "a");
+      file(root.getRelative("dir/sub/file"), "bc");
+      root.getRelative("dir/link").createSymbolicLink(PathFragment.create("sub/file"));
+
+      FileArtifactValue metadata =
+          (FileArtifactValue) evaluateArtifactValue(createSourceArtifact("dir"));
+
+      assertThat(describeContents(metadata))
+          .containsExactly(
+              "file", describe("a"), "sub/file", describe("bc"), "link", describe("bc"));
+      digests.add(metadata.getDigest());
+    }
+    assertThat(digests.get(1)).isEqualTo(digests.get(0));
+  }
+
+  @Test
+  public void sourceDirectoryWithDanglingSymlink_metadataHasNoContents() throws Throwable {
+    file(root.getRelative("dir/file"), "a");
+    root.getRelative("dir/dangling").createSymbolicLink(PathFragment.create("missing"));
+
+    FileArtifactValue metadata =
+        (FileArtifactValue) evaluateArtifactValue(createSourceArtifact("dir"));
+
+    // There is no digest to report for the symlink.
+    assertThat(metadata.getDigest()).isNotNull();
+    assertThat(metadata.getDirectoryContents()).isNull();
+  }
+
+  private static Map<String, String> describeContents(FileArtifactValue metadata) {
+    var contents = new HashMap<String, String>();
+    metadata
+        .getDirectoryContents()
+        .forEachFile(
+            (path, file) ->
+                assertThat(
+                        contents.put(
+                            path.getPathString(), describe(file.getDigest(), file.getSize())))
+                    .isNull());
+    return contents;
+  }
+
+  private static String describe(String contents) {
+    return describe(
+        DigestHashFunction.SHA256.getHashFunction().hashString(contents, ISO_8859_1).asBytes(),
+        contents.length());
+  }
+
+  private static String describe(byte[] digest, long size) {
+    return HexFormat.of().formatHex(digest) + "/" + size;
   }
 
   private static void file(Path path, String contents) throws Exception {

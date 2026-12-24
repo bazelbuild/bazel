@@ -55,6 +55,7 @@ import java.io.InputStream;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 import javax.annotation.Nullable;
 
 /**
@@ -155,6 +156,27 @@ public abstract class FileArtifactValue implements SkyValue, HasDigest {
    */
   public boolean isInMemoryOutput() {
     return false;
+  }
+
+  /** The files in a source directory, as they were when the directory's digest was computed. */
+  public interface DirectoryContents {
+    /**
+     * Calls the consumer once for every file below the directory, in no particular order.
+     *
+     * <p>Symlinks are followed: one that points to a file is a file, and the files of a directory
+     * that a symlink points to are below the symlink. Empty directories are left out. The path is
+     * relative to the directory, and the metadata has a digest.
+     */
+    void forEachFile(BiConsumer<PathFragment, FileArtifactValue> consumer);
+  }
+
+  /**
+   * Returns the files in the source directory this metadata describes, or null if this metadata
+   * isn't for a source directory or doesn't know the digest of every file in it.
+   */
+  @Nullable
+  public DirectoryContents getDirectoryContents() {
+    return null;
   }
 
   @Nullable
@@ -502,7 +524,18 @@ public abstract class FileArtifactValue implements SkyValue, HasDigest {
   }
 
   public static FileArtifactValue createForDirectoryWithHash(byte[] digest) {
-    return new HashedDirectoryArtifactValue(digest);
+    return createForDirectoryWithHash(digest, /* contents= */ null);
+  }
+
+  /**
+   * Creates a FileArtifactValue for a source directory.
+   *
+   * @param digest a hash of the names and contents of everything in the directory
+   * @param contents the files the hash was computed from, if their digests are known
+   */
+  public static FileArtifactValue createForDirectoryWithHash(
+      byte[] digest, @Nullable DirectoryContents contents) {
+    return new HashedDirectoryArtifactValue(digest, contents);
   }
 
   public static FileArtifactValue createForDirectoryWithMtime(long mtimeNanos) {
@@ -615,8 +648,19 @@ public abstract class FileArtifactValue implements SkyValue, HasDigest {
 
     private final byte[] digest;
 
-    private HashedDirectoryArtifactValue(byte[] digest) {
+    // Not part of equals() since the digest covers it. Not serialized since it is only a shortcut
+    // for reading the directory.
+    @Nullable private final transient DirectoryContents contents;
+
+    private HashedDirectoryArtifactValue(byte[] digest, @Nullable DirectoryContents contents) {
       this.digest = digest;
+      this.contents = contents;
+    }
+
+    @Nullable
+    @Override
+    public DirectoryContents getDirectoryContents() {
+      return contents;
     }
 
     @Override

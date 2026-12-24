@@ -16,14 +16,18 @@ package com.google.devtools.build.lib.skyframe;
 import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.FileStatusWithMetadata;
 import com.google.devtools.build.lib.actions.util.InjectedActionLookupKey;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.clock.BlazeClock;
+import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.skyframe.ExternalFilesHelper.ExternalFileAction;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheDeps;
@@ -32,6 +36,7 @@ import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileStateKey;
+import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -51,6 +56,8 @@ import java.io.IOException;
 import java.util.LinkedHashSet;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.annotation.Nullable;
+import net.starlark.java.eval.StarlarkSemantics;
 import org.junit.Before;
 
 abstract class ArtifactFunctionTestCase {
@@ -58,6 +65,10 @@ abstract class ArtifactFunctionTestCase {
 
   protected LinkedHashSet<ActionAnalysisMetadata> actions;
   protected boolean fastDigest = false;
+
+  /** Whether files have their metadata in memory, like those of a remote external repository. */
+  protected boolean statHasMetadata = false;
+
   protected RecordingDifferencer differencer = new SequencedRecordingDifferencer();
   protected MemoizingEvaluator evaluator;
   protected Path root;
@@ -99,6 +110,18 @@ abstract class ArtifactFunctionTestCase {
                         SyscallCache.NO_CACHE,
                         externalFilesHelper))
                 .put(SkyFunctions.FILE, new FileFunction(pkgLocator, directories))
+                .put(SkyFunctions.DIRECTORY_LISTING, new DirectoryListingFunction())
+                .put(
+                    SkyFunctions.DIRECTORY_LISTING_STATE,
+                    new DirectoryListingStateFunction(externalFilesHelper, SyscallCache.NO_CACHE))
+                .put(
+                    SkyFunctions.RECURSIVE_FILESYSTEM_TRAVERSAL,
+                    new RecursiveFilesystemTraversalFunction(
+                        SyscallCache.NO_CACHE,
+                        directories
+                            .getOutputBase()
+                            .getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION)))
+                .put(SkyFunctions.IGNORED_SUBDIRECTORIES, IgnoredSubdirectoriesFunction.NOOP)
                 .put(
                     Artifact.ARTIFACT,
                     new ArtifactFunction(
@@ -112,7 +135,8 @@ abstract class ArtifactFunctionTestCase {
                 .put(
                     SkyFunctions.PACKAGE_LOOKUP,
                     new PackageLookupFunction(
-                        null, BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY))
+                        new AtomicReference<>(ImmutableSet.of()),
+                        BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY))
                 .put(
                     SkyFunctions.ACTION_TEMPLATE_EXPANSION,
                     new ActionTemplateExpansionFunction(actionKeyContext))
@@ -120,6 +144,7 @@ abstract class ArtifactFunctionTestCase {
             differencer);
     PrecomputedValue.BUILD_ID.set(differencer, UUID.randomUUID());
     PrecomputedValue.PATH_PACKAGE_LOCATOR.set(differencer, pkgLocator.get());
+    PrecomputedValue.STARLARK_SEMANTICS.set(differencer, StarlarkSemantics.DEFAULT);
     actions = new LinkedHashSet<>();
   }
 
@@ -149,7 +174,60 @@ abstract class ArtifactFunctionTestCase {
     }
   }
 
-  /** InMemoryFileSystem that can pretend to do a fast digest. */
+  private record FileStatusFromMetadata(FileArtifactValue metadata)
+      implements FileStatusWithMetadata {
+    @Override
+    public FileArtifactValue getMetadata() {
+      return metadata;
+    }
+
+    @Override
+    public byte[] getDigest() {
+      return metadata.getDigest();
+    }
+
+    @Override
+    public boolean isFile() {
+      return true;
+    }
+
+    @Override
+    public boolean isDirectory() {
+      return false;
+    }
+
+    @Override
+    public boolean isSymbolicLink() {
+      return false;
+    }
+
+    @Override
+    public boolean isSpecialFile() {
+      return false;
+    }
+
+    @Override
+    public long getSize() {
+      return metadata.getSize();
+    }
+
+    @Override
+    public long getLastModifiedTimeNanos() {
+      return 0;
+    }
+
+    @Override
+    public long getLastChangeTimeNanos() {
+      return 0;
+    }
+
+    @Override
+    public long getNodeId() {
+      return 0;
+    }
+  }
+
+  /** InMemoryFileSystem that can pretend to do a fast digest or to have the metadata of files. */
   protected class CustomInMemoryFs extends InMemoryFileSystem {
     CustomInMemoryFs() {
       super(DigestHashFunction.SHA256);
@@ -159,6 +237,17 @@ abstract class ArtifactFunctionTestCase {
     @SuppressWarnings("UnsynchronizedOverridesSynchronized")
     public byte[] getFastDigest(PathFragment path) throws IOException {
       return fastDigest ? getDigest(path) : null;
+    }
+
+    @Override
+    @Nullable
+    public FileStatus statIfFound(PathFragment path, boolean followSymlinks) throws IOException {
+      FileStatus stat = super.statIfFound(path, followSymlinks);
+      return statHasMetadata && stat != null && stat.isFile()
+          ? new FileStatusFromMetadata(
+              FileArtifactValue.createForRemoteFile(
+                  getDigest(path), stat.getSize(), /* locationIndex= */ 1))
+          : stat;
     }
   }
 }

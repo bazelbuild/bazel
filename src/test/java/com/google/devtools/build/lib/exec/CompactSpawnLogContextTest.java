@@ -27,11 +27,13 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedMap;
+import com.google.common.hash.HashCode;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.BuildConfigurationEvent;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.ParamFileActionInput;
 import com.google.devtools.build.lib.actions.ParameterFile.ParameterFileType;
@@ -43,6 +45,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.exec.Protos.Digest;
 import com.google.devtools.build.lib.exec.Protos.ExecLogEntry;
 import com.google.devtools.build.lib.exec.Protos.File;
 import com.google.devtools.build.lib.exec.Protos.SpawnExec;
@@ -766,6 +769,79 @@ public final class CompactSpawnLogContextTest extends SpawnLogContextTestBase {
                 .addInputs(fileWithContents("failing_set_file"))
                 .addInputs(fileWithContents("succeeding_input"))
                 .build());
+  }
+
+  @Test
+  public void testSourceDirectoryWithKnownContentsIsNotRead(@TestParameter InputsMode inputsMode)
+      throws Exception {
+    Artifact dir = ActionsTestUtil.createArtifact(rootDir, "dir");
+    // In an order that differs from the one in the log.
+    ImmutableList<String> children = ImmutableList.of("sub/file", "sub.file", "file");
+    for (String child : children) {
+      Path path = dir.getPath().getRelative(child);
+      path.getParentDirectory().createDirectoryAndParents();
+      writeFile(path, child);
+    }
+    FakeActionInputFileCache inputMetadataProvider = new FakeActionInputFileCache();
+    inputMetadataProvider.put(
+        dir,
+        FileArtifactValue.createForDirectoryWithHash(
+            new byte[] {1, 2, 3},
+            consumer -> {
+              for (String child : children) {
+                Digest digest = getDigest(child);
+                consumer.accept(
+                    PathFragment.create(child),
+                    FileArtifactValue.createForVirtualActionInput(
+                        HashCode.fromString(digest.getHash()).asBytes(), digest.getSizeBytes()));
+              }
+            }));
+    SpawnBuilder spawn = defaultSpawnBuilder().withInput(dir);
+    if (inputsMode.isTool()) {
+      spawn.withTools(dir);
+    }
+    RecordingFileSystem recordingFs = new RecordingFileSystem(fs);
+    SpawnLogContext context = createSpawnLogContext();
+
+    context.logSpawn(
+        spawn.build(),
+        inputMetadataProvider,
+        createInputMap(),
+        recordingFs,
+        defaultTimeout(),
+        defaultSpawnResult());
+
+    assertThat(recordingFs.accessedPaths).isEmpty();
+    // The same as if the directory had been read.
+    SpawnExec.Builder expected = defaultSpawnExecBuilder();
+    for (String child : ImmutableList.of("file", "sub.file", "sub/file")) {
+      expected.addInputs(
+          File.newBuilder()
+              .setPath("dir/" + child)
+              .setDigest(getDigest(child))
+              .setIsTool(inputsMode.isTool()));
+    }
+    closeAndAssertLog(context, expected.build());
+  }
+
+  /** A filesystem that records every path it is asked about. */
+  private static final class RecordingFileSystem extends PathTransformingDelegateFileSystem {
+    final Set<PathFragment> accessedPaths = ConcurrentHashMap.newKeySet();
+
+    RecordingFileSystem(FileSystem delegateFs) {
+      super(delegateFs);
+    }
+
+    @Override
+    protected PathFragment toDelegatePath(PathFragment path) {
+      accessedPaths.add(path);
+      return path;
+    }
+
+    @Override
+    protected PathFragment fromDelegatePath(PathFragment delegatePath) {
+      return delegatePath;
+    }
   }
 
   /**
