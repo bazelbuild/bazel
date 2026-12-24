@@ -435,6 +435,30 @@ public class SandboxHelpersTest {
   }
 
   @Test
+  public void cleanExisting_deletesSymlinkInPlaceOfEmptyInput() throws Exception {
+    // Creating the empty input would otherwise truncate the target of the symlink.
+    Path target = scratch.file("/source/file", "content");
+    PathFragment emptyInput = PathFragment.create("pkg/empty");
+    Path symlink = execRoot.getRelative(emptyInput);
+    symlink.getParentDirectory().createDirectory();
+    symlink.createSymbolicLink(target);
+    Map<PathFragment, Path> files = new HashMap<>();
+    files.put(emptyInput, null);
+    Set<PathFragment> inputsToCreate = new LinkedHashSet<>(files.keySet());
+
+    SandboxHelpers.cleanExisting(
+        execRoot.getParentDirectory(),
+        new SandboxInputs(files, ImmutableMap.of(), ImmutableMap.of()),
+        inputsToCreate,
+        new LinkedHashSet<>(ImmutableList.of(PathFragment.create("pkg"))),
+        execRoot,
+        treeDeleter);
+
+    assertThat(symlink.exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(inputsToCreate).containsExactly(emptyInput);
+  }
+
+  @Test
   public void cleanExisting_withInMemoryContents_tracksEmptyInputs(
       @TestParameter boolean keepEmptyInput) throws Exception {
     PathFragment emptyInput = PathFragment.create("api/__init__.py");

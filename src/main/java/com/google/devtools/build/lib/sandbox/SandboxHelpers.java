@@ -486,7 +486,10 @@ public final class SandboxHelpers {
             treeDeleter.deleteTree(absPath);
           }
         }
-      } else if (!inputsToCreate.contains(pathRelativeToWorkDir)) {
+      } else if (!inputsToCreate.contains(pathRelativeToWorkDir)
+          || inputs.getFiles().containsKey(pathRelativeToWorkDir)) {
+        // An empty input is always created again: the previous action may have replaced it with a
+        // link, and truncating it in place would then empty the link's target.
         absPath.delete();
       }
     }

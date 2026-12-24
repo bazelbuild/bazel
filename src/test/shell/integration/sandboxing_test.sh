@@ -928,6 +928,51 @@ EOF
     || fail "Expected build to succeed"
 }
 
+function test_sandbox_reuse_does_not_empty_target_of_symlink() {
+  add_rules_python "MODULE.bazel"
+  mkdir pkg
+  cat >pkg/BUILD <<'EOF'
+load("@rules_python//python:py_binary.bzl", "py_binary")
+
+# Its runfiles contain an implicitly created empty __init__.py in each directory.
+py_binary(
+  name = "tool",
+  srcs = [ "tool.py" ],
+  legacy_create_init = 1,
+)
+genrule(
+  name = "a",
+  srcs = [ "victim.txt" ],
+  outs = [ "a.out" ],
+  tools = [ ":tool" ],
+  cmd = """
+init=$(execpath :tool).runfiles/_main/pkg/__init__.py
+[[ -f $$init && ! -s $$init ]]
+ln -sf $$(readlink pkg/victim.txt) $$init
+touch $@
+""",
+)
+genrule(
+  name = "b",
+  srcs = [ "victim.txt", ":a" ],
+  outs = [ "b.out" ],
+  tools = [ ":tool" ],
+  cmd = """
+cat $(execpath :tool).runfiles/_main/pkg/__init__.py pkg/victim.txt > $@
+""",
+)
+EOF
+  touch pkg/tool.py
+  echo victim > pkg/victim.txt
+
+  # :b runs after :a and reuses its sandbox.
+  bazel build --reuse_sandbox_directories \
+    --noexperimental_inmemory_sandbox_stashes \
+    //pkg:b >"${TEST_log}" 2>&1 || fail "Expected build to succeed"
+  assert_equals victim "$(cat pkg/victim.txt)"
+  assert_equals victim "$(cat bazel-bin/pkg/b.out)"
+}
+
 function test_sandbox_reuse_stashes_sandbox_with_changing_hermetic_tmp_and_clean() {
   mkdir pkg
   cat >pkg/BUILD <<'EOF'
