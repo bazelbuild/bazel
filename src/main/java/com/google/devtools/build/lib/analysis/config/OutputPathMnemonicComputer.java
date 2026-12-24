@@ -273,7 +273,10 @@ public final class OutputPathMnemonicComputer {
 
       if (!PlatformOptions.platformIsDefault(platform)) {
         // Target names may contain slashes, but the mnemonic has to be a single path segment.
-        return platform.getName().replace('/', '_');
+        String name = platform.getName().replace('/', '_');
+        // The repo prefix keeps same-named platforms from different repos apart.
+        var repository = platform.getRepository();
+        return repository.isMain() ? name : repository.getName() + "_" + name;
       }
       // Fall back to using the CPU.
       ctx.markAsExplicitInOutputPathFor("cpu");
