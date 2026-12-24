@@ -16,9 +16,14 @@ package com.google.devtools.build.lib.skyframe.config;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
+import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.transitions.BaselineOptionsValue;
+import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
+import com.google.devtools.build.lib.analysis.starlark.StarlarkTransition;
+import com.google.devtools.build.lib.analysis.starlark.StarlarkTransition.TransitionException;
 import com.google.devtools.build.lib.analysis.test.TestTrimmingLogic;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue.Precomputed;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
@@ -106,6 +111,35 @@ public final class BaselineOptionsFunction implements SkyFunction {
     adjustedBaselineOptions
         .get(PlatformOptions.class)
         .setPlatforms(ImmutableList.of(key.newPlatform()));
+
+    // Reset flags with scope = "platform" like a transition to the new platform does, so that the
+    // baseline doesn't retain the values set by the baseline platform's flags.
+    CoreOptions coreOptions = mappedBaselineOptions.get(CoreOptions.class);
+    // Same key as in BuildConfigurationFunction, so the node is shared.
+    StarlarkBuildSettingsDetailsValue.Key flagDetailsKey =
+        StarlarkBuildSettingsDetailsValue.keyForStarlarkOptions(
+            mappedBaselineOptions.getStarlarkOptions(),
+            coreOptions == null ? ImmutableSet.of() : coreOptions.getHostFlagAliases());
+    if (flagDetailsKey != null) {
+      StarlarkBuildSettingsDetailsValue flagDetails;
+      try {
+        flagDetails =
+            (StarlarkBuildSettingsDetailsValue)
+                env.getValueOrThrow(flagDetailsKey, TransitionException.class);
+      } catch (TransitionException e) {
+        throw new BaselineOptionsFunctionException(e);
+      }
+      if (flagDetails == null) {
+        return null;
+      }
+      adjustedBaselineOptions =
+          StarlarkTransition.resetPlatformScopedSettingsIfPlatformsChanged(
+              adjustedBaselineOptions,
+              mappedBaselineOptions.get(PlatformOptions.class).getPlatforms(),
+              /* outputSettings= */ ImmutableSet.of(),
+              /* details= */ StarlarkBuildSettingsDetailsValue.EMPTY,
+              flagDetails);
+    }
 
     // Re-apply platform_mappings if the current platform is different than the baseline platform.
     //
