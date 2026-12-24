@@ -439,7 +439,18 @@ public class RemoteActionFileSystem extends FileSystem {
   @Override
   public OutputStream getOutputStream(PathFragment path, boolean append, boolean internal)
       throws IOException {
-    return localFs.getPath(path).getOutputStream(append, internal);
+    OutputStream out = localFs.getPath(path).getOutputStream(append, internal);
+    // The local file now holds the output's contents. A remote output tree entry for the same path
+    // (e.g. from a cache hit whose output the action rewrites after the spawn, like a path mapped
+    // .jdeps file) is stale: stat would keep returning its metadata, and a later prefetch would
+    // download the old contents over the local file.
+    if (isOutput(path)) {
+      PathFragment canonicalPath = resolveSymbolicLinksForParent(path);
+      if (remoteOutputTree.getPath(canonicalPath).isFile(Symlinks.NOFOLLOW)) {
+        remoteOutputTree.getPath(canonicalPath).delete();
+      }
+    }
+    return out;
   }
 
   @Override
