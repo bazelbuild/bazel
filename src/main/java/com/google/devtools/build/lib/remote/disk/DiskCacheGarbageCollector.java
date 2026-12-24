@@ -128,9 +128,9 @@ public final class DiskCacheGarbageCollector {
 
     /** Returns a human-readable summary. */
     public String displayString() {
-      double elapsedSeconds = elapsedTime.toSecondsPart() + elapsedTime.toMillisPart() / 1000.0;
-      int filesPerSecond = (int) Math.round((double) deletedEntries / elapsedSeconds);
-      int bytesPerSecond = (int) Math.round((double) deletedBytes / elapsedSeconds);
+      double elapsedSeconds = Math.max(elapsedTime.toMillis(), 1) / 1000.0;
+      long filesPerSecond = Math.round(deletedEntries / elapsedSeconds);
+      long bytesPerSecond = Math.round(deletedBytes / elapsedSeconds);
 
       return "Deleted %d of %d files, reclaimed %s of %s in %.2f seconds (%d files/s, %s/s)%s"
           .formatted(
