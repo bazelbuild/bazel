@@ -56,9 +56,11 @@ public final class AsyncDirectoryCleaner {
   /**
    * Constructs the {@link Command} used to daemonize directory deletion.
    *
-   * <p>The executed shell script recursively makes all directories writable ({@code find ./$1 -type
-   * d -not -perm -u=rwx -exec chmod -f u=rwx {} +}) and deletes the directory ({@code rm -rf
-   * ./$1}). Passing {@code dirNameToDelete} as positional argument {@code $1} safely avoids word
+   * <p>The executed shell script recursively makes all directories writable with {@code find} and
+   * {@code chmod}, and deletes the directory ({@code rm -rf ./$1}). Directories that can't be
+   * listed need their own {@code chmod}, so that it runs before {@code find} descends into them.
+   *
+   * <p>Passing {@code dirNameToDelete} as positional argument {@code $1} safely avoids word
    * splitting, globbing, or shell quotation issues.
    */
   private static Command createDaemonizedDeleteCommand(
@@ -80,8 +82,10 @@ public final class AsyncDirectoryCleaner {
             "/bin/sh",
             "/bin/sh",
             "-c",
-            "/usr/bin/find \"./$1\" -type d -not -perm -u=rwx -exec /bin/chmod -f u=rwx {}"
-                + " +; /bin/rm -rf \"./$1\"",
+            "/usr/bin/find \"./$1\" -type d"
+                + " \\( -not -perm -u=rx -exec /bin/chmod -f u=rwx {} \\;"
+                + " -o -not -perm -u=rwx -exec /bin/chmod -f u=rwx {} + \\);"
+                + " /bin/rm -rf \"./$1\"",
             "_",
             dirNameToDelete)
         .setWorkingDir(parentDir)

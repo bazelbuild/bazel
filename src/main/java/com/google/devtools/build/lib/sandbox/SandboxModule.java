@@ -32,10 +32,13 @@ import com.google.devtools.build.lib.exec.TreeDeleter;
 import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
+import com.google.devtools.build.lib.runtime.AsyncDirectoryCleaner;
 import com.google.devtools.build.lib.runtime.BlazeModule;
+import com.google.devtools.build.lib.runtime.BlazeServerStartupOptions;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Sandbox;
+import com.google.devtools.build.lib.shell.CommandException;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Fingerprint;
@@ -100,6 +103,13 @@ public final class SandboxModule extends BlazeModule {
    */
   // Package-private for testing
   @Nullable TreeDeleter treeDeleter;
+
+  /**
+   * The tool that starts the process which deletes the trash after the server has exited, or null
+   * if the server has to delete it itself.
+   */
+  // Package-private for testing
+  @Nullable Path daemonize;
 
   /**
    * Whether to remove the sandbox worker directories after a build or not. Useful for debugging to
@@ -203,6 +213,16 @@ public final class SandboxModule extends BlazeModule {
     SandboxOptions options = checkNotNull(env.getOptions().getOptions(SandboxOptions.class));
     sandboxBase = computeSandboxBase(options, env);
     Path trashBase = sandboxBase.getRelative(AsynchronousTreeDeleter.MOVED_TRASH_DIR);
+
+    // daemonize doesn't exist on Windows.
+    BlazeServerStartupOptions startupOptions =
+        cmdEnv.getRuntime().getStartupOptionsProvider().getOptions(BlazeServerStartupOptions.class);
+    boolean allowServerSubprocesses =
+        startupOptions == null || startupOptions.getAllowServerSubprocesses();
+    daemonize =
+        OS.getCurrent() == OS.WINDOWS || !allowServerSubprocesses
+            ? null
+            : cmdEnv.getBlazeWorkspace().getBinTools().getEmbeddedPath("daemonize");
 
     // Do not remove the sandbox base when --sandbox_debug was specified so that people can check
     // out the contents of the generated sandbox directories.
@@ -574,19 +594,74 @@ public final class SandboxModule extends BlazeModule {
   }
 
   private void commonShutdown() {
-    // Try to clean up as much garbage as possible, if there happens to be any. This will delay
-    // server termination but it's the nice thing to do. If the user gets impatient, they can always
-    // kill us again.
+    // Clean up as much garbage as possible, if there happens to be any. A later server may never do
+    // it, because the sandbox base depends on the output base. Deleting takes as long as there are
+    // files, and the client kills a server that is still running a minute after it was asked to
+    // shut down, so leave it to another process if we can.
+    AsynchronousTreeDeleter handedOver =
+        daemonize != null && treeDeleter instanceof AsynchronousTreeDeleter asyncTreeDeleter
+            ? asyncTreeDeleter
+            : null;
+    if (handedOver != null) {
+      handedOver.stopDeleting();
+    }
+
     if (sandboxBase != null) {
       SandboxStash.clean(treeDeleter, sandboxBase);
     }
 
     if (treeDeleter != null) {
       try {
-        treeDeleter.shutdown();
+        if (handedOver != null) {
+          deleteTrashAfterExit(handedOver);
+        } else {
+          treeDeleter.shutdown();
+        }
       } finally {
         treeDeleter = null; // Avoid potential reexecution if we crash.
       }
+    }
+  }
+
+  /**
+   * Starts a process that deletes the trash of {@code stoppedDeleter} and outlives the server.
+   * Deletes the trash here if that fails.
+   */
+  private void deleteTrashAfterExit(AsynchronousTreeDeleter stoppedDeleter) {
+    Path trashBase = stoppedDeleter.getTrashBase();
+    Path trash = trashBase;
+    try {
+      if (!trashBase.exists() || trashBase.getDirectoryEntries().isEmpty()) {
+        return;
+      }
+      // The next server uses the same names in the trash, so give this trash a name of its own.
+      // Keep it below the trash directory, where the next server cleans up if the process gets
+      // killed.
+      trash = AsyncDirectoryCleaner.moveToTempDirectory(trashBase);
+      trashBase.createDirectory();
+      Path uniqueTrash = trashBase.getChild(trash.getBaseName());
+      trash.renameTo(uniqueTrash);
+      trash = uniqueTrash;
+      AsyncDirectoryCleaner.spawnDaemonizedDeletion(
+          daemonize, trashBase, trash.getBaseName(), /* clientEnv= */ ImmutableMap.of());
+      return;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      logger.atWarning().withCause(e).log("Interrupted while handing over %s for deletion", trash);
+      return;
+    } catch (IOException | CommandException e) {
+      logger.atWarning().withCause(e).log(
+          "Failed to hand over %s for deletion, deleting it before exiting", trash);
+    }
+
+    stoppedDeleter.shutdown();
+    try {
+      trash.deleteTreesBelow();
+      if (!trash.equals(trashBase)) {
+        trash.delete();
+      }
+    } catch (IOException e) {
+      logger.atWarning().withCause(e).log("Failed to delete %s", trash);
     }
   }
 
