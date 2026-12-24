@@ -24,9 +24,11 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxContents;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
+import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -170,9 +172,21 @@ public class SandboxStash {
               Path stashedRunfilesDir = sandboxExecroot.getRelative(relativeStashedRunfilesDir);
               String relativeCurrentRunfilesDir = getCurrentRunfilesDir(environment);
               Path currentRunfiles = sandboxExecroot.getRelative(relativeCurrentRunfilesDir);
-              currentRunfiles.getParentDirectory().createDirectoryAndParents();
-              stashedRunfilesDir.renameTo(currentRunfiles);
-              if (useInMemoryStashes() && stashContents != null) {
+              boolean moved = false;
+              try {
+                if (hasOnlyRealParents(stashedRunfilesDir, sandboxExecroot)
+                    && hasOnlyRealParents(currentRunfiles, sandboxExecroot)) {
+                  currentRunfiles.getParentDirectory().createDirectoryAndParents();
+                  stashedRunfilesDir.renameTo(currentRunfiles);
+                  moved = true;
+                }
+              } catch (IOException e) {
+                // The previous test may have deleted the directory or made it immovable. Whatever
+                // is left is also cleaned up like any other stale sandbox content.
+                logger.atInfo().withCause(e).log(
+                    "Not reusing runfiles directory %s", stashedRunfilesDir);
+              }
+              if (moved && useInMemoryStashes() && stashContents != null) {
                 updateStashContentsAfterRunfilesMove(
                     relativeStashedRunfilesDir, relativeCurrentRunfilesDir, stashContents);
               }
@@ -204,6 +218,23 @@ public class SandboxStash {
     }
   }
 
+  /**
+   * Returns whether all existing parents of {@code path} up to and including {@code root} are
+   * directories. The sandbox has not been cleaned yet, so the previous action may have left a
+   * symlink there. Following it could move files into or out of a directory outside of the sandbox.
+   */
+  private static boolean hasOnlyRealParents(Path path, Path root) throws IOException {
+    for (Path dir = path.getParentDirectory();
+        dir != null && dir.startsWith(root);
+        dir = dir.getParentDirectory()) {
+      FileStatus stat = dir.statIfFound(Symlinks.NOFOLLOW);
+      if (stat != null && !stat.isDirectory()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /** Drops all in-memory bookkeeping for a stash that can no longer be reused. */
   private void forgetStash(Path stash) {
     sandboxToTarget.remove(stash);
@@ -214,6 +245,7 @@ public class SandboxStash {
   /** Atomically moves the sandboxPath directory aside for later reuse. */
   static void stashSandbox(
       Path path,
+      Path execRoot,
       String mnemonic,
       Map<String, String> environment,
       SandboxOutputs outputs,
@@ -245,6 +277,7 @@ public class SandboxStash {
           stashName,
           sandboxes,
           path,
+          execRoot,
           mnemonic,
           environment,
           treeDeleter,
@@ -261,6 +294,7 @@ public class SandboxStash {
       String stashName,
       Path sandboxes,
       Path path,
+      Path execRoot,
       String mnemonic,
       Map<String, String> environment,
       TreeDeleter treeDeleter,
@@ -276,7 +310,7 @@ public class SandboxStash {
     Path stashPathExecroot = stashPath.getChild("execroot");
     try {
       if (stashContents != null) {
-        SandboxHelpers.updateContentMap(sandboxExecroot, lastModified, stashContents);
+        SandboxHelpers.updateContentMap(sandboxExecroot, execRoot, lastModified, stashContents);
         setPathContents(stashPath, stashContents);
       }
       stashPath.createDirectory();

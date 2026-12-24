@@ -928,6 +928,177 @@ EOF
     || fail "Expected build to succeed"
 }
 
+function test_sandbox_reuse_restores_input_replaced_by_action() {
+  mkdir pkg
+  cat >pkg/BUILD <<'EOF'
+genrule(
+  name = "a",
+  srcs = [ "in.txt", "other.txt" ],
+  outs = [ "a.out" ],
+  cmd = "ln -sf $$(readlink pkg/other.txt) pkg/in.txt && cat pkg/in.txt > $@",
+)
+genrule(
+  name = "b",
+  srcs = [ "in.txt", "other.txt", ":a" ],
+  outs = [ "b.out" ],
+  cmd = "cat pkg/in.txt > $@",
+)
+EOF
+  echo in > pkg/in.txt
+  echo other > pkg/other.txt
+
+  for in_memory in "" no; do
+    bazel clean
+    # :b runs after :a and reuses its sandbox.
+    bazel build --reuse_sandbox_directories \
+      --${in_memory}experimental_inmemory_sandbox_stashes \
+      //pkg:b >"${TEST_log}" 2>&1 || fail "Expected build to succeed"
+    assert_equals other "$(cat bazel-bin/pkg/a.out)"
+    assert_equals in "$(cat bazel-bin/pkg/b.out)"
+  done
+}
+
+# Runs //pkg:b in the sandbox left behind by //pkg:a, with and without in-memory
+# contents, and checks that its output is the expected one.
+function assert_sandbox_reuse_unaffected() {
+  local expected="$1"
+  local in_memory
+  for in_memory in "" no; do
+    bazel clean
+    bazel build --reuse_sandbox_directories \
+      --${in_memory}experimental_inmemory_sandbox_stashes \
+      //pkg:b >"${TEST_log}" 2>&1 || fail "Expected build to succeed"
+    assert_equals "$expected" "$(cat bazel-bin/pkg/b.out)"
+  done
+}
+
+function test_sandbox_reuse_restores_moved_directory() {
+  mkdir -p pkg/d1/sub pkg/d2/sub
+  cat >pkg/BUILD <<'EOF'
+genrule(
+  name = "a",
+  srcs = glob(["d*/**"]),
+  outs = [ "a.out" ],
+  cmd = "rm -rf pkg/d2 && mv pkg/d1 pkg/d2 && touch $@",
+)
+genrule(
+  name = "b",
+  srcs = glob(["d*/**"]) + [ ":a" ],
+  outs = [ "b.out" ],
+  cmd = "(cat pkg/d2/sub/both && ls pkg/d2/sub) > $@",
+)
+EOF
+  echo d1 > pkg/d1/sub/both
+  echo d2 > pkg/d2/sub/both
+  touch pkg/d1/sub/only_d1 pkg/d2/sub/only_d2
+
+  assert_sandbox_reuse_unaffected $'d2\nboth\nonly_d2'
+}
+
+function test_sandbox_reuse_restores_directory_permissions() {
+  mkdir -p pkg/sub
+  echo in > pkg/sub/in.txt
+
+  local mode
+  local in_memory
+  # Without the x bit on its working directory, the action fails, as Bazel can't
+  # reach its output. That must not affect the next action.
+  for mode in 555 444 000; do
+    cat >pkg/BUILD <<EOF
+genrule(
+  name = "a",
+  srcs = [ "sub/in.txt" ],
+  outs = [ "a.out" ],
+  cmd = "touch \$@ && chmod ${mode} pkg/sub .",
+)
+genrule(
+  name = "b",
+  srcs = [ "sub/in.txt" ],
+  outs = [ "b.out" ],
+  cmd = "touch new pkg/sub/new && cat pkg/sub/in.txt > \$@",
+)
+EOF
+    for in_memory in "" no; do
+      bazel clean
+      bazel build --reuse_sandbox_directories \
+        --${in_memory}experimental_inmemory_sandbox_stashes \
+        //pkg:a >"${TEST_log}" 2>&1 || [[ "$mode" != 555 ]] \
+        || fail "Expected build of :a to succeed"
+      bazel build --reuse_sandbox_directories \
+        --${in_memory}experimental_inmemory_sandbox_stashes \
+        //pkg:b >"${TEST_log}" 2>&1 || fail "Expected build of :b to succeed after mode $mode"
+      assert_equals in "$(cat bazel-bin/pkg/b.out)"
+    done
+  done
+}
+
+function test_sandbox_reuse_does_not_move_runfiles_through_symlink() {
+  add_rules_shell "MODULE.bazel"
+  local outside="${TEST_TMPDIR}/outside"
+  mkdir -p "$outside" p1 p2
+  cat >p1/BUILD <<'EOF'
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+sh_test(name = "a", srcs = [ "a.sh" ])
+EOF
+  cat >p2/BUILD <<'EOF'
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+sh_test(name = "b", srcs = [ "b.sh" ])
+EOF
+  cat >p1/a.sh <<EOF
+#!/bin/sh
+ln -s "$outside" "\$TEST_SRCDIR/../../p2"
+EOF
+  cat >p2/b.sh <<'EOF'
+#!/bin/sh
+[ ! -L "$TEST_SRCDIR/../../p2" ]
+EOF
+  chmod +x p1/a.sh p2/b.sh
+
+  local test
+  for test in //p1:a //p2:b; do
+    # :b reuses the sandbox of :a.
+    bazel test --reuse_sandbox_directories --noexperimental_inmemory_sandbox_stashes \
+      "$test" >"${TEST_log}" 2>&1 || fail "Expected $test to succeed"
+  done
+  assert_equals "" "$(ls -A "$outside")"
+}
+
+function test_sandbox_reuse_restores_empty_input() {
+  add_rules_python "MODULE.bazel"
+  mkdir pkg
+  cat >pkg/BUILD <<'EOF'
+load("@rules_python//python:py_binary.bzl", "py_binary")
+
+# Its runfiles contain an implicitly created empty __init__.py in each directory.
+py_binary(
+  name = "tool",
+  srcs = [ "tool.py" ],
+  legacy_create_init = 1,
+)
+genrule(
+  name = "a",
+  outs = [ "a.out" ],
+  tools = [ ":tool" ],
+  cmd = """
+init=$(execpath :tool).runfiles/_main/pkg/__init__.py
+[[ -f $$init && ! -s $$init ]]
+echo written > $$init
+touch $@
+""",
+)
+genrule(
+  name = "b",
+  srcs = [ ":a" ],
+  outs = [ "b.out" ],
+  tools = [ ":tool" ],
+  cmd = "cat $(execpath :tool).runfiles/_main/pkg/__init__.py > $@",
+)
+EOF
+  touch pkg/tool.py
+
+  assert_sandbox_reuse_unaffected ""
+}
+
 function test_sandbox_reuse_does_not_empty_target_of_symlink() {
   add_rules_python "MODULE.bazel"
   mkdir pkg
@@ -965,12 +1136,8 @@ EOF
   touch pkg/tool.py
   echo victim > pkg/victim.txt
 
-  # :b runs after :a and reuses its sandbox.
-  bazel build --reuse_sandbox_directories \
-    --noexperimental_inmemory_sandbox_stashes \
-    //pkg:b >"${TEST_log}" 2>&1 || fail "Expected build to succeed"
+  assert_sandbox_reuse_unaffected victim
   assert_equals victim "$(cat pkg/victim.txt)"
-  assert_equals victim "$(cat bazel-bin/pkg/b.out)"
 }
 
 function test_sandbox_reuse_stashes_sandbox_with_changing_hermetic_tmp_and_clean() {
