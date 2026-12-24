@@ -27,6 +27,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -91,13 +92,19 @@ public class SandboxedWorkerProxy extends WorkerProxy {
         dirsToCreate,
         Iterables.concat(inputFiles.getFiles().keySet(), inputFiles.getSymlinks().keySet()),
         outputs);
-    SandboxHelpers.cleanExisting(
-        sandboxDir.getParentDirectory(),
-        inputFiles,
-        inputsToCreate,
-        dirsToCreate,
-        sandboxDir,
-        treeDeleter);
+    try {
+      SandboxHelpers.cleanExisting(
+          sandboxDir.getParentDirectory(),
+          inputFiles,
+          inputsToCreate,
+          dirsToCreate,
+          sandboxDir,
+          treeDeleter);
+    } catch (InterruptedIOException e) {
+      throw e;
+    } catch (IOException e) {
+      throw new StaleSandboxException(e);
+    }
     // Finally, create anything that is still missing. This is non-strict only for historical
     // reasons, we haven't seen what would break if we make it strict.
     SandboxHelpers.createDirectories(dirsToCreate, sandboxDir, /* strict= */ false);
