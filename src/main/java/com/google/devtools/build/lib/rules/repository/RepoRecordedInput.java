@@ -190,9 +190,15 @@ public abstract sealed class RepoRecordedInput {
    * reason for why that's not the case. If Skyframe values are missing, the return value should be
    * ignored; callers are responsible for checking {@code env.valuesMissing()} and triggering a
    * Skyframe restart if needed.
+   *
+   * @param includeEnvValues whether the reason may contain the values of environment variables,
+   *     which can be secret. Pass false if the reason ends up in a file that is kept or shared.
    */
   public static Optional<String> isAnyValueOutdated(
-      Environment env, BlazeDirectories directories, List<WithValue> recordedInputValues)
+      Environment env,
+      BlazeDirectories directories,
+      List<WithValue> recordedInputValues,
+      boolean includeEnvValues)
       throws InterruptedException {
     prefetch(env, directories, Collections2.transform(recordedInputValues, WithValue::input));
     if (env.valuesMissing()) {
@@ -200,7 +206,9 @@ public abstract sealed class RepoRecordedInput {
     }
     for (var recordedInput : recordedInputValues) {
       Optional<String> reason =
-          recordedInput.input().isOutdated(env, directories, recordedInput.value());
+          recordedInput
+              .input()
+              .isOutdated(env, directories, recordedInput.value(), includeEnvValues);
       if (reason.isPresent()) {
         return reason;
       }
@@ -237,7 +245,10 @@ public abstract sealed class RepoRecordedInput {
    * and will be reinvoked after a Skyframe restart.
    */
   private Optional<String> isOutdated(
-      Environment env, BlazeDirectories directories, @Nullable String oldValue)
+      Environment env,
+      BlazeDirectories directories,
+      @Nullable String oldValue,
+      boolean includeEnvValues)
       throws InterruptedException {
     MaybeValue wrappedNewValue = getValue(env, directories);
     if (env.valuesMissing()) {
@@ -245,10 +256,15 @@ public abstract sealed class RepoRecordedInput {
     }
     return switch (wrappedNewValue) {
       case MaybeValue.Invalid(String reason) -> Optional.of(reason);
-      case MaybeValue.Valid(String newValue) ->
-          Objects.equals(oldValue, newValue)
-              ? Optional.empty()
-              : Optional.of(describeChange(oldValue, newValue));
+      case MaybeValue.Valid(String newValue) -> {
+        if (Objects.equals(oldValue, newValue)) {
+          yield Optional.empty();
+        }
+        yield Optional.of(
+            this instanceof EnvVar envVar && !includeEnvValues
+                ? "environment variable %s changed".formatted(envVar.name)
+                : describeChange(oldValue, newValue));
+      }
     };
   }
 

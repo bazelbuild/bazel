@@ -432,7 +432,10 @@ py_test(
     srcs = ["bzlmod/remote_repo_contents_cache_test.py"],
     shard_count = 8,
     tags = ["requires-network"],
-    deps = [":remote_repo_contents_cache_test_base"],
+    deps = [
+        ":bzlmod_test_utils",
+        ":remote_repo_contents_cache_test_base",
+    ],
 )
 
 py_test(
