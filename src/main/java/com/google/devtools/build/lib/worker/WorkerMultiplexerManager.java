@@ -39,6 +39,12 @@ public class WorkerMultiplexerManager {
    */
   private static final Map<WorkerKey, InstanceInfo> multiplexerInstance = new HashMap<>();
 
+  /**
+   * Multiplexers that {@link #getInstance} doesn't return anymore, but that still have {@code
+   * WorkerProxy} objects talking to them.
+   */
+  private static final Map<WorkerMultiplexer, InstanceInfo> retiredInstances = new HashMap<>();
+
   private WorkerMultiplexerManager() {}
 
   /**
@@ -81,6 +87,37 @@ public class WorkerMultiplexerManager {
   private static synchronized void setReporter(@Nullable EventHandler reporter) {
     for (InstanceInfo m : multiplexerInstance.values()) {
       m.workerMultiplexer.setReporter(reporter);
+    }
+    for (WorkerMultiplexer m : retiredInstances.keySet()) {
+      m.setReporter(reporter);
+    }
+  }
+
+  /**
+   * Makes the next {@link #getInstance} call for the key create a new multiplexer. The given one is
+   * destroyed when its last {@code WorkerProxy} is removed.
+   */
+  static synchronized void retireInstance(WorkerKey key, WorkerMultiplexer multiplexer) {
+    InstanceInfo instanceInfo = multiplexerInstance.get(key);
+    // Another proxy of the same multiplexer may have retired it already.
+    if (instanceInfo != null && instanceInfo.getWorkerMultiplexer() == multiplexer) {
+      multiplexerInstance.remove(key);
+      retiredInstances.put(multiplexer, instanceInfo);
+    }
+  }
+
+  /** Removes a {@code WorkerProxy} that talks to the given multiplexer, which may be retired. */
+  static synchronized void removeInstance(WorkerKey key, WorkerMultiplexer multiplexer)
+      throws UserExecException {
+    InstanceInfo instanceInfo = retiredInstances.get(multiplexer);
+    if (instanceInfo == null) {
+      removeInstance(key);
+      return;
+    }
+    instanceInfo.decreaseRefCount();
+    if (instanceInfo.getRefCount() == 0) {
+      multiplexer.destroyMultiplexer();
+      retiredInstances.remove(multiplexer);
     }
   }
 
@@ -167,6 +204,10 @@ public class WorkerMultiplexerManager {
       i.workerMultiplexer.destroyMultiplexer();
     }
     multiplexerInstance.clear();
+    for (WorkerMultiplexer m : retiredInstances.keySet()) {
+      m.destroyMultiplexer();
+    }
+    retiredInstances.clear();
   }
 
   /** Injects a given WorkerMultiplexer into the instance map with refcount 0. For testing only. */
