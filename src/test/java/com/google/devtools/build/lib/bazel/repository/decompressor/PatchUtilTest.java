@@ -578,6 +578,55 @@ public final class PatchUtilTest {
   }
 
   @Test
+  public void testAddLinesWithoutContext() throws IOException, PatchFailedException {
+    Path foo = scratch.file("/root/foo.txt", "one", "two", "three", "four", "five");
+    // Created with `git diff -U0`.
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/foo.txt b/foo.txt",
+            "index b2f931a..4a86843 100644",
+            "--- a/foo.txt",
+            "+++ b/foo.txt",
+            "@@ -3,0 +4 @@ three",
+            "+three and a half");
+    PatchUtil.apply(patchFile, 1, root);
+    assertThat(FileSystemUtils.readLines(foo, UTF_8))
+        .containsExactly("one", "two", "three", "three and a half", "four", "five")
+        .inOrder();
+  }
+
+  @Test
+  public void testMultipleChunksWithoutContext() throws IOException, PatchFailedException {
+    Path foo = scratch.file("/root/foo.txt", "one", "two", "three", "four", "five", "six");
+    // Created with `git diff -U0`.
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/foo.txt b/foo.txt",
+            "index b566061..e3fd82c 100644",
+            "--- a/foo.txt",
+            "+++ b/foo.txt",
+            "@@ -0,0 +1 @@",
+            "+zero",
+            "@@ -2 +2,0 @@ one",
+            "-two",
+            "@@ -4 +4 @@ three",
+            "-four",
+            "+FOUR",
+            "@@ -5,0 +6 @@ five",
+            "+five and a half",
+            "@@ -6,0 +8,2 @@ six",
+            "+seven",
+            "+eight");
+    PatchUtil.apply(patchFile, 1, root);
+    assertThat(FileSystemUtils.readLines(foo, UTF_8))
+        .containsExactly(
+            "zero", "one", "three", "FOUR", "five", "five and a half", "six", "seven", "eight")
+        .inOrder();
+  }
+
+  @Test
   public void testFailedToGetFileName() throws IOException {
     scratch.file(
         "/root/foo.cc", "#include <stdio.h>", "", "void main(){", "  printf(\"Hello foo\");", "}");
