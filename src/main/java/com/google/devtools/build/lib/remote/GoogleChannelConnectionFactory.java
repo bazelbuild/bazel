@@ -21,7 +21,6 @@ import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import build.bazel.remote.execution.v2.DigestFunction;
 import build.bazel.remote.execution.v2.DigestFunction.Value;
 import build.bazel.remote.execution.v2.ServerCapabilities;
-import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
@@ -29,6 +28,7 @@ import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.profiler.Profiler;
+import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.remote.RemoteServerCapabilities.ServerCapabilitiesRequirement;
 import com.google.devtools.build.lib.remote.common.RemoteExecutionCapabilitiesException;
 import com.google.devtools.build.lib.remote.grpc.ChannelConnectionFactory;
@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.remote.util.RxFutures;
 import io.grpc.ClientInterceptor;
 import io.grpc.ManagedChannel;
 import io.reactivex.rxjava3.core.Single;
+import io.reactivex.rxjava3.core.SingleEmitter;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
@@ -98,30 +99,58 @@ public class GoogleChannelConnectionFactory
 
   @Override
   public Single<ChannelConnectionWithServerCapabilities> create() {
-    return Single.fromCallable(
-            () -> channelFactory.newChannel(target, proxy, options, interceptors, serviceConfig))
-        .flatMap(
-            channel -> {
-              var serverCapabilitiesSingle =
-                  RxFutures.toSingle(
-                      () -> getAndVerifyServerCapabilities(channel), directExecutor());
+    return Single.defer(
+        () -> {
+          var transferred = new AtomicBoolean();
+          return Single.<ChannelConnectionWithServerCapabilities>create(
+                  emitter -> openChannel(emitter, transferred))
+              // Only transfer ownership if success wins the emitter's race with disposal.
+              .doOnSuccess(connection -> transferred.set(true));
+        });
+  }
 
-              // Don't issue GetCapabilities calls if the requirement is NONE because the endpoint,
-              // e.g. Remote Asset API, might not implement the API. See #20342.
-              if (requirement == ServerCapabilitiesRequirement.NONE) {
-                return Single.just(
-                    new ChannelConnectionWithServerCapabilities(channel, serverCapabilitiesSingle));
-              }
+  private void openChannel(
+      SingleEmitter<ChannelConnectionWithServerCapabilities> emitter, AtomicBoolean transferred) {
+    if (emitter.isDisposed()) {
+      return;
+    }
+    // Give the emitter the subscription before starting the handshake.
+    var unused =
+        Single.using(
+                () ->
+                    channelFactory.newChannel(target, proxy, options, interceptors, serviceConfig),
+                channel -> emitter.isDisposed() ? Single.never() : connect(channel),
+                channel -> {
+                  if (!transferred.get()) {
+                    // A gRPC callback can run this cleanup. Don't wait here for termination.
+                    channel.shutdownNow();
+                  }
+                },
+                /* eager= */ false)
+            .doOnSubscribe(emitter::setDisposable)
+            .subscribe(emitter::onSuccess, emitter::tryOnError);
+  }
 
-              return serverCapabilitiesSingle.map(
-                  sc -> new ChannelConnectionWithServerCapabilities(channel, Single.just(sc)));
-            });
+  private Single<ChannelConnectionWithServerCapabilities> connect(ManagedChannel channel) {
+    var capabilities =
+        RxFutures.toSingle(() -> getAndVerifyServerCapabilities(channel), directExecutor());
+
+    // Endpoints such as the Remote Asset API need not implement GetCapabilities. See #20342.
+    if (requirement == ServerCapabilitiesRequirement.NONE) {
+      return Single.just(new ChannelConnectionWithServerCapabilities(channel, capabilities));
+    }
+    return capabilities.map(
+        sc -> new ChannelConnectionWithServerCapabilities(channel, Single.just(sc)));
   }
 
   private ListenableFuture<ServerCapabilities> getAndVerifyServerCapabilities(
       ManagedChannel channel) {
     if (getAndVerifyServerCapabilitiesStarted.compareAndSet(false, true)) {
-      var s = Profiler.instance().profile("getAndVerifyServerCapabilities");
+      var scope =
+          Profiler.instance()
+              .profileAsync(
+                  "remote capabilities", ProfilerTask.INFO, "getAndVerifyServerCapabilities");
+      serverCapabilities.addListener(scope::close, directExecutor());
       var future =
           Futures.transformAsync(
               checkNotNull(remoteServerCapabilities).get(channel),
@@ -143,28 +172,19 @@ public class GoogleChannelConnectionFactory
                 return immediateFuture(serverCapabilities);
               },
               directExecutor());
-      future.addListener(s::close, directExecutor());
-      Futures.addCallback(
-          future,
-          new FutureCallback<ServerCapabilities>() {
-            @Override
-            public void onSuccess(ServerCapabilities result) {
-              serverCapabilities.set(result);
-            }
-
-            @Override
-            public void onFailure(Throwable error) {
-              Throwable cause;
-              if (!(error instanceof IOException)
-                  && error.getCause() instanceof IOException ioException) {
-                cause = ioException;
-              } else {
-                cause = error;
-              }
-              serverCapabilities.setException(new RemoteExecutionCapabilitiesException(cause));
-            }
-          },
-          directExecutor());
+      // Disposing connection creation must also cancel the outstanding RPC.
+      serverCapabilities.setFuture(
+          Futures.catchingAsync(
+              future,
+              Throwable.class,
+              error -> {
+                Throwable cause =
+                    !(error instanceof IOException) && error.getCause() instanceof IOException io
+                        ? io
+                        : error;
+                return immediateFailedFuture(new RemoteExecutionCapabilitiesException(cause));
+              },
+              directExecutor()));
     }
     return serverCapabilities;
   }

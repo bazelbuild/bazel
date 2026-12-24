@@ -442,6 +442,28 @@ public class CombinedCacheTest {
   }
 
   @Test
+  public void inputTransferDoesNotOccupySubscriberTraceLane() throws Exception {
+    var cache = newRemoteExecutionCache(new InMemoryCacheClient());
+    var tree = merkleTreeComputer.buildForFiles(ImmutableMap.of());
+    var command = Digest.newBuilder().setHash("command").build();
+    var trace =
+        RemoteTrace.record(
+            profiler -> {
+              try (var scope = profiler.profile("subscriber")) {
+                cache.ensureInputsPresent(
+                    remoteActionExecutionContext,
+                    tree,
+                    ImmutableMap.of(digestUtil.compute(command), command),
+                    /* force= */ false);
+              }
+            });
+
+    long subscriber = trace.laneOf("subscriber");
+    assertThat(trace.laneOf("findMissingDigests")).isNotEqualTo(subscriber);
+    assertThat(trace.laneOf("upload")).isNotEqualTo(subscriber);
+  }
+
+  @Test
   public void ensureInputsPresent_blobsLostAfterUpload_forceReuploadsDirectoryProtos()
       throws Exception {
     InMemoryCacheClient cacheProtocol = new InMemoryCacheClient();

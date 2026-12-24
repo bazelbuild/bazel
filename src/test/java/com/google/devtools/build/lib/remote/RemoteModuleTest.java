@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.remote;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.extensions.proto.ProtoTruth.assertThat;
 import static com.google.devtools.build.lib.util.io.CommandExtensionReporter.NO_OP_COMMAND_EXTENSION_REPORTER;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -37,6 +38,8 @@ import com.google.auth.Credentials;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.truth.extensions.proto.ProtoTruth;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
@@ -59,7 +62,9 @@ import com.google.devtools.build.lib.exec.ExecutionOptions;
 import com.google.devtools.build.lib.exec.ExecutorBuilder;
 import com.google.devtools.build.lib.exec.ModuleActionContextRegistry;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
+import com.google.devtools.build.lib.remote.RemoteServerCapabilities.ServerCapabilitiesRequirement;
 import com.google.devtools.build.lib.remote.circuitbreaker.FailureCircuitBreaker;
+import com.google.devtools.build.lib.remote.common.RemoteExecutionCapabilitiesException;
 import com.google.devtools.build.lib.remote.disk.DiskCacheGarbageCollector.CollectionPolicy;
 import com.google.devtools.build.lib.remote.disk.DiskCacheGarbageCollectorIdleTask;
 import com.google.devtools.build.lib.remote.downloader.GrpcRemoteDownloader;
@@ -100,6 +105,7 @@ import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
 import io.grpc.util.MutableHandlerRegistry;
+import io.reactivex.rxjava3.observers.TestObserver;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
@@ -287,6 +293,7 @@ public final class RemoteModuleTest {
   private final String outputServiceServerName = uniqueServerName("output-service");
 
   private RemoteModule remoteModule;
+  private ChannelFactory channelFactory;
   private RemoteOptions remoteOptions;
   private Map<String, Map<String, ?>> serviceConfigsByTarget;
   private List<ManagedChannel> createdChannels;
@@ -296,14 +303,107 @@ public final class RemoteModuleTest {
     serviceConfigsByTarget = Collections.synchronizedMap(new HashMap<>());
     createdChannels = new CopyOnWriteArrayList<>();
     remoteModule = new RemoteModule();
-    remoteModule.setChannelFactory(
+    channelFactory =
         (target, proxy, options, interceptors, serviceConfig) -> {
           serviceConfigsByTarget.put(target, serviceConfig);
           ManagedChannel channel = InProcessChannelBuilder.forName(target).directExecutor().build();
           createdChannels.add(channel);
           return channel;
-        });
+        };
+    remoteModule.setChannelFactory(channelFactory);
     remoteOptions = Options.getDefaults(RemoteOptions.class);
+  }
+
+  private GoogleChannelConnectionFactory connectionFactory(
+      ChannelFactory channels, ListenableFuture<ServerCapabilities> reply) {
+    var client = mock(RemoteServerCapabilities.class);
+    when(client.get(any())).thenReturn(reply);
+    return new GoogleChannelConnectionFactory(
+        channels,
+        cacheServerName,
+        /* proxy= */ null,
+        remoteOptions,
+        ImmutableMap.of(),
+        Options.getDefaults(AuthAndTLSOptions.class),
+        ImmutableList.of(),
+        /* maxConcurrency= */ 1,
+        mock(Reporter.class),
+        client,
+        Value.SHA256,
+        ServerCapabilitiesRequirement.CACHE);
+  }
+
+  @Test
+  public void disposingConnectionCreationCancelsPendingCapabilitiesRpc() {
+    var reply = SettableFuture.<ServerCapabilities>create();
+    var connection = connectionFactory(channelFactory, reply).create().test().assertEmpty();
+
+    connection.dispose();
+
+    assertThat(reply.isCancelled()).isTrue();
+    assertThat(createdChannels.getFirst().isShutdown()).isTrue();
+  }
+
+  @Test
+  public void successfulSetupLeavesChannelOpenForSubscriber() {
+    var reply = SettableFuture.<ServerCapabilities>create();
+    var subscriber = connectionFactory(channelFactory, reply).create().test().assertEmpty();
+
+    reply.set(CACHE_ONLY_CAPS);
+    var channel = subscriber.assertValueCount(1).values().getFirst().getChannel();
+    try {
+      subscriber.dispose();
+      assertThat(channel.isShutdown()).isFalse();
+    } finally {
+      channel.shutdownNow();
+    }
+  }
+
+  @Test
+  public void failedCapabilitiesCheckReleasesChannel() {
+    var reply = SettableFuture.<ServerCapabilities>create();
+    var connection = connectionFactory(channelFactory, reply).create().test().assertEmpty();
+
+    reply.setException(new IOException("unavailable"));
+
+    connection.assertError(RemoteExecutionCapabilitiesException.class);
+    assertThat(createdChannels.getFirst().isShutdown()).isTrue();
+  }
+
+  @Test
+  public void cancellationDuringNewChannelReleasesChannel() {
+    var subscriber = new TestObserver<>();
+    ChannelFactory cancelBeforeReturn =
+        (target, proxy, options, interceptors, serviceConfig) -> {
+          var channel =
+              channelFactory.newChannel(target, proxy, options, interceptors, serviceConfig);
+          subscriber.dispose();
+          return channel;
+        };
+
+    connectionFactory(cancelBeforeReturn, SettableFuture.create()).create().subscribe(subscriber);
+
+    subscriber.assertEmpty();
+    assertThat(createdChannels.getFirst().isShutdown()).isTrue();
+  }
+
+  @Test
+  public void capabilitiesHandshakeRemainsInFlightAfterSubscriberReturns() throws Exception {
+    var reply = SettableFuture.<ServerCapabilities>create();
+    var factory = connectionFactory(channelFactory, reply);
+    var trace =
+        RemoteTrace.record(
+            profiler -> {
+              var connection = factory.create().test().assertEmpty();
+              try (var scope = profiler.profile("other work")) {
+                reply.set(CACHE_ONLY_CAPS);
+              }
+              connection.assertComplete().assertNoErrors();
+              connection.values().getFirst().getChannel().shutdownNow();
+            });
+
+    assertThat(trace.laneOf("getAndVerifyServerCapabilities"))
+        .isNotEqualTo(trace.laneOf("other work"));
   }
 
   @Test
