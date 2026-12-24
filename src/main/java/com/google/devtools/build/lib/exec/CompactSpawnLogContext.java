@@ -20,6 +20,7 @@ import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicod
 
 import com.github.luben.zstd.RecyclingBufferPool;
 import com.github.luben.zstd.ZstdOutputStreamNoFinalizer;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import com.google.common.flogger.GoogleLogger;
@@ -40,8 +41,6 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.ObjectToIntMap;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
-import com.google.devtools.build.lib.concurrent.AbstractQueueVisitor;
-import com.google.devtools.build.lib.concurrent.ErrorClassifier;
 import com.google.devtools.build.lib.concurrent.NamedForkJoinPool;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
@@ -66,8 +65,8 @@ import com.google.errorprone.annotations.CheckReturnValue;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.io.UncheckedIOException;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -90,7 +89,8 @@ public class CompactSpawnLogContext extends SpawnLogContext {
   private static final Comparator<ExecLogEntry.File> EXEC_LOG_ENTRY_FILE_COMPARATOR =
       Comparator.comparing(ExecLogEntry.File::getPath);
 
-  private static final ForkJoinPool VISITOR_POOL =
+  @VisibleForTesting
+  static final ForkJoinPool VISITOR_POOL =
       NamedForkJoinPool.newNamedPool(
           "execlog-directory-visitor", Runtime.getRuntime().availableProcessors());
 
@@ -99,55 +99,160 @@ public class CompactSpawnLogContext extends SpawnLogContext {
     void visit(Path path) throws IOException;
   }
 
-  private static class DirectoryVisitor extends AbstractQueueVisitor {
-    private final Path rootDir;
+  /**
+   * A walk of one directory hierarchy, done by the thread that calls {@link #run} with help from
+   * tasks on {@link #VISITOR_POOL}.
+   *
+   * <p>The pool is shared by every spawn that is being logged. A walk that handed all of its work
+   * to the pool and waited for it would also wait for the walks queued before it, so on a busy
+   * build every walk would take as long as the whole backlog. Instead, the calling thread visits
+   * subdirectories itself until none are left, and helper tasks visit the same queue while they
+   * run. The caller only ever waits for a subdirectory that a helper is already visiting, never for
+   * a helper that hasn't started.
+   */
+  private static final class DirectoryWalk {
+    private static final int MAX_HELPERS = VISITOR_POOL.getParallelism();
+
     private final DirectoryChildVisitor childVisitor;
 
-    private DirectoryVisitor(Path rootDir, DirectoryChildVisitor childVisitor) {
-      super(
-          VISITOR_POOL,
-          ExecutorOwnership.SHARED,
-          ExceptionHandlingMode.FAIL_FAST,
-          ErrorClassifier.DEFAULT);
-      this.rootDir = checkNotNull(rootDir);
+    // All fields below are guarded by this.
+
+    /** Subdirectories that no thread has started to visit. */
+    private final ArrayDeque<Path> queue = new ArrayDeque<>();
+
+    /** Subdirectories that are queued or being visited. */
+    private int unfinished;
+
+    /** Helper tasks that have been submitted and haven't finished. */
+    private int helpers;
+
+    /** The first failure, after which the remaining subdirectories are skipped. */
+    @Nullable private Exception failure;
+
+    /** Set once the caller returns, after which helpers find no more work. */
+    private boolean done;
+
+    private DirectoryWalk(DirectoryChildVisitor childVisitor) {
       this.childVisitor = checkNotNull(childVisitor);
     }
 
-    private void run() throws IOException, InterruptedException {
-      execute(() -> visitSubdirectory(rootDir));
+    private void run(Path rootDir) throws IOException, InterruptedException {
+      synchronized (this) {
+        queue.add(rootDir);
+        unfinished++;
+      }
       try {
-        awaitQuiescence(true);
-      } catch (UncheckedIOException e) {
-        throw e.getCause();
+        while (true) {
+          if (Thread.interrupted()) {
+            throw new InterruptedException();
+          }
+          Path dir;
+          synchronized (this) {
+            dir = queue.poll();
+            if (dir == null) {
+              if (unfinished == 0) {
+                break;
+              }
+              // A helper is visiting a subdirectory, which may queue more.
+              wait();
+              continue;
+            }
+          }
+          visitSubdirectory(dir);
+        }
+      } finally {
+        synchronized (this) {
+          done = true;
+          queue.clear();
+        }
+      }
+      synchronized (this) {
+        if (failure instanceof IOException e) {
+          throw e;
+        }
+        if (failure != null) {
+          throw (RuntimeException) failure;
+        }
+      }
+    }
+
+    private void help() {
+      try {
+        while (true) {
+          Path dir;
+          synchronized (this) {
+            dir = queue.poll();
+          }
+          if (dir == null) {
+            return;
+          }
+          visitSubdirectory(dir);
+        }
+      } finally {
+        synchronized (this) {
+          helpers--;
+        }
       }
     }
 
     private void visitSubdirectory(Path dir) {
       try {
+        synchronized (this) {
+          if (failure != null || done) {
+            return;
+          }
+        }
         for (Dirent dirent : dir.readdir(Symlinks.FOLLOW)) {
           Path child = dir.getChild(dirent.getName());
           if (dirent.getType() == Dirent.Type.DIRECTORY) {
-            execute(() -> visitSubdirectory(child));
+            enqueue(child);
             continue;
           }
           childVisitor.visit(child);
         }
-      } catch (IOException e) {
-        throw new UncheckedIOException(e);
+      } catch (IOException | RuntimeException e) {
+        synchronized (this) {
+          if (failure == null) {
+            failure = e;
+          }
+        }
+      } finally {
+        synchronized (this) {
+          unfinished--;
+          notifyAll();
+        }
+      }
+    }
+
+    private void enqueue(Path dir) {
+      boolean submitHelper;
+      synchronized (this) {
+        queue.add(dir);
+        unfinished++;
+        notifyAll();
+        submitHelper = helpers < MAX_HELPERS;
+        if (submitHelper) {
+          helpers++;
+        }
+      }
+      if (submitHelper) {
+        VISITOR_POOL.execute(this::help);
       }
     }
   }
 
   /**
-   * Visits a directory hierarchy in parallel.
+   * Visits a directory hierarchy, in parallel where the shared visitor pool has spare threads.
    *
    * <p>Calls {@code childVisitor} for every descendant path of {@code rootDir} that isn't itself a
    * directory, following symlinks. The visitor may be concurrently called by multiple threads, and
-   * must synchronize accesses to shared data.
+   * must synchronize accesses to shared data. No call is made after this method returns normally or
+   * throws an {@link IOException}. If it is interrupted, it doesn't wait for other threads, which
+   * may still call {@code childVisitor} for the subdirectories they are already visiting.
    */
   private void visitDirectory(Path rootDir, DirectoryChildVisitor childVisitor)
       throws IOException, InterruptedException {
-    new DirectoryVisitor(rootDir, childVisitor).run();
+    new DirectoryWalk(childVisitor).run(rootDir);
   }
 
   private interface ExecLogEntrySupplier {
