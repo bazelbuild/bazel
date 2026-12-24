@@ -1337,6 +1337,33 @@ EOF
       || fail "expected success after successful sync"
 }
 
+function test_program_does_not_block_other_repos() {
+  # Each program waits until the rule of the other repo has started. With one thread, that only
+  # works if a running program doesn't hold it.
+  cat >> $(setup_module_dot_bazel) <<'EOF'
+wait_for = use_repo_rule("//:repo.bzl", "wait_for")
+
+wait_for(name = "one", other = "two")
+
+wait_for(name = "two", other = "one")
+EOF
+  touch BUILD
+  cat > repo.bzl <<'EOF'
+def _impl(ctx):
+  ctx.file("started")
+  other = "../+wait_for+%s/started" % ctx.attr.other
+  st = ctx.execute(["bash", "-c", "until [[ -e %s ]]; do sleep 0.1; done" % other])
+  if st.return_code:
+    fail("The rule of the other repo did not start: " + st.stderr)
+  ctx.file("BUILD")
+
+wait_for = repository_rule(attrs = {"other": attr.string()}, implementation = _impl)
+EOF
+
+  bazel fetch --loading_phase_threads=1 --repo=@one --repo=@two >& $TEST_log \
+      || fail "expected both repos to be fetched at the same time"
+}
+
 # Common setup logic for test_auth_*.
 # Receives as arguments the username and password for basic authentication.
 # If no arguments are provided, no authentication is used.
