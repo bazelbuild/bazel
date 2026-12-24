@@ -267,6 +267,20 @@ public abstract class UiOptions extends OptionsBase {
   public abstract void setEventKindFilters(List<EventFiltersConverter.EventKindFilters> value);
 
   @Option(
+      name = "ui_keep_action_output",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.LOGGING,
+      effectTags = {OptionEffectTag.TERMINAL_OUTPUT},
+      help =
+          "If true, --ui_event_filters doesn't hide events that carry the output of an action. For "
+              + "example, --ui_event_filters=-info then hides Bazel's own INFO messages, but still "
+              + "shows the warnings of a compiler, and the test logs that --test_output=errors or "
+              + "--test_output=all prints.")
+  public abstract boolean getKeepActionOutput();
+
+  public abstract void setKeepActionOutput(boolean value);
+
+  @Option(
       name = "ui_actions_shown",
       oldName = "experimental_ui_actions_shown",
       defaultValue = "8",
