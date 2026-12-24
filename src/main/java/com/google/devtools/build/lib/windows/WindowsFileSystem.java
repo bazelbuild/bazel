@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.DosFileAttributes;
 import java.util.concurrent.TimeUnit;
@@ -103,7 +104,7 @@ public class WindowsFileSystem extends JavaIoFileSystem {
 
       if (!createSymbolicLinks && existingFile) {
         // If symlinks aren't enabled and the target is an existing file, fall back to a copy.
-        Files.copy(target, link);
+        copyInsteadOfSymlink(targetPath, target, linkPath, link);
       } else if (createSymbolicLinks && (!directory || createDirectorySymbolicLinks)) {
         WindowsFileOperations.createSymlink(link.toString(), target.toString(), directory);
       } else {
@@ -115,6 +116,54 @@ public class WindowsFileSystem extends JavaIoFileSystem {
     } catch (InvalidPathException e) {
       throw new IOException(linkPath.getPathString() + ERR_NO_SUCH_FILE_OR_DIR, e);
     }
+  }
+
+  /**
+   * Copies {@code target} to {@code link} in place of a symlink.
+   *
+   * <p>{@link Files#copy} reports both a missing source and a missing parent directory of the
+   * destination as a {@link NoSuchFileException} naming both paths, which doesn't tell which of
+   * them is missing nor that a copy was attempted, so check and say so.
+   */
+  private void copyInsteadOfSymlink(
+      PathFragment targetPath, Path target, PathFragment linkPath, Path link) throws IOException {
+    try {
+      Files.copy(target, link);
+    } catch (NoSuchFileException e) {
+      String reason;
+      try {
+        reason = describeCopyFailure(targetPath, linkPath);
+      } catch (IOException statError) {
+        e.addSuppressed(statError);
+        throw e;
+      }
+      FileNotFoundException fnfe =
+          new FileNotFoundException(
+              String.format(
+                  "cannot copy %s to %s in place of a symlink (symlinks are disabled): %s",
+                  targetPath, linkPath, reason));
+      fnfe.initCause(e);
+      throw fnfe;
+    }
+  }
+
+  private String describeCopyFailure(PathFragment targetPath, PathFragment linkPath)
+      throws IOException {
+    if (statIfFound(targetPath, /* followSymlinks= */ true) == null) {
+      // The target existed when createSymbolicLink checked whether it is a file.
+      return targetPath + " no longer exists";
+    }
+    PathFragment linkParent = linkPath.getParentDirectory();
+    if (linkParent != null) {
+      FileStatus parentStat = statIfFound(linkParent, /* followSymlinks= */ true);
+      if (parentStat == null) {
+        return "parent directory " + linkParent + " does not exist";
+      }
+      if (!parentStat.isDirectory()) {
+        return "parent " + linkParent + " is not a directory";
+      }
+    }
+    return "neither path is missing now, so one of them was modified concurrently";
   }
 
   @Override
