@@ -42,6 +42,7 @@ import com.google.bytestream.ByteStreamProto.ReadResponse;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Ascii;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.flogger.GoogleLogger;
@@ -60,6 +61,7 @@ import com.google.devtools.build.lib.remote.common.MissingDigestsFinder;
 import com.google.devtools.build.lib.remote.common.OutputDigestMismatchException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteCacheClient;
+import com.google.devtools.build.lib.remote.grpc.SharedConnectionFactory.SharedConnection;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.remote.util.DigestOutputStream;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
@@ -479,7 +481,8 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
     @Nullable Supplier<Digest> digestSupplier = null;
     if (options.getRemoteVerifyDownloads()) {
       DigestOutputStream digestOut = digestUtil.newDigestOutputStream(out);
-      digestSupplier = digestOut::digest;
+      // The digest can only be computed once, but may be needed again when the call ends.
+      digestSupplier = Suppliers.memoize(digestOut::digest);
       out = digestOut;
     }
 
@@ -496,16 +499,7 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
         Utils.refreshIfUnauthenticatedAsync(
             () ->
                 retrier.executeAsync(
-                    () ->
-                        channel.withChannelFuture(
-                            channel ->
-                                requestRead(
-                                    context,
-                                    progressiveBackoff,
-                                    digest,
-                                    out,
-                                    digestSupplier,
-                                    channel)),
+                    () -> attemptDownload(context, progressiveBackoff, digest, out, digestSupplier),
                     progressiveBackoff),
             callCredentialsProvider);
 
@@ -514,6 +508,44 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
         StatusRuntimeException.class,
         (e) -> Futures.immediateFailedFuture(new IOException(e)),
         MoreExecutors.directExecutor());
+  }
+
+  /**
+   * Downloads the blob with a single call.
+   *
+   * <p>The returned future completes as soon as the blob is known to be correct, which can be
+   * before the call has ended. The call occupies its connection until it ends or a new call needs
+   * its permit.
+   */
+  private ListenableFuture<Long> attemptDownload(
+      RemoteActionExecutionContext context,
+      ProgressiveBackoff progressiveBackoff,
+      Digest digest,
+      CountingOutputStream out,
+      @Nullable Supplier<Digest> digestSupplier) {
+    SettableFuture<Long> download = SettableFuture.create();
+    ListenableFuture<Long> call =
+        channel.withConnectionFuture(
+            (channel, connection) ->
+                requestRead(
+                    context,
+                    progressiveBackoff,
+                    digest,
+                    out,
+                    digestSupplier,
+                    download,
+                    channel,
+                    connection));
+    // Has no effect if the download has completed before the call.
+    call.addListener(() -> download.setFuture(call), directExecutor());
+    download.addListener(
+        () -> {
+          if (download.isCancelled()) {
+            call.cancel(/* mayInterruptIfRunning= */ true);
+          }
+        },
+        directExecutor());
+    return download;
   }
 
   public static String getResourceName(
@@ -529,13 +561,21 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
     return resourceName + DigestUtil.toString(digest);
   }
 
+  /**
+   * Starts the call that reads the blob.
+   *
+   * @param download completed once the blob has arrived in full and its digest has been verified
+   * @return a future that completes when the call has ended
+   */
   private ListenableFuture<Long> requestRead(
       RemoteActionExecutionContext context,
       ProgressiveBackoff progressiveBackoff,
       Digest digest,
       CountingOutputStream rawOut,
       @Nullable Supplier<Digest> digestSupplier,
-      Channel channel) {
+      SettableFuture<Long> download,
+      Channel channel,
+      SharedConnection connection) {
     boolean compressed = shouldCompress(digest);
     String resourceName =
         getResourceName(
@@ -557,6 +597,9 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
                 .build(),
             new ClientResponseObserver<ReadRequest, ReadResponse>() {
               private volatile ClientCallStreamObserver<ReadRequest> requestStream;
+              // Once this is set, the output stream belongs to the caller again and must not be
+              // used.
+              private boolean downloaded;
 
               @Override
               public void beforeStart(ClientCallStreamObserver<ReadRequest> requestStream) {
@@ -573,8 +616,23 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
               @Override
               public void onNext(ReadResponse readResponse) {
                 ByteString data = readResponse.getData();
+                if (downloaded) {
+                  if (!data.isEmpty()) {
+                    requestStream.cancel("server sent more data than the blob has", null);
+                  }
+                  return;
+                }
+                boolean complete;
                 try {
-                  data.writeTo(out);
+                  // If the digest has been computed but didn't match, the output stream doesn't
+                  // even accept an empty write.
+                  if (!data.isEmpty()) {
+                    data.writeTo(out);
+                  }
+                  complete = isCompleteAndVerified();
+                  if (complete) {
+                    out.flush();
+                  }
                 } catch (IOException e) {
                   // The output stream either refused to accept more bytes than expected for the
                   // digest or was closed due to cancellation (e.g. dynamic execution choosing the
@@ -587,10 +645,41 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
                 }
                 // reset the stall backoff because we've made progress or been kept alive
                 progressiveBackoff.reset();
+                if (complete) {
+                  releaseOut();
+                  downloaded = true;
+                  download.set(rawOut.getCount());
+                  // Nobody waits for the end of the call anymore. It usually follows directly, so
+                  // only cancel the call if another one can't start otherwise. This
+                  // may run a waiting call on this thread, so the download has to complete first.
+                  connection.offerPermit(
+                      () ->
+                          requestStream.cancel(
+                              "blob was fully received and another call needs the connection",
+                              null));
+                }
+              }
+
+              /**
+               * Whether the blob is known to be correct before the call has ended. Without digest
+               * verification, only the end of the call shows that no more data follows.
+               */
+              private boolean isCompleteAndVerified() {
+                return digestSupplier != null
+                    && rawOut.getCount() == digest.getSizeBytes()
+                    && (!(out instanceof ZstdDecompressingOutputStream zstdOut)
+                        || zstdOut.isAtFrameEnd())
+                    && digest.equals(digestSupplier.get());
               }
 
               @Override
               public void onError(Throwable t) {
+                if (downloaded) {
+                  logger.atInfo().log(
+                      "ignoring error because %s was fully received: %s", resourceName, t);
+                  future.set(digest.getSizeBytes());
+                  return;
+                }
                 if (rawOut.getCount() == digest.getSizeBytes()) {
                   // If the file was fully downloaded, it doesn't matter if there was an
                   // error at
@@ -611,6 +700,10 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
 
               @Override
               public void onCompleted() {
+                if (downloaded) {
+                  future.set(digest.getSizeBytes());
+                  return;
+                }
                 try {
                   try {
                     out.flush();

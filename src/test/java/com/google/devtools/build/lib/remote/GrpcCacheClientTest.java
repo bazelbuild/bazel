@@ -26,7 +26,10 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import build.bazel.remote.execution.v2.Action;
@@ -50,6 +53,7 @@ import build.bazel.remote.execution.v2.SplitBlobResponse;
 import build.bazel.remote.execution.v2.Tree;
 import build.bazel.remote.execution.v2.UpdateActionResultRequest;
 import com.github.luben.zstd.Zstd;
+import com.github.luben.zstd.ZstdOutputStream;
 import com.google.bytestream.ByteStreamGrpc.ByteStreamImplBase;
 import com.google.bytestream.ByteStreamProto.QueryWriteStatusRequest;
 import com.google.bytestream.ByteStreamProto.QueryWriteStatusResponse;
@@ -60,8 +64,10 @@ import com.google.bytestream.ByteStreamProto.WriteResponse;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Maps;
 import com.google.common.io.CountingOutputStream;
+import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningScheduledExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
@@ -188,6 +194,22 @@ public class GrpcCacheClientTest {
       Supplier<Backoff> backoffSupplier,
       ImmutableList<ClientInterceptor> extraInterceptors)
       throws IOException {
+    return newClient(
+        remoteOptions,
+        TestUtils.newRemoteRetrier(
+            backoffSupplier, RemoteRetrier.EXPERIMENTAL_GRPC_RESULT_CLASSIFIER, retryService),
+        extraInterceptors,
+        /* maxConcurrency= */ 100,
+        /* maxConnections= */ 0);
+  }
+
+  private GrpcCacheClient newClient(
+      RemoteOptions remoteOptions,
+      RemoteRetrier retrier,
+      ImmutableList<ClientInterceptor> extraInterceptors,
+      int maxConcurrency,
+      int maxConnections)
+      throws IOException {
     AuthAndTLSOptions authTlsOptions = Options.getDefaults(AuthAndTLSOptions.class);
     authTlsOptions.setUseGoogleDefaultCredentials(true);
     authTlsOptions.setGoogleCredentials("/execroot/main/creds.json");
@@ -210,9 +232,6 @@ public class GrpcCacheClientTest {
     }
     CallCredentials creds = callCredentialsProvider.getCallCredentials();
 
-    RemoteRetrier retrier =
-        TestUtils.newRemoteRetrier(
-            backoffSupplier, RemoteRetrier.EXPERIMENTAL_GRPC_RESULT_CLASSIFIER, retryService);
     ReferenceCountedChannel channel =
         new ReferenceCountedChannel(
             new ChannelConnectionWithServerCapabilitiesFactory() {
@@ -232,9 +251,10 @@ public class GrpcCacheClientTest {
 
               @Override
               public int maxConcurrency() {
-                return 100;
+                return maxConcurrency;
               }
-            });
+            },
+            maxConnections);
     channels.add(channel);
     return new GrpcCacheClient(
         channel, callCredentialsProvider, remoteOptions, retrier, DIGEST_UTIL);
@@ -1750,5 +1770,298 @@ public class GrpcCacheClientTest {
         });
     IOException e = assertThrows(IOException.class, () -> downloadBlob(context, client, digest));
     assertThat(e).hasMessageThat().contains("Received more bytes than expected");
+  }
+
+  /**
+   * A server whose read calls are advanced by the test, and a client that can only make one call at
+   * a time and whose scheduler records its tasks.
+   */
+  private final class ManualReads extends ByteStreamImplBase {
+    private final List<ServerCallStreamObserver<ReadResponse>> calls = new ArrayList<>();
+    private int cancelledCalls;
+    private final List<Runnable> tasks = new ArrayList<>();
+    private final Retrier.CircuitBreaker circuitBreaker = mock(Retrier.CircuitBreaker.class);
+    private final GrpcCacheClient client;
+
+    ManualReads(boolean compressed, boolean verify) throws IOException {
+      serviceRegistry.addService(this);
+      ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
+      when(scheduler.schedule(any(Runnable.class), anyLong(), any()))
+          .thenAnswer(
+              invocation -> {
+                tasks.add(invocation.getArgument(0));
+                return mock(ScheduledFuture.class);
+              });
+      when(circuitBreaker.state()).thenReturn(Retrier.CircuitBreaker.State.ACCEPT_CALLS);
+      RemoteOptions options = Options.getDefaults(RemoteOptions.class);
+      options.setCacheCompression(compressed);
+      options.setCacheCompressionThreshold(0);
+      options.setRemoteVerifyDownloads(verify);
+      client =
+          newClient(
+              options,
+              new RemoteRetrier(
+                  () -> new ExponentialBackoff(options),
+                  RemoteRetrier.EXPERIMENTAL_GRPC_RESULT_CLASSIFIER,
+                  MoreExecutors.listeningDecorator(scheduler),
+                  circuitBreaker),
+              ImmutableList.of(),
+              /* maxConcurrency= */ 1,
+              /* maxConnections= */ 1);
+    }
+
+    @Override
+    public void read(ReadRequest request, StreamObserver<ReadResponse> responseObserver) {
+      var call = (ServerCallStreamObserver<ReadResponse>) responseObserver;
+      call.setOnCancelHandler(() -> cancelledCalls++);
+      calls.add(call);
+    }
+
+    ListenableFuture<Void> download(String content, OutputStream out) {
+      return client.downloadBlob(context, DIGEST_UTIL.computeAsUtf8(content), out);
+    }
+
+    void send(byte[] data) {
+      Iterables.getLast(calls)
+          .onNext(ReadResponse.newBuilder().setData(ByteString.copyFrom(data)).build());
+    }
+  }
+
+  @Test
+  public void downloadBlob_completesBeforeEndOfCall(@TestParameter boolean compressed)
+      throws Exception {
+    byte[] blob = "abcdefg".getBytes(UTF_8);
+    byte[] data = compressed ? Zstd.compress(blob) : blob;
+    ManualReads reads = new ManualReads(compressed, /* verify= */ true);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+    ListenableFuture<Void> download = reads.download("abcdefg", out);
+    reads.send(Arrays.copyOf(data, data.length - 1));
+    assertThat(download.isDone()).isFalse();
+    reads.send(Arrays.copyOfRange(data, data.length - 1, data.length));
+
+    assertThat(download.isDone()).isTrue();
+    getFromFuture(download);
+    assertThat(out.toByteArray()).isEqualTo(blob);
+    assertThat(reads.cancelledCalls).isEqualTo(0);
+
+    assertThat(reads.tasks).isEmpty();
+  }
+
+  @Test
+  public void downloadBlob_callHasNotEnded_isCancelledForNewCall() throws Exception {
+    ManualReads reads = new ManualReads(/* compressed= */ false, /* verify= */ true);
+
+    // The server never ends a call, and each one occupies the only permit.
+    for (int i = 1; i <= 3; i++) {
+      ListenableFuture<Void> download =
+          reads.download("abcdefg", OutputStream.nullOutputStream());
+      assertThat(reads.calls).hasSize(i);
+      assertThat(reads.cancelledCalls).isEqualTo(i - 1);
+      reads.send("abcdefg".getBytes(UTF_8));
+      assertThat(download.isDone()).isTrue();
+      getFromFuture(download);
+      assertThat(reads.cancelledCalls).isEqualTo(i - 1);
+    }
+
+    // The cancellations are neither retried nor counted as failures.
+    assertThat(reads.tasks).isEmpty();
+    verify(reads.circuitBreaker, times(3)).recordSuccess(any());
+    verify(reads.circuitBreaker, never()).recordFailure(any());
+  }
+
+  @Test
+  public void downloadBlob_newCallWaitsForConnection_startsWithoutEndOfCall() throws Exception {
+    ManualReads reads = new ManualReads(/* compressed= */ false, /* verify= */ true);
+
+    ListenableFuture<Void> download = reads.download("abcdefg", OutputStream.nullOutputStream());
+    ListenableFuture<Void> nextDownload =
+        reads.download("hijklmn", OutputStream.nullOutputStream());
+    reads.send("abcdef".getBytes(UTF_8));
+    assertThat(reads.calls).hasSize(1);
+    assertThat(reads.cancelledCalls).isEqualTo(0);
+    reads.send("g".getBytes(UTF_8));
+
+    assertThat(download.isDone()).isTrue();
+    getFromFuture(download);
+    assertThat(reads.cancelledCalls).isEqualTo(1);
+    assertThat(reads.calls).hasSize(2);
+    reads.send("hijklmn".getBytes(UTF_8));
+    assertThat(nextDownload.isDone()).isTrue();
+    getFromFuture(nextDownload);
+    assertThat(reads.cancelledCalls).isEqualTo(1);
+  }
+
+  @Test
+  public void downloadBlob_completesBeforeWaitingCallStarts() throws Exception {
+    ManualReads reads = new ManualReads(/* compressed= */ false, /* verify= */ true);
+
+    ListenableFuture<Void> download = reads.download("abcdefg", OutputStream.nullOutputStream());
+    // The waiting call may block the thread that hands over the permit.
+    ListenableFuture<Boolean> downloadWasDone =
+        reads
+            .client
+            .getChannel()
+            .withChannelFuture(channel -> Futures.immediateFuture(download.isDone()));
+    assertThat(downloadWasDone.isDone()).isFalse();
+    reads.send("abcdefg".getBytes(UTF_8));
+
+    assertThat(downloadWasDone.isDone()).isTrue();
+    assertThat(getFromFuture(downloadWasDone)).isTrue();
+    getFromFuture(download);
+  }
+
+  @Test
+  public void downloadBlob_callEndsAfterBlob_isNotCancelled(@TestParameter boolean error)
+      throws Exception {
+    ManualReads reads = new ManualReads(/* compressed= */ false, /* verify= */ true);
+
+    ListenableFuture<Void> download = reads.download("abcdefg", OutputStream.nullOutputStream());
+    reads.send("abcdefg".getBytes(UTF_8));
+    assertThat(download.isDone()).isTrue();
+    if (error) {
+      reads.calls.get(0).onError(Status.UNAVAILABLE.asException());
+    } else {
+      reads.calls.get(0).onCompleted();
+    }
+    getFromFuture(download);
+
+    // The connection is free again, but only for one call.
+    var unused = reads.download("hijklmn", OutputStream.nullOutputStream());
+    var unused2 = reads.download("opqrstu", OutputStream.nullOutputStream());
+    assertThat(reads.calls).hasSize(2);
+    assertThat(reads.cancelledCalls).isEqualTo(0);
+    assertThat(reads.tasks).isEmpty();
+    verify(reads.circuitBreaker, never()).recordFailure(any());
+  }
+
+  @Test
+  public void downloadBlob_messageAfterBlob_doesNotReachOutput(
+      @TestParameter boolean compressed, @TestParameter({"", "h"}) String content)
+      throws Exception {
+    byte[] blob = "abcdefg".getBytes(UTF_8);
+    byte[] extra = content.getBytes(UTF_8);
+    ManualReads reads = new ManualReads(compressed, /* verify= */ true);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+    ListenableFuture<Void> download = reads.download("abcdefg", out);
+    reads.send(compressed ? Zstd.compress(blob) : blob);
+    assertThat(download.isDone()).isTrue();
+    reads.send(compressed && extra.length > 0 ? Zstd.compress(extra) : extra);
+
+    getFromFuture(download);
+    assertThat(out.toByteArray()).isEqualTo(blob);
+    // There is no reason to wait for the end of a call that sends too much.
+    assertThat(reads.cancelledCalls).isEqualTo(extra.length > 0 ? 1 : 0);
+  }
+
+  @Test
+  public void downloadBlob_clientClosedBeforeEndOfCall_cancelsCall() throws Exception {
+    ManualReads reads = new ManualReads(/* compressed= */ false, /* verify= */ true);
+
+    ListenableFuture<Void> download = reads.download("abcdefg", OutputStream.nullOutputStream());
+    reads.send("abcdefg".getBytes(UTF_8));
+    assertThat(download.isDone()).isTrue();
+    channels.remove(reads.client.getChannel());
+    reads.client.getChannel().release();
+
+    getFromFuture(download);
+    assertThat(reads.cancelledCalls).isEqualTo(1);
+    assertThat(reads.tasks).isEmpty();
+  }
+
+  @Test
+  public void downloadBlob_compressedFrameNotEnded_waits() throws Exception {
+    ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+    int contentEnd;
+    try (ZstdOutputStream zstd = new ZstdOutputStream(compressed)) {
+      zstd.write("abcdefg".getBytes(UTF_8));
+      zstd.flush();
+      contentEnd = compressed.size();
+    }
+    byte[] data = compressed.toByteArray();
+    ManualReads reads = new ManualReads(/* compressed= */ true, /* verify= */ true);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+    ListenableFuture<Void> download = reads.download("abcdefg", out);
+    reads.send(Arrays.copyOf(data, contentEnd));
+    assertThat(out.toString(UTF_8)).isEqualTo("abcdefg");
+    assertThat(download.isDone()).isFalse();
+    reads.send(Arrays.copyOfRange(data, contentEnd, data.length));
+
+    assertThat(download.isDone()).isTrue();
+    getFromFuture(download);
+  }
+
+  @Test
+  public void downloadBlob_withoutVerification_waitsForEndOfCall() throws Exception {
+    ManualReads reads = new ManualReads(/* compressed= */ false, /* verify= */ false);
+
+    ListenableFuture<Void> download = reads.download("abcdefg", OutputStream.nullOutputStream());
+    reads.send("abcdefg".getBytes(UTF_8));
+    assertThat(download.isDone()).isFalse();
+    reads.calls.get(0).onCompleted();
+
+    assertThat(download.isDone()).isTrue();
+    getFromFuture(download);
+  }
+
+  @Test
+  public void downloadBlob_wrongOrIncompleteContent_waitsForEndOfCallAndFails(
+      @TestParameter({"abcdef", "gfedcba"}) String content) throws Exception {
+    ManualReads reads = new ManualReads(/* compressed= */ false, /* verify= */ true);
+
+    ListenableFuture<Void> download = reads.download("abcdefg", OutputStream.nullOutputStream());
+    reads.send(content.getBytes(UTF_8));
+    reads.send(new byte[0]);
+    assertThat(download.isDone()).isFalse();
+    reads.calls.get(0).onCompleted();
+
+    assertThat(download.isDone()).isTrue();
+    assertThrows(OutputDigestMismatchException.class, () -> getFromFuture(download));
+  }
+
+  @Test
+  public void downloadBlob_errorBeforeLastByte_fails(@TestParameter boolean compressed)
+      throws Exception {
+    byte[] blob = "abcdefg".getBytes(UTF_8);
+    byte[] data = compressed ? Zstd.compress(blob) : blob;
+    ManualReads reads = new ManualReads(compressed, /* verify= */ true);
+
+    ListenableFuture<Void> download = reads.download("abcdefg", OutputStream.nullOutputStream());
+    reads.send(Arrays.copyOf(data, data.length - 1));
+    reads.calls.get(0).onError(Status.FAILED_PRECONDITION.asException());
+
+    assertThat(download.isDone()).isTrue();
+    IOException e = assertThrows(IOException.class, () -> getFromFuture(download));
+    assertThat(Status.fromThrowable(e).getCode()).isEqualTo(Status.Code.FAILED_PRECONDITION);
+  }
+
+  @Test
+  public void downloadBlob_tooManyBytes_fails(@TestParameter boolean compressed) throws Exception {
+    byte[] data = "abcdefgh".getBytes(UTF_8);
+    ManualReads reads = new ManualReads(compressed, /* verify= */ true);
+
+    ListenableFuture<Void> download = reads.download("abcdefg", OutputStream.nullOutputStream());
+    reads.send(compressed ? Zstd.compress(data) : data);
+
+    assertThat(download.isDone()).isTrue();
+    IOException e = assertThrows(IOException.class, () -> getFromFuture(download));
+    assertThat(e).hasMessageThat().contains("Received more bytes than expected");
+    assertThat(reads.cancelledCalls).isEqualTo(1);
+  }
+
+  @Test
+  public void downloadBlob_interrupted_cancelsCall() throws Exception {
+    ManualReads reads = new ManualReads(/* compressed= */ false, /* verify= */ true);
+
+    ListenableFuture<Void> download = reads.download("abcdefg", OutputStream.nullOutputStream());
+    reads.send("abcdef".getBytes(UTF_8));
+    Thread.currentThread().interrupt();
+
+    assertThrows(InterruptedException.class, () -> getFromFuture(download));
+    assertThat(download.isCancelled()).isTrue();
+    assertThat(reads.cancelledCalls).isEqualTo(1);
+    assertThat(reads.tasks).isEmpty();
   }
 }
