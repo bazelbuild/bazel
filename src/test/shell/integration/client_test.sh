@@ -757,6 +757,34 @@ function test_local_startup_timeout() {
   expect_log "FATAL: couldn't connect to server"
 }
 
+function test_server_info_of_killed_server_is_deleted_before_new_server_starts() {
+  local output_base
+  output_base="$(bazel info output_base 2>"$TEST_log")" \
+    || fail "bazel info failed"
+  local -r server_info="${output_base}/server/server_info.rawproto"
+  local install_base
+  install_base="$(bazel info install_base 2>"$TEST_log")" \
+    || fail "bazel info failed"
+  local server_pid
+  server_pid="$(bazel info server_pid 2>"$TEST_log")" \
+    || fail "bazel info failed"
+  cp "${server_info}" "${TEST_TMPDIR}/old_server_info" || fail "cp failed"
+  kill -9 "${server_pid}" || fail "couldn't kill server ${server_pid}"
+
+  local command
+  for command in info exec-server; do
+    cp "${TEST_TMPDIR}/old_server_info" "${server_info}" || fail "cp failed"
+    # The JVM rejects the flag, so the new server can't touch the file itself.
+    # exec-server requires both directories to be set.
+    bazel --install_base="${install_base}" --output_base="${output_base}" \
+      --host_jvm_args=-Xmxinvalid "${command}" >&"$TEST_log" \
+      && fail "bazel ${command} should have failed"
+    expect_log "Invalid maximum heap size: -Xmxinvalid"
+    [[ ! -e "${server_info}" ]] \
+      || fail "bazel ${command} started a server without deleting ${server_info}"
+  done
+}
+
 function test_max_idle_secs() {
   # TODO(https://github.com/bazelbuild/bazel/issues/6773): Remove when fixed.
   bazel shutdown
