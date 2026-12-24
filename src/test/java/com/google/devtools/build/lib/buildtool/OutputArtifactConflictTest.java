@@ -424,6 +424,70 @@ public class OutputArtifactConflictTest extends BuildIntegrationTestCase {
   }
 
   @Test
+  public void platformAndAliasOfIt_sameConfiguration_noConflict() throws Exception {
+    // The output directory is named after the platform, so a transition to an alias of a platform
+    // with the same name and one to the platform itself use the same output paths. An action that
+    // depends on the target platform conflicts unless both name the same configuration.
+    write("platforms/BUILD", "platform(name = 'linux_x86_64')");
+    write("alias/BUILD", "alias(name = 'linux_x86_64', actual = '//platforms:linux_x86_64')");
+    write(
+        "foo/on_platform.bzl",
+        """
+        def _transition_impl(settings, attr):
+            return {"//command_line_option:platforms": attr.platform}
+
+        _platform_transition = transition(
+            implementation = _transition_impl,
+            inputs = [],
+            outputs = ["//command_line_option:platforms"],
+        )
+
+        def _impl(ctx):
+            return [DefaultInfo(files = depset(ctx.files.dep))]
+
+        def _write_platform_impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name + ".txt")
+            ctx.actions.write(out, str(ctx.fragments.platform.platform))
+            return [DefaultInfo(files = depset([out]))]
+
+        write_platform = rule(
+            implementation = _write_platform_impl,
+            fragments = ["platform"],
+        )
+
+        on_platform = rule(
+            implementation = _impl,
+            attrs = {
+                "dep": attr.label(cfg = _platform_transition),
+                "platform": attr.string(),
+            },
+        )
+        """);
+    write(
+        "foo/BUILD",
+        """
+        load("//foo:on_platform.bzl", "on_platform", "write_platform")
+
+        write_platform(name = "gen")
+
+        on_platform(
+            name = "via_platform",
+            dep = ":gen",
+            platform = "//platforms:linux_x86_64",
+        )
+
+        on_platform(
+            name = "via_alias",
+            dep = ":gen",
+            platform = "//alias:linux_x86_64",
+        )
+        """);
+
+    buildTarget("//foo:via_platform", "//foo:via_alias");
+    events.assertNoWarningsOrErrors();
+  }
+
+  @Test
   public void testFailingTargetsDoNotCauseActionConflicts() throws Exception {
     addOptions("--keep_going");
     write(

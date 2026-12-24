@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.analysis.producers;
 
 import com.google.common.base.Preconditions;
 import com.google.common.base.Verify;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.PlatformOptions;
@@ -60,6 +61,14 @@ import javax.annotation.Nullable;
  *       platform does not specify {@linkplain PlatformValue#parsedFlags flags}, look up the {@link
  *       PlatformMappingValue} and use {@link PlatformMappingValue#map}.
  * </ul>
+ *
+ * <p>A target platform named through an {@code alias} is first replaced by the platform the alias
+ * points to, so the flags or mapping of that platform apply and an alias yields the same key as the
+ * platform it names. Toolchain resolution and the exec transition already use the actual platform.
+ * A mapping entry for the alias still applies if the platform it names has none. When the mapping
+ * chooses the target platform, because none is given (usually {@code --host_platform}) or because
+ * an entry sets {@code --platforms}, that platform is resolved the same way, but its own flags and
+ * mapping entry are still not applied.
  *
  * <p>Scopes for starlark flags also get applied before producing the final BuildConfigurationKey.
  * Scopes are applied after platform-based flags or platform mappings are applied. The logic is:
@@ -110,6 +119,7 @@ public final class BuildConfigurationKeyProducer<C>
 
   // -------------------- Internal State --------------------
   private PlatformValue targetPlatformValue;
+  private BuildOptions platformResolvedOptions;
   private PlatformMappingValue platformMappingValue;
   private StarlarkBuildSettingsDetailsValue flagDetails;
   private boolean flagDetailsError;
@@ -138,6 +148,7 @@ public final class BuildConfigurationKeyProducer<C>
     this.forBaseline = forBaseline;
     this.sourceFlagDetails = sourceFlagDetails;
     this.label = label;
+    this.platformResolvedOptions = options;
   }
 
   @Override
@@ -180,10 +191,12 @@ public final class BuildConfigurationKeyProducer<C>
     if (targetPlatformValue == null) {
       return DONE; // Error.
     }
+    this.platformResolvedOptions = withResolvedTargetPlatform(options);
     Optional<ParsedFlagsValue> parsedFlags = targetPlatformValue.parsedFlags();
     if (parsedFlags.isPresent()) {
       try {
-        this.postPlatformProcessedOptions = parsedFlags.get().mergeWith(options).getOptions();
+        this.postPlatformProcessedOptions =
+            parsedFlags.get().mergeWith(platformResolvedOptions).getOptions();
       } catch (OptionsParsingException e) {
         sink.acceptOptionsParsingError(e);
         return DONE;
@@ -260,13 +273,59 @@ public final class BuildConfigurationKeyProducer<C>
     if (platformMappingValue == null) {
       return DONE; // Error.
     }
+    BuildOptions mappingInput = platformResolvedOptions;
+    // The options only differ if --platforms names an alias, see checkTargetPlatformFlags.
+    if (platformResolvedOptions != options
+        && !platformMappingValue.mapsPlatform(targetPlatformValue.platformInfo().label())) {
+      // Apply the alias's own entry, if any, when the platform it names has none.
+      mappingInput = options;
+    }
     try {
-      this.postPlatformProcessedOptions = platformMappingValue.map(options).getOptions();
-      return this::findFlagDetails;
+      this.postPlatformProcessedOptions = platformMappingValue.map(mappingInput).getOptions();
     } catch (OptionsParsingException e) {
       sink.acceptOptionsParsingError(e);
       return runAfter;
     }
+    List<Label> mappedPlatforms =
+        postPlatformProcessedOptions.get(PlatformOptions.class).getPlatforms();
+    if (mappedPlatforms.isEmpty()) {
+      return this::findFlagDetails;
+    }
+    if (mappedPlatforms.equals(mappingInput.get(PlatformOptions.class).getPlatforms())) {
+      this.postPlatformProcessedOptions = withResolvedTargetPlatform(postPlatformProcessedOptions);
+      return this::findFlagDetails;
+    }
+    // The mapping chose another platform: usually --host_platform since --platforms was empty, or
+    // the one that the entry of the given platform sets.
+    this.targetPlatformValue = null;
+    return new PlatformProducer(
+        mappedPlatforms.getFirst(),
+        postPlatformProcessedOptions.get(CoreOptions.class).getCommandLineFlagAliasesMap(),
+        this,
+        this::resolveMappedTargetPlatform);
+  }
+
+  private StateMachine resolveMappedTargetPlatform(Tasks tasks) {
+    if (targetPlatformValue == null) {
+      return DONE; // Error.
+    }
+    this.postPlatformProcessedOptions = withResolvedTargetPlatform(postPlatformProcessedOptions);
+    return this::findFlagDetails;
+  }
+
+  /**
+   * Returns {@code buildOptions} with its target platform replaced by the label of the platform
+   * rule that {@link #targetPlatformValue} came from, which differs when the target platform is an
+   * alias.
+   */
+  private BuildOptions withResolvedTargetPlatform(BuildOptions buildOptions) {
+    Label resolved = targetPlatformValue.platformInfo().label();
+    if (buildOptions.get(PlatformOptions.class).getPlatforms().getFirst().equals(resolved)) {
+      return buildOptions;
+    }
+    BuildOptions result = buildOptions.clone();
+    result.get(PlatformOptions.class).setPlatforms(ImmutableList.of(resolved));
+    return result;
   }
 
   // Handles results from the PlatformMappingValueKey lookup.

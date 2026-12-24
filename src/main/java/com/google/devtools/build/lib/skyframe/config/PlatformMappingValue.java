@@ -109,6 +109,11 @@ public final class PlatformMappingValue implements SkyValue {
     }
   }
 
+  /** Returns whether the {@code platforms:} section has an entry for {@code platform}. */
+  public boolean mapsPlatform(Label platform) {
+    return platformsToFlags.containsKey(platform);
+  }
+
   /** Clears the mapping cache to save memory. */
   public void clearMappingCache() {
     mappingCache.invalidateAll();
