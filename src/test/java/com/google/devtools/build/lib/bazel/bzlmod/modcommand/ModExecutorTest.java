@@ -18,6 +18,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.bazel.bzlmod.BzlmodTestUtil.AugmentedModuleBuilder.buildAugmentedModule;
 import static com.google.devtools.build.lib.bazel.bzlmod.BzlmodTestUtil.buildTag;
 import static com.google.devtools.build.lib.bazel.bzlmod.BzlmodTestUtil.createModuleKey;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.collect.ImmutableBiMap;
 import com.google.common.collect.ImmutableMap;
@@ -42,6 +43,7 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.util.MaybeCompleteSet;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -678,7 +680,13 @@ public class ModExecutorTest {
     try (var outputStream = new FileOutputStream(file)) {
       ModExecutor executor =
           new ModExecutor(
-              depGraph, extensionUsages, extensionRepos, Optional.empty(), options, outputStream);
+              depGraph,
+              extensionUsages,
+              extensionRepos,
+              ModExecutorTest::canonicalRepoName,
+              Optional.empty(),
+              options,
+              outputStream);
       executor.graph(ImmutableSet.of(ModuleKey.ROOT));
     }
 
@@ -719,7 +727,13 @@ public class ModExecutorTest {
     try (var outputStream = new FileOutputStream(fileGraph)) {
       var executor =
           new ModExecutor(
-              depGraph, extensionUsages, extensionRepos, Optional.empty(), options, outputStream);
+              depGraph,
+              extensionUsages,
+              extensionRepos,
+              ModExecutorTest::canonicalRepoName,
+              Optional.empty(),
+              options,
+              outputStream);
       executor.graph(ImmutableSet.of(ModuleKey.ROOT));
     }
     List<String> graphOutput = Files.readAllLines(fileGraph.toPath());
@@ -772,6 +786,7 @@ public class ModExecutorTest {
               depGraph,
               extensionUsages,
               extensionRepos,
+              ModExecutorTest::canonicalRepoName,
               Optional.of(MaybeCompleteSet.copyOf(ImmutableSet.of(mavenId))),
               options,
               outputStream);
@@ -804,6 +819,99 @@ public class ModExecutorTest {
             "            └───repo5",
             "")
         .inOrder();
+  }
+
+  @Test
+  public void testCanonicalRepoNames() throws Exception {
+    ImmutableMap<ModuleKey, AugmentedModule> depGraph =
+        ImmutableMap.ofEntries(
+            buildAugmentedModule(ModuleKey.ROOT, "main", Version.parse("1.0"), true).buildEntry());
+    ModuleExtensionId mavenId = createExtensionId("extensions", "maven");
+    ImmutableTable<ModuleExtensionId, ModuleKey, ModuleExtensionUsage> extensionUsages =
+        ImmutableTable.of(
+            mavenId,
+            ModuleKey.ROOT,
+            ModuleExtensionUsage.builder()
+                .setExtensionBzlFile("//extensions:extensions.bzl")
+                .setExtensionName("maven")
+                .setRepoOverrides(ImmutableMap.of())
+                .addProxy(
+                    ModuleExtensionUsage.Proxy.builder()
+                        .setLocation(Location.fromFileLineColumn("MODULE.bazel", 1, 1))
+                        .setImports(ImmutableBiMap.of("my_repo1", "repo1", "repo2", "overridden"))
+                        .setDevDependency(false)
+                        .setContainingModuleFilePath(LabelConstants.MODULE_DOT_BAZEL_FILE_NAME)
+                        .build())
+                .build());
+    ImmutableSetMultimap<ModuleExtensionId, String> extensionRepos =
+        ImmutableSetMultimap.of(mavenId, "repo1", mavenId, "overridden", mavenId, "unused");
+
+    ModOptions options = ModOptions.getDefaultOptions();
+    options.setExtensionInfo(ExtensionShow.ALL);
+    options.setCanonicalRepoNames(true);
+
+    var text = new ByteArrayOutputStream();
+    options.setOutputFormat(OutputFormat.TEXT);
+    new ModExecutor(
+            depGraph,
+            extensionUsages,
+            extensionRepos,
+            ModExecutorTest::canonicalRepoName,
+            Optional.empty(),
+            options,
+            text)
+        .graph(ImmutableSet.of(ModuleKey.ROOT));
+    assertThat(text.toString(UTF_8).lines().toList())
+        .containsExactly(
+            "<root> (main@1.0)",
+            "└───$@@//extensions:extensions%maven ",
+            "    ├───@@+maven+repo1",
+            "    ├───@@other+",
+            "    └╌╌╌@@+maven+unused",
+            "")
+        .inOrder();
+
+    var json = new ByteArrayOutputStream();
+    options.setOutputFormat(OutputFormat.JSON);
+    new ModExecutor(
+            depGraph,
+            extensionUsages,
+            extensionRepos,
+            ModExecutorTest::canonicalRepoName,
+            Optional.empty(),
+            options,
+            json)
+        .graph(ImmutableSet.of(ModuleKey.ROOT));
+    assertThat(json.toString(UTF_8).replaceAll("\\s", ""))
+        .contains(
+            "\"used_repos\":[\"@@+maven+repo1\",\"@@other+\"],"
+                + "\"unused_repos\":[\"@@+maven+unused\"]");
+
+    var graph = new ByteArrayOutputStream();
+    options.setOutputFormat(OutputFormat.GRAPH);
+    new ModExecutor(
+            depGraph,
+            extensionUsages,
+            extensionRepos,
+            ModExecutorTest::canonicalRepoName,
+            Optional.empty(),
+            options,
+            graph)
+        .graph(ImmutableSet.of(ModuleKey.ROOT));
+    assertThat(graph.toString(UTF_8).lines().toList())
+        .containsAtLeast(
+            "    \"@@//extensions:extensions%maven%@@+maven+repo1\" [ label=\"@@+maven+repo1\" ]",
+            "    \"@@//extensions:extensions%maven%@@other+\" [ label=\"@@other+\" ]",
+            "  \"<root>\" -> \"@@//extensions:extensions%maven%@@other+\"");
+  }
+
+  /** Mimics the names of extension repos, with "overridden" replaced by an unrelated repo. */
+  private static RepositoryName canonicalRepoName(
+      ModuleExtensionId extension, String internalName) {
+    return RepositoryName.createUnvalidated(
+        internalName.equals("overridden")
+            ? "other+"
+            : "+" + extension.extensionName() + "+" + internalName);
   }
 
   private ModuleExtensionId createExtensionId(String targetName, String extensionName)
@@ -1074,6 +1182,7 @@ public class ModExecutorTest {
               depGraph,
               extensionUsages,
               extensionRepos,
+              ModExecutorTest::canonicalRepoName,
               Optional.of(MaybeCompleteSet.copyOf(ImmutableSet.of(mavenId))),
               options,
               outputStream);
@@ -1166,6 +1275,7 @@ public class ModExecutorTest {
               depGraph,
               extensionUsages,
               extensionRepos,
+              ModExecutorTest::canonicalRepoName,
               Optional.of(MaybeCompleteSet.copyOf(ImmutableSet.of(extensionId))),
               options,
               outputStream);

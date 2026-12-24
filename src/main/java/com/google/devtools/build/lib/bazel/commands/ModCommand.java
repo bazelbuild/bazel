@@ -637,6 +637,7 @@ public final class ModCommand implements BlazeCommand {
             moduleInspector.depGraph(),
             depGraphValue.getExtensionUsagesTable(),
             moduleInspector.extensionToRepoInternalNames(),
+            depGraphValue::getCanonicalRepoName,
             filterExtensions,
             modOptions,
             env.getReporter().getOutErr().getOutputStream());
