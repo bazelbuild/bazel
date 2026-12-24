@@ -225,6 +225,9 @@ public class CommandServer implements GrpcCommandServer.Callback {
 
   // These paths are all relative to the server directory
   private static final String PORT_FILE = "command_port";
+  // Holds the server's PID from when it stops accepting connections until it exits, so that a new
+  // client waits for it to exit instead of killing it as unresponsive.
+  private static final String SHUTDOWN_PID_FILE = "shutdown.pid.txt";
   private static final String REQUEST_COOKIE_FILE = "request_cookie";
   private static final String RESPONSE_COOKIE_FILE = "response_cookie";
   private static final String SERVER_INFO_FILE = "server_info.rawproto";
@@ -334,7 +337,7 @@ public class CommandServer implements GrpcCommandServer.Callback {
       Thread timeoutAndMemoryCheckingThread =
           new Thread(
               new ServerWatcherRunnable(
-                  grpcCommandServer, maxIdleSeconds, shutdownOnLowSysMem, commandManager));
+                  this::shutdown, maxIdleSeconds, shutdownOnLowSysMem, commandManager));
       timeoutAndMemoryCheckingThread.setName("grpc-timeout-and-memory");
       timeoutAndMemoryCheckingThread.setDaemon(true);
       timeoutAndMemoryCheckingThread.start();
@@ -350,14 +353,32 @@ public class CommandServer implements GrpcCommandServer.Callback {
     }
   }
 
+  private void writeShutdownPidFile() {
+    // After prepareForAbruptShutdown() the server directory may belong to a new server, and the
+    // file could not be deleted at exit.
+    if (!shutdownHooks.isEnabled()) {
+      return;
+    }
+    Path file = serverDirectory.getChild(SHUTDOWN_PID_FILE);
+    try {
+      FileSystemUtils.writeContentAsLatin1(file, Integer.toString(serverPid));
+    } catch (IOException e) {
+      // Without the file a new client kills this server instead of waiting for it.
+      logger.atWarning().withCause(e).log("Failed to write %s", file);
+      return;
+    }
+    shutdownHooks.deleteAtExit(file);
+  }
+
   @VisibleForTesting
   @CanIgnoreReturnValue
   SocketAddress serve() throws IOException {
     return grpcCommandServer.serve(port, this);
   }
 
-  @VisibleForTesting
+  /** Stops accepting connections and lets in-flight commands finish. */
   void shutdown() {
+    writeShutdownPidFile();
     grpcCommandServer.shutdown();
   }
 
@@ -565,7 +586,7 @@ public class CommandServer implements GrpcCommandServer.Callback {
       logger.atInfo().withCause(e).log("Error while sending RunResponse");
     }
     if (result.shutdown()) {
-      grpcCommandServer.shutdown();
+      shutdown();
     }
   }
 

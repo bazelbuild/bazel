@@ -95,6 +95,10 @@ public class ShutdownHooks {
     enabled.set(false);
   }
 
+  boolean isEnabled() {
+    return enabled.get();
+  }
+
   @VisibleForTesting
   void runHooks() {
     if (!enabled.get()) {
