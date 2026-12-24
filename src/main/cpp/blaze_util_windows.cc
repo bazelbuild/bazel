@@ -1287,6 +1287,36 @@ std::pair<LockHandle, DurationMillis> AcquireLock(const std::string& name,
   }
 }
 
+bool HoldLockForRunRequest(const blaze_util::Path& path) {
+  HANDLE handle = ::CreateFileW(
+      /* lpFileName */ path.AsNativePath().c_str(),
+      /* dwDesiredAccess */ GENERIC_READ,
+      /* dwShareMode */ FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      /* lpSecurityAttributes */ nullptr,
+      /* dwCreationDisposition */ OPEN_EXISTING,
+      /* dwFlagsAndAttributes */ FILE_ATTRIBUTE_NORMAL,
+      /* hTemplateFile */ nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  OVERLAPPED overlapped = {};
+  if (!LockFileEx(
+          /* hFile */ handle,
+          /* dwFlags */ LOCKFILE_FAIL_IMMEDIATELY,
+          /* dwReserved */ 0,
+          /* nNumberOfBytesToLockLow */ 1,
+          /* nNumberOfBytesToLockHigh */ 0,
+          /* lpOverlapped */ &overlapped)) {
+    DWORD lock_error = GetLastError();
+    CloseHandle(handle);
+    SetLastError(lock_error);
+    return false;
+  }
+  // Leave the handle open. ExecuteProgram exits together with the program, whose
+  // job object doesn't let any process it started live longer.
+  return true;
+}
+
 void ReleaseLock(LockHandle lock_handle) {
   HANDLE handle = reinterpret_cast<HANDLE>(lock_handle);
   OVERLAPPED overlapped = {0};

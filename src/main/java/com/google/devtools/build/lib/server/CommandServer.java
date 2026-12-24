@@ -557,12 +557,28 @@ public class CommandServer implements GrpcCommandServer.Callback {
       }
     }
 
-    try {
-      responder.onNext(response.addAllCommandExtensions(result.getResponseExtensions()).build());
-      responder.onCompleted();
+    boolean clientTakesExecLocks = request.getTakesExecLocks() && !result.getExecLocks().isEmpty();
+    if (clientTakesExecLocks) {
+      for (ExecLock lock : result.getExecLocks()) {
+        response.addExecLockFile(ByteString.copyFrom(lock.file().getPathString(), ISO_8859_1));
+      }
+    }
 
+    response.addAllCommandExtensions(result.getResponseExtensions());
+
+    try {
+      if (clientTakesExecLocks) {
+        // The client cancels the call once it has locked the files. If it dies before that, the
+        // call is cancelled too.
+        responder.onLastAndAwaitCancelled(response.build());
+      } else {
+        responder.onNext(response.build());
+        responder.onCompleted();
+      }
     } catch (IOException e) {
       logger.atInfo().withCause(e).log("Error while sending RunResponse");
+    } finally {
+      result.getExecLocks().forEach(ExecLock::release);
     }
     if (result.shutdown()) {
       grpcCommandServer.shutdown();

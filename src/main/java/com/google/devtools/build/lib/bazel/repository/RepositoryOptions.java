@@ -22,6 +22,7 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.common.options.BoolOrEnumConverter;
 import com.google.devtools.common.options.Converter;
 import com.google.devtools.common.options.Converters;
+import com.google.devtools.common.options.Converters.ByteSizeConverter;
 import com.google.devtools.common.options.Converters.DurationConverter;
 import com.google.devtools.common.options.EnumConverter;
 import com.google.devtools.common.options.Option;
@@ -86,6 +87,47 @@ public abstract class RepositoryOptions extends OptionsBase {
           it's garbage collected. If set to zero, only duplicate entries will be garbage collected.
           """)
   public abstract Duration getRepoContentsCacheGcMaxAge();
+
+  @Option(
+      name = "repo_contents_cache_gc_max_size",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      converter = ByteSizeConverter.class,
+      help =
+          """
+          Specifies the maximum size of the repo contents cache. The least recently used entries are
+          garbage collected until the cache is at most this size, at the end of each command that
+          added an entry and whenever the cache is garbage collected after
+          --repo_contents_cache_gc_idle_delay. Entries that a running command or a program started
+          by `bazel run` uses are kept, so the cache can stay larger. In that case, the size is
+          checked again after each command of this server. The size is the total apparent size of
+          the files in the entries, so files hard-linked into an entry, for example with
+          --experimental_repository_cache_hardlinks, count in full even though they take no extra
+          disk space. Entries of Bazel versions that use the previous layout of the cache count
+          too, except while a command uses them. The limit has no effect with --batch. If set to
+          zero, the size is not limited.
+          """)
+  public abstract long getRepoContentsCacheGcMaxSize();
+
+  @Option(
+      name = "repo_contents_cache_gc_min_free_space",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      converter = ByteSizeConverter.class,
+      help =
+          """
+          Specifies how much disk space garbage collection of the repo contents cache keeps free.
+          Whenever a command ends and the disk that holds the cache has less free space, the least
+          recently used entries are garbage collected right away until that much is free, no matter
+          how small the cache is. This doesn't wait for `--repo_contents_cache_gc_idle_delay`, but a
+          new command interrupts it. Entries that a running command or a program started by
+          `bazel run` uses are kept, so less space can stay free. So are entries of Bazel versions
+          that use the previous layout of the cache. This has no effect with --batch. If set to
+          zero, the free space is not checked.
+          """)
+  public abstract long getRepoContentsCacheGcMinFreeSpace();
 
   @Option(
       name = "repo_contents_cache_gc_idle_delay",

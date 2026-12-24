@@ -27,6 +27,7 @@ import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.In
 import com.google.devtools.build.lib.server.CommandProtos.CancelRequest;
 import com.google.devtools.build.lib.server.CommandProtos.CancelResponse;
 import com.google.devtools.build.lib.server.CommandProtos.EnvironmentVariable;
+import com.google.devtools.build.lib.server.CommandProtos.ExecRequest;
 import com.google.devtools.build.lib.server.CommandProtos.RunRequest;
 import com.google.devtools.build.lib.server.CommandProtos.RunResponse;
 import com.google.devtools.build.lib.server.CommandProtos.TerminalSizeRequest;
@@ -53,6 +54,8 @@ import com.google.protobuf.StringValue;
 import io.grpc.Server;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.stub.ClientCallStreamObserver;
+import io.grpc.stub.ClientResponseObserver;
 import io.grpc.stub.StreamObserver;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -1178,6 +1181,89 @@ public final class CommandServerTest {
             idleTaskResults.get().stream()
                 .map(s -> new IdleTask.Result(s.name(), s.status(), Duration.ZERO)))
         .containsExactly(new IdleTask.Result("task", IdleTask.Status.SUCCESS, Duration.ZERO));
+  }
+
+  /** Returns a dispatcher whose commands have a program executed while {@code lock} is held. */
+  private static CommandDispatcher execLockDispatcher(ExecLock lock) {
+    return (policy, args, outErr, timeout, verbosity, desc, startMs, opts, idle, exts, reporter) ->
+        BlazeCommandResult.withExecLocks(
+            BlazeCommandResult.execute(ExecRequest.newBuilder().setShouldExec(true).build()),
+            ImmutableList.of(lock));
+  }
+
+  private ExecLock createExecLock(CountDownLatch released) {
+    return new ExecLock() {
+      @Override
+      public Path file() {
+        return fileSystem.getPath("/lease.lock");
+      }
+
+      @Override
+      public void release() {
+        released.countDown();
+      }
+    };
+  }
+
+  @Test
+  public void testExecLocksAreHeldUntilTheClientCancelsTheCall() throws Exception {
+    CountDownLatch released = new CountDownLatch(1);
+    ServerAndStub serverAndStub = createServerAndStub(execLockDispatcher(createExecLock(released)));
+    AtomicReference<RunResponse> lastResponse = new AtomicReference<>();
+    AtomicReference<ClientCallStreamObserver<RunRequest>> call = new AtomicReference<>();
+    CountDownLatch finished = new CountDownLatch(1);
+
+    serverAndStub
+        .stub()
+        .run(
+            createRequest("run").toBuilder().setTakesExecLocks(true).build(),
+            new ClientResponseObserver<RunRequest, RunResponse>() {
+              @Override
+              public void beforeStart(ClientCallStreamObserver<RunRequest> requestStream) {
+                call.set(requestStream);
+              }
+
+              @Override
+              public void onNext(RunResponse response) {
+                if (response.getFinished()) {
+                  lastResponse.set(response);
+                  finished.countDown();
+                }
+              }
+
+              @Override
+              public void onError(Throwable t) {}
+
+              @Override
+              public void onCompleted() {}
+            });
+    finished.await();
+
+    assertThat(lastResponse.get().getExecLockFileList())
+        .containsExactly(ByteString.copyFromUtf8("/lease.lock"));
+    assertThat(released.getCount()).isEqualTo(1);
+
+    call.get().cancel("locks taken", null);
+    released.await();
+    serverAndStub.server().shutdown();
+    serverAndStub.server().awaitTermination();
+  }
+
+  @Test
+  public void testExecLocksAreReleasedForClientsThatDoNotTakeThem() throws Exception {
+    CountDownLatch released = new CountDownLatch(1);
+    ServerAndStub serverAndStub = createServerAndStub(execLockDispatcher(createExecLock(released)));
+    List<RunResponse> responses = new ArrayList<>();
+    CountDownLatch done = new CountDownLatch(1);
+
+    serverAndStub.stub().run(createRequest("run"), createResponseObserver(responses, done));
+    done.await();
+    released.await();
+
+    assertThat(Iterables.getLast(responses).getFinished()).isTrue();
+    assertThat(Iterables.getLast(responses).getExecLockFileList()).isEmpty();
+    serverAndStub.server().shutdown();
+    serverAndStub.server().awaitTermination();
   }
 
   private List<String> runCommandWithOutputBaseCleanup(
