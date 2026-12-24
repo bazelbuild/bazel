@@ -297,7 +297,12 @@ public class WorkerPoolImpl implements WorkerPool {
       }
 
       if (worker == null) {
-        worker = factory.create(key);
+        try {
+          worker = factory.create(key);
+        } catch (IOException e) {
+          releaseQuota();
+          throw e;
+        }
       }
 
       activeSet.add(worker);
@@ -356,6 +361,11 @@ public class WorkerPoolImpl implements WorkerPool {
         return;
       }
 
+      releaseQuota();
+    }
+
+    /** Gives the quota of a worker that no longer exists to the next pending request, if any. */
+    private synchronized void releaseQuota() {
       PendingWorkerRequest pendingReq = waitingQueue.poll();
       if (pendingReq == null) {
         // Since there is no pending request, we free up this quota.
