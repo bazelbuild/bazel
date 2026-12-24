@@ -29,6 +29,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
+import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
@@ -91,6 +92,8 @@ import javax.annotation.Nullable;
  * memory in the {@link RemoteExternalFileSystem}.
  */
 public final class RemoteExternalOverlayFileSystem extends FileSystem implements LazyMaterializer {
+  private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+
   private final PathFragment externalDirectory;
   private final int externalDirectorySegmentCount;
   private final FileSystem nativeFs;
@@ -101,6 +104,11 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
   // As long as a repo name appears as a key in this map, the repo contents are available in
   // externalFs.
   private final ConcurrentHashMap<String, String> markerFileContents = new ConcurrentHashMap<>();
+  // The digest of the Tree that all files in the native directory of a repo were downloaded from.
+  // There may be any number of them, from none to all. This outlives the in-memory contents of the
+  // repo, but not a deletion of its native directory or a full materialization: from then on, a
+  // repo rule or a user may have put other files there.
+  private final ConcurrentHashMap<String, Digest> downloadedTrees = new ConcurrentHashMap<>();
   private final Set<String> reposWithLostFiles = ConcurrentHashMap.newKeySet();
 
   // Per-build information that is set in beforeCommand and cleared in afterCommand.
@@ -223,19 +231,38 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
    * Injects the given remote contents, possibly prefetching some files, and returns true on
    * success.
    *
+   * @param treeDigest the digest under which the cache stores {@code remoteContents}
    * @param env the environment of the repo's fetch, whose Skyframe thread is free to do other work
    *     during the prefetch
    */
   public boolean injectRemoteRepo(
-      RepositoryName repo, Tree remoteContents, String markerFile, SkyFunction.Environment env)
+      RepositoryName repo,
+      Digest treeDigest,
+      Tree remoteContents,
+      String markerFile,
+      SkyFunction.Environment env)
       throws IOException, InterruptedException {
     var repoDir = externalDirectory.getChild(repo.getName());
-    deleteTree(repoDir);
+    // A repo is looked up again if its Skyframe node is gone, e.g. after a command with
+    // --nokeep_state_after_build. The files that have been downloaded for it may be in use, e.g. by
+    // a persistent worker that runs from a JDK in the repo, and can't be deleted on Windows then.
+    // Keep them if they come from the same contents: each of them is verified before it is used
+    // again. The directory may have been replaced with a symlink, e.g. to a vendored repo, which
+    // must not be written through.
+    if (!treeDigest.equals(downloadedTrees.get(repo.getName()))
+        || !nativeFs.isDirectory(repoDir, /* followSymlinks= */ false)) {
+      nativeFs.deleteTree(repoDir);
+    }
+    externalFs.deleteTree(repoDir);
+    markerFileContents.remove(repo.getName());
+    // Set this before the first download, so that it also holds if the prefetch fails.
+    downloadedTrees.put(repo.getName(), treeDigest);
     materializedRepos.remove(repo.getName());
     var unused = delete(externalDirectory.getChild(repo.getMarkerFileName()));
     var filesToPrefetch = new LinkedHashSet<PathFragment>();
     var symlinksToPrefetch = new ArrayList<PathFragment>();
     injectRepoContents(repo, remoteContents, filesToPrefetch::add, symlinksToPrefetch::add);
+    deleteAddedFiles(repoDir);
     addSymlinkTargetsToPrefetch(symlinksToPrefetch, filesToPrefetch);
     try {
       // TODO: This prefetches a large number of small files. Investigate whether BatchReadBlobs
@@ -258,6 +285,33 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
     // materialized. This doubles as a presence marker for the in-memory repo contents.
     markerFileContents.put(repo.getName(), markerFile);
     return true;
+  }
+
+  /**
+   * Deletes everything below the given native directory of a repo that isn't in the injected
+   * contents of the repo, e.g. a {@code __pycache__} directory written by an unsandboxed action. It
+   * would otherwise become part of the repo once that is materialized.
+   */
+  private void deleteAddedFiles(PathFragment dir) throws IOException {
+    if (!nativeFs.isDirectory(dir, /* followSymlinks= */ false)) {
+      return;
+    }
+    var repoEntries = ImmutableSet.copyOf(externalFs.readdir(dir, /* followSymlinks= */ false));
+    for (var dirent : nativeFs.readdir(dir, /* followSymlinks= */ false)) {
+      var child = dir.getChild(dirent.getName());
+      if (!repoEntries.contains(dirent)) {
+        try {
+          nativeFs.deleteTree(child);
+        } catch (IOException e) {
+          // On Windows, a file that is in use can't be deleted. Failing the fetch for a file that
+          // the repo doesn't need would be worse than leaving it behind.
+          logger.atWarning().withCause(e).log(
+              "Failed to delete a file that isn't in its repo: %s", child);
+        }
+      } else if (dirent.getType() == Dirent.Type.DIRECTORY) {
+        deleteAddedFiles(child);
+      }
+    }
   }
 
   private void injectRepoContents(
@@ -522,6 +576,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
       reporter.post(new MaterializationProgress(repo, requester, /* finished= */ true));
     }
     materializedRepos.add(repo.getName());
+    downloadedTrees.remove(repo.getName());
 
     // After the repo has been copied, atomically materialize the marker file. This ensures that the
     // repo doesn't have to be refetched after the next server restart.
@@ -702,13 +757,27 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
   @Override
   public void deleteTree(PathFragment path) throws IOException {
     nativeFs.deleteTree(path);
+    forgetDownloadedTrees(path);
     externalFs.deleteTree(path);
   }
 
   @Override
   public void deleteTreesBelow(PathFragment dir) throws IOException {
     nativeFs.deleteTreesBelow(dir);
+    forgetDownloadedTrees(dir);
     externalFs.deleteTreesBelow(dir);
+  }
+
+  /**
+   * Forgets where the files below the given native path came from. Must only be called after they
+   * have been deleted: if that fails, those that are left are still the downloaded ones.
+   */
+  private void forgetDownloadedTrees(PathFragment path) {
+    if (externalDirectory.startsWith(path)) {
+      downloadedTrees.clear();
+    } else if (path.startsWith(externalDirectory)) {
+      downloadedTrees.remove(path.getSegment(externalDirectorySegmentCount));
+    }
   }
 
   // All other methods delegate to the file system given by this method. It is important to override

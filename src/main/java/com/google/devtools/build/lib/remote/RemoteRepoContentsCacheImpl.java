@@ -347,7 +347,11 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
 
     try (var span = profile(repoName, "Install cached repository")) {
       return remoteFs.injectRemoteRepo(
-          repoName, repoDirectoryContentFuture.resultNow(), markerFileContent, env);
+          repoName,
+          finalEntry.repoDirectory().getTreeDigest(),
+          repoDirectoryContentFuture.resultNow(),
+          markerFileContent,
+          env);
     }
   }
 

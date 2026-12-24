@@ -53,6 +53,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
+import javax.annotation.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -213,10 +214,12 @@ public class RemoteActionInputFetcherTest extends ActionInputPrefetcherTestBase 
                 .setIsExecutable(name.equals("run.sh")));
       }
       var repo = RepositoryName.create("repo");
+      var tree = Tree.newBuilder().setRoot(root).build();
       assertThat(
               overlayFs.injectRemoteRepo(
                   repo,
-                  Tree.newBuilder().setRoot(root).build(),
+                  digestUtil.compute(tree),
+                  tree,
                   "marker",
                   mock(SkyFunction.Environment.class)))
           .isTrue();
@@ -242,6 +245,94 @@ public class RemoteActionInputFetcherTest extends ActionInputPrefetcherTestBase 
       assertThat(overlayFs.getPath(externalDir.getRelative("repo/plain.txt")).isExecutable())
           .isFalse();
       assertThat(overlayFs.getPath(externalDir.getRelative("repo/run.sh")).isExecutable()).isTrue();
+    } finally {
+      overlayFs.afterCommand();
+    }
+  }
+
+  @Test
+  public void prefetchFiles_keptRepoFileWithWrongContents_downloadedAgain() throws Exception {
+    byte[] contents = "contents".getBytes(StandardCharsets.UTF_8);
+    var digest = digestUtil.compute(contents);
+    var tree =
+        Tree.newBuilder()
+            .setRoot(
+                Directory.newBuilder()
+                    .addFiles(FileNode.newBuilder().setName("file").setDigest(digest)))
+            .build();
+    var externalDir = PathFragment.create("/output_base/external");
+    var file = externalDir.getRelative("repo/file");
+    var hostFile = fs.getPath(file);
+    var overlayFs = new RemoteExternalOverlayFileSystem(externalDir, fs);
+
+    injectRepoAndPrefetchFile(overlayFs, contents, tree, file, /* expectedOnDisk= */ null);
+    assertThat(FileSystemUtils.readContent(hostFile)).isEqualTo(contents);
+
+    // Modified between two commands. The size stays the same, so only the digest tells.
+    hostFile.setWritable(true);
+    FileSystemUtils.writeContent(hostFile, StandardCharsets.UTF_8, "CONTENTS");
+
+    injectRepoAndPrefetchFile(overlayFs, contents, tree, file, /* expectedOnDisk= */ "CONTENTS");
+    assertThat(FileSystemUtils.readContent(hostFile)).isEqualTo(contents);
+  }
+
+  /**
+   * Runs a command that looks up the repo with the given tree in the cache and downloads one of its
+   * files as the input of an action.
+   *
+   * @param expectedOnDisk what the file on disk contains between the two, or null if there is none
+   */
+  private void injectRepoAndPrefetchFile(
+      RemoteExternalOverlayFileSystem overlayFs,
+      byte[] contents,
+      Tree tree,
+      PathFragment file,
+      @Nullable String expectedOnDisk)
+      throws Exception {
+    var cache =
+        newCombinedCache(
+            digestUtil,
+            Map.of(
+                HashCode.fromBytes(DigestUtil.toBinaryDigest(digestUtil.compute(contents))),
+                contents));
+    var reporter = new Reporter(new EventBusEventHandler(eventBus));
+    var prefetcher =
+        new RemoteActionInputFetcher(
+            reporter,
+            "none",
+            "none",
+            cache,
+            overlayFs.getPath(execRoot.asFragment()),
+            tempPathGenerator,
+            DUMMY_REMOTE_OUTPUT_CHECKER,
+            ActionOutputDirectoryHelper.createForTesting(),
+            OutputPermissions.WRITABLE);
+    overlayFs.beforeCommand(
+        cache, prefetcher, reporter, "none", "none", () -> null, Duration.ofHours(1));
+    try {
+      assertThat(
+              overlayFs.injectRemoteRepo(
+                  RepositoryName.create("repo"),
+                  digestUtil.compute(tree),
+                  tree,
+                  "marker",
+                  mock(SkyFunction.Environment.class)))
+          .isTrue();
+      var hostFile = fs.getPath(file);
+      assertThat(
+              hostFile.exists()
+                  ? FileSystemUtils.readContent(hostFile, StandardCharsets.UTF_8)
+                  : null)
+          .isEqualTo(expectedOnDisk);
+
+      var metadata = ((FileStatusWithMetadata) overlayFs.getPath(file).stat()).getMetadata();
+      wait(
+          prefetcher.prefetchFilesInterruptibly(
+              action,
+              ImmutableList.of(ActionInputHelper.fromPath(file)),
+              unused -> metadata,
+              Priority.MEDIUM,
+              Reason.INPUTS));
     } finally {
       overlayFs.afterCommand();
     }
