@@ -142,6 +142,14 @@ public abstract class Worker {
   }
 
   /**
+   * Marks this worker as invalid, so that it can finish its current request but isn't used for
+   * another one.
+   */
+  void retire() {
+    status.maybeUpdateStatus(WorkerProcessStatus.Status.PENDING_KILL_DUE_TO_UNKNOWN);
+  }
+
+  /**
    * Destroys this worker. Once this has been called, we assume it's safe to clean up related
    * directories.
    */

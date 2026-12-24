@@ -123,4 +123,32 @@ public class WorkerMultiplexerManagerTest {
 
     assertThat(WorkerMultiplexerManager.getInstanceCount()).isEqualTo(0);
   }
+
+  @Test
+  public void retiredWorker_staysUsableAndNextWorkerGetsNewMultiplexer() throws Exception {
+    WorkerKey key = WorkerTestUtils.createWorkerKey(fileSystem, "mnemonic", true);
+    WorkerFactory factory =
+        new WorkerFactory(fileSystem.getPath("/workers"), WorkerOptions.DEFAULTS);
+    Worker retired = factory.create(key);
+    Worker sibling = factory.create(key);
+    WorkerMultiplexer oldMultiplexer = WorkerMultiplexerManager.getMultiplexer(key);
+
+    retired.retire();
+    sibling.retire();
+    Worker next = factory.create(key);
+
+    WorkerMultiplexer newMultiplexer = WorkerMultiplexerManager.getMultiplexer(key);
+    assertThat(newMultiplexer).isNotSameInstanceAs(oldMultiplexer);
+    assertThat(factory.validateWorker(key, retired)).isFalse();
+    assertThat(factory.validateWorker(key, sibling)).isFalse();
+    assertThat(factory.validateWorker(key, next)).isTrue();
+
+    // The old multiplexer lives as long as one of its workers, and the new one isn't affected.
+    retired.destroy();
+    assertThat(oldMultiplexer.getStatus().isKilled()).isFalse();
+    sibling.destroy();
+    assertThat(oldMultiplexer.getStatus().isKilled()).isTrue();
+    assertThat(WorkerMultiplexerManager.getMultiplexer(key)).isSameInstanceAs(newMultiplexer);
+    assertThat(WorkerMultiplexerManager.getRefCount(key)).isEqualTo(1);
+  }
 }
