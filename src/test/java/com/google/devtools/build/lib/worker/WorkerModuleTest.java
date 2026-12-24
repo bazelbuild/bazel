@@ -17,12 +17,15 @@ package com.google.devtools.build.lib.worker;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtocolFormat.JSON;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.eventbus.EventBus;
+import com.google.devtools.build.lib.actions.Action;
+import com.google.devtools.build.lib.actions.ActionOutputsInUseEvent;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
@@ -322,6 +325,57 @@ public class WorkerModuleTest {
       assertThat(module.workerPool).isNotNull();
     }
     assertThat(module.workerLifecycleManager).isNull();
+  }
+
+  @Test
+  public void actionOutputsInUse_destroysIdleWorkers() throws Exception {
+    WorkerModule module = new WorkerModule(/* idleWorkersMayHoldOutputs= */ true);
+    var unused = startBuildWithIdleWorker(module);
+    var event = new ActionOutputsInUseEvent(mock(Action.class));
+
+    env.getEventBus().post(event);
+
+    assertThat(module.workerPool.getIdleWorkers()).isEmpty();
+    assertThat(event.released()).isTrue();
+  }
+
+  @Test
+  public void actionOutputsInUse_idleWorkersDestroyedForOtherAction_released() throws Exception {
+    WorkerModule module = new WorkerModule(/* idleWorkersMayHoldOutputs= */ true);
+    var unused = startBuildWithIdleWorker(module);
+    // Both actions failed to delete their outputs before either event was handled.
+    var first = new ActionOutputsInUseEvent(mock(Action.class));
+    var second = new ActionOutputsInUseEvent(mock(Action.class));
+
+    env.getEventBus().post(first);
+    env.getEventBus().post(second);
+
+    assertThat(first.released()).isTrue();
+    assertThat(second.released()).isTrue();
+  }
+
+  @Test
+  public void actionOutputsInUse_whereWorkersDontHoldOutputs_keepsIdleWorkers() throws Exception {
+    WorkerModule module = new WorkerModule(/* idleWorkersMayHoldOutputs= */ false);
+    Worker worker = startBuildWithIdleWorker(module);
+    var event = new ActionOutputsInUseEvent(mock(Action.class));
+
+    env.getEventBus().post(event);
+
+    assertThat(module.workerPool.getIdleWorkers()).containsExactly(worker.getWorkerId());
+    assertThat(event.released()).isFalse();
+  }
+
+  private Worker startBuildWithIdleWorker(WorkerModule module) throws Exception {
+    when(request.getOptions(WorkerOptions.class)).thenReturn(WorkerOptions.DEFAULTS);
+    setupEnvironment("/outputRoot");
+    module.beforeCommand(env);
+    module.buildStarting(request);
+    WorkerKey workerKey = WorkerTestUtils.createWorkerKey(JSON, fs);
+    Worker worker = module.workerPool.borrowWorker(workerKey);
+    module.workerPool.returnWorker(workerKey, worker);
+    assertThat(module.workerPool.getIdleWorkers()).containsExactly(worker.getWorkerId());
+    return worker;
   }
 
   private void setupEnvironment(String rootDir) throws IOException, AbruptExitException {
