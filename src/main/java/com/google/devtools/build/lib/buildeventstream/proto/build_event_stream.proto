@@ -267,12 +267,15 @@ message BuildEventId {
   }
 
   // Identifier of an event reporting an event associated with an unconfigured
-  // label. Usually, this indicates a failure due to a missing input file. In
-  // any case, it will report some form of error (i.e., the payload will be an
-  // Aborted event); there are no regular events using this identifier. The
-  // purpose of those events is to serve as the root cause of a failed target.
+  // label. Usually, this indicates a failure due to a missing input file, or a
+  // reference to a target that doesn't exist. In any case, it will report some
+  // form of error (i.e., the payload will be an Aborted event); there are no
+  // regular events using this identifier. The purpose of those events is to
+  // serve as the root cause of a failed target.
   //
-  // Announced by: TargetCompletedId (as a root cause of target failure).
+  // Announced by:
+  // - TargetConfiguredId, TargetCompletedId (as a root cause of target failure).
+  // - ProgressId (chained in dynamically, for example in a query).
   // Children: None (leaf).
   message UnconfiguredLabelId {
     string label = 1;

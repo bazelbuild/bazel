@@ -70,6 +70,7 @@ import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadCompatible;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.pkgcache.TargetParsingCompleteEvent;
 import com.google.devtools.build.lib.runtime.CountingArtifactGroupNamer.LatchedGroupName;
+import com.google.devtools.build.lib.skyframe.MissingTargetEvent;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -385,9 +386,8 @@ public class BuildEventStreamer {
       }
     }
 
-    if (event instanceof BuildInfoEvent) {
-      // The specification for BuildInfoEvent says that there may be many such events,
-      // but all except the first one should be ignored.
+    if (event instanceof BuildInfoEvent || event instanceof MissingTargetEvent) {
+      // These may be posted several times with the same id. Only report the first one.
       if (isPosted(id)) {
         return;
       }

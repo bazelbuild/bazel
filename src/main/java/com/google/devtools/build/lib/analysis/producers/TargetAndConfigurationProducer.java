@@ -48,6 +48,7 @@ import com.google.devtools.build.lib.server.FailureDetails.Analysis;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException;
+import com.google.devtools.build.lib.skyframe.MissingTargetEvent;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.skyframe.SkyValue;
@@ -171,6 +172,7 @@ public final class TargetAndConfigurationProducer
 
   @Override
   public void acceptTargetError(NoSuchTargetException e, Location location) {
+    MissingTargetEvent.maybePost(eventHandler, e);
     eventHandler.handle(Event.error(location, e.getMessage()));
     sink.acceptTargetAndConfigurationError(TargetAndConfigurationError.of(e));
   }
