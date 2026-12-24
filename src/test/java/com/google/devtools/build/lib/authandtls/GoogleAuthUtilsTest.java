@@ -16,6 +16,8 @@ package com.google.devtools.build.lib.authandtls;
 
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 
 import com.google.auth.Credentials;
@@ -52,11 +54,19 @@ import io.grpc.ServerCall;
 import io.grpc.ServerCallHandler;
 import io.grpc.ServerInterceptor;
 import io.grpc.ServerServiceDefinition;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.ClientCalls;
 import io.grpc.stub.ServerCalls;
+import io.netty.channel.EventLoopGroup;
 import io.netty.channel.epoll.Epoll;
+import io.netty.channel.epoll.EpollEventLoopGroup;
+import io.netty.channel.epoll.EpollServerDomainSocketChannel;
 import io.netty.channel.kqueue.KQueue;
+import io.netty.channel.kqueue.KQueueEventLoopGroup;
+import io.netty.channel.kqueue.KQueueServerDomainSocketChannel;
+import io.netty.channel.unix.DomainSocketAddress;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -65,6 +75,8 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +88,32 @@ import org.junit.runners.JUnit4;
 
 @RunWith(JUnit4.class)
 public class GoogleAuthUtilsTest {
+  private static final MethodDescriptor<byte[], byte[]> UNARY_METHOD =
+      MethodDescriptor.<byte[], byte[]>newBuilder()
+          .setType(MethodDescriptor.MethodType.UNARY)
+          .setFullMethodName("test.Service/Method")
+          .setRequestMarshaller(BytesMarshaller.INSTANCE)
+          .setResponseMarshaller(BytesMarshaller.INSTANCE)
+          .build();
+
+  private enum BytesMarshaller implements MethodDescriptor.Marshaller<byte[]> {
+    INSTANCE;
+
+    @Override
+    public InputStream stream(byte[] value) {
+      return new ByteArrayInputStream(value);
+    }
+
+    @Override
+    public byte[] parse(InputStream stream) {
+      try {
+        return stream.readAllBytes();
+      } catch (IOException e) {
+        throw new IllegalStateException(e);
+      }
+    }
+  }
+
   @Test
   public void testNewChannel_keepAliveEnabled() throws Exception {
     AuthAndTLSOptions options = Options.getDefaults(AuthAndTLSOptions.class);
@@ -93,29 +131,6 @@ public class GoogleAuthUtilsTest {
 
   @Test
   public void testNewChannel_acceptsZstdCompressedResponses() throws Exception {
-    MethodDescriptor.Marshaller<byte[]> marshaller =
-        new MethodDescriptor.Marshaller<>() {
-          @Override
-          public InputStream stream(byte[] value) {
-            return new ByteArrayInputStream(value);
-          }
-
-          @Override
-          public byte[] parse(InputStream stream) {
-            try {
-              return stream.readAllBytes();
-            } catch (IOException e) {
-              throw new IllegalStateException(e);
-            }
-          }
-        };
-    MethodDescriptor<byte[], byte[]> method =
-        MethodDescriptor.<byte[], byte[]>newBuilder()
-            .setType(MethodDescriptor.MethodType.UNARY)
-            .setFullMethodName("test.Service/Method")
-            .setRequestMarshaller(marshaller)
-            .setResponseMarshaller(marshaller)
-            .build();
     byte[] response = "response ".repeat(10000).getBytes(UTF_8);
     Metadata.Key<String> messageAcceptEncodingKey =
         Metadata.Key.of("grpc-accept-encoding", Metadata.ASCII_STRING_MARSHALLER);
@@ -147,7 +162,7 @@ public class GoogleAuthUtilsTest {
             .addService(
                 ServerServiceDefinition.builder("test.Service")
                     .addMethod(
-                        method,
+                        UNARY_METHOD,
                         ServerCalls.asyncUnaryCall((request, responseObserver) -> {
                           responseObserver.onNext(response);
                           responseObserver.onCompleted();
@@ -189,7 +204,8 @@ public class GoogleAuthUtilsTest {
                   }),
               /* serviceConfig= */ null);
       assertThat(
-              ClientCalls.blockingUnaryCall(channel, method, CallOptions.DEFAULT, new byte[] {42}))
+              ClientCalls.blockingUnaryCall(
+                  channel, UNARY_METHOD, CallOptions.DEFAULT, new byte[] {42}))
           .isEqualTo(response);
       assertThat(Splitter.on(',').split(acceptEncoding.get())).containsAtLeast("gzip", "zstd");
       assertThat(responseEncoding.get()).isEqualTo("zstd");
@@ -504,6 +520,98 @@ public class GoogleAuthUtilsTest {
             /* interceptors= */ null,
             /* serviceConfig= */ null);
     assertThat(channel.authority()).isEqualTo("remote.example.com");
+  }
+
+  @Test
+  public void testNewChannel_grpcUnixSocketProxy_connectsWithoutTls() throws Exception {
+    assumeTrue(Epoll.isAvailable() || KQueue.isAvailable());
+    AtomicReference<String> authority = new AtomicReference<>();
+
+    assertThat(callThroughUnixSocketProxy("grpcs://remote.example.com", "grpc+unix:", authority))
+        .isEqualTo(new byte[] {42});
+    assertThat(authority.get()).isEqualTo("remote.example.com");
+  }
+
+  @Test
+  public void testNewChannel_unixSocketProxy_connectsWithTls() throws Exception {
+    assumeTrue(Epoll.isAvailable() || KQueue.isAvailable());
+
+    StatusRuntimeException e =
+        assertThrows(
+            StatusRuntimeException.class,
+            () ->
+                callThroughUnixSocketProxy(
+                    "grpcs://remote.example.com", "unix:", new AtomicReference<>()));
+    assertThat(e.getStatus().getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+  }
+
+  /**
+   * Calls a method on {@code target} through a proxy listening on a Unix domain socket, which
+   * serves it in plaintext and records the authority of the call. The proxy is passed to Bazel as
+   * {@code proxyScheme} followed by the path of the socket.
+   */
+  private static byte[] callThroughUnixSocketProxy(
+      String target, String proxyScheme, AtomicReference<String> authority) throws Exception {
+    // Keep the socket path short enough for macOS.
+    java.nio.file.Path socketDir = Files.createTempDirectory(Paths.get("/tmp"), "proxy");
+    String socketPath = socketDir.resolve("proxy.sock").toString();
+    EventLoopGroup eventLoopGroup =
+        KQueue.isAvailable() ? new KQueueEventLoopGroup(1) : new EpollEventLoopGroup(1);
+    Server server =
+        NettyServerBuilder.forAddress(new DomainSocketAddress(socketPath))
+            .channelType(
+                KQueue.isAvailable()
+                    ? KQueueServerDomainSocketChannel.class
+                    : EpollServerDomainSocketChannel.class)
+            .bossEventLoopGroup(eventLoopGroup)
+            .workerEventLoopGroup(eventLoopGroup)
+            .intercept(
+                new ServerInterceptor() {
+                  @Override
+                  public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(
+                      ServerCall<ReqT, RespT> call,
+                      Metadata headers,
+                      ServerCallHandler<ReqT, RespT> next) {
+                    authority.set(call.getAuthority());
+                    return next.startCall(call, headers);
+                  }
+                })
+            .addService(
+                ServerServiceDefinition.builder("test.Service")
+                    .addMethod(
+                        UNARY_METHOD,
+                        ServerCalls.asyncUnaryCall(
+                            (request, responseObserver) -> {
+                              responseObserver.onNext(request);
+                              responseObserver.onCompleted();
+                            }))
+                    .build())
+            .build()
+            .start();
+    ManagedChannel channel = null;
+    try {
+      channel =
+          GoogleAuthUtils.newChannel(
+              /* executor= */ null,
+              target,
+              proxyScheme + socketPath,
+              Options.getDefaults(AuthAndTLSOptions.class),
+              /* interceptors= */ null,
+              /* serviceConfig= */ null);
+      return ClientCalls.blockingUnaryCall(
+          channel,
+          UNARY_METHOD,
+          CallOptions.DEFAULT.withDeadlineAfter(Duration.ofSeconds(30)),
+          new byte[] {42});
+    } finally {
+      if (channel != null) {
+        channel.shutdownNow();
+      }
+      server.shutdownNow().awaitTermination();
+      eventLoopGroup.shutdownGracefully(0, 5, SECONDS).sync();
+      Files.deleteIfExists(Paths.get(socketPath));
+      Files.delete(socketDir);
+    }
   }
 
   private static Path createExecutable(FileSystem fileSystem, String path) throws IOException {
