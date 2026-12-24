@@ -355,7 +355,7 @@ public class ExecutionTransitionFactoryTest extends BuildViewTestCase {
   }
 
   @Test
-  @TestParameters({"{flag: '--experimental_use_llvm_covmap'}"})
+  @TestParameters({"{flag: '--generate_llvm_lcov'}", "{flag: '--experimental_use_llvm_covmap'}"})
   public void coverageFormat_sameExecConfiguration(String flag) throws Exception {
     useConfiguration("--collect_code_coverage");
     BuildOptions withoutFlag = execOptionsOfTarget();
