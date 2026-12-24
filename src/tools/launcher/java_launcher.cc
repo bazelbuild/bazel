@@ -20,7 +20,6 @@
 #include <vector>
 
 #include "src/main/cpp/util/path_platform.h"
-#include "src/main/cpp/util/strings.h"
 #include "src/tools/launcher/util/launcher_util.h"
 
 namespace bazel {
@@ -120,32 +119,36 @@ vector<wstring> JavaBinaryLauncher::ProcessesCommandLine() {
   return args;
 }
 
-wstring JavaBinaryLauncher::CreateClasspathFlagfile(const wstring& classpath) {
+wstring JavaBinaryLauncher::CreateClasspathFlagfile(const wstring& classpath,
+                                                    const wstring& java_bin) {
   wstring binary_base_path = GetBinaryPathWithoutExtension(GetLauncherPath());
 
-  // Wrap in quotes so that space isn't interpreted as an argument delimiter.
-  // Replace backslashes with forward slashes to avoid accidental interpretation
-  // as escape sequences.
-  wstring contents;
-  contents.reserve(classpath.length() + 3);
-  contents += L"\"";
-  for (const wchar_t& c : classpath) {
-    contents += (c == L'\\' ? L'/' : c);
-  }
-  contents += L"\"\n";
+  // java.exe decodes flagfiles the same way as its command line, with its ANSI
+  // code page.
+  const unsigned int code_page = GetAnsiCodePageOf(java_bin);
 
-  // Flagfiles must be UTF-8.
-  std::string contents_utf8;
-  if (!blaze_util::WcsToUtf8(contents, &contents_utf8)) {
-    die(L"Couldn't convert classpath to UTF-8: %ls", contents.c_str());
+  // Wrap in quotes so that space isn't interpreted as an argument delimiter.
+  string contents = "\"";
+  wstringstream classpath_ss(classpath);
+  wstring path;
+  while (getline(classpath_ss, path, L';')) {
+    string encoded_path;
+    if (!EncodeForJavaFlagfile(path, code_page, &encoded_path)) {
+      die(L"Java can't read the path %ls: code page %u, which java.exe uses, "
+          L"doesn't have all of its characters",
+          path.c_str(), code_page);
+    }
+    contents += encoded_path;
+    contents += ';';
   }
+  contents += "\"\n";
 
   // Enable long path support for flagfile_path.
   wstring flagfile_path =
       binary_base_path + L"-" + rand_id_ + L"-classpath.txt";
   blaze_util::AddUncPrefixMaybe(&flagfile_path);
   ofstream flagfile{flagfile_path.c_str()};
-  flagfile << contents_utf8;
+  flagfile << contents;
   flagfile.close();
   if (flagfile.fail()) {
     die(L"Couldn't write classpath flagfile: %ls", flagfile_path.c_str());
@@ -254,7 +257,7 @@ ExitCode JavaBinaryLauncher::Launch() {
   wstring classpath_str = classpath.str();
   wstring classpath_file;
   if (classpath_str.length() > classpath_limit) {
-    classpath_file = CreateClasspathFlagfile(classpath_str);
+    classpath_file = CreateClasspathFlagfile(classpath_str, java_bin);
     arguments.push_back(L"@" + classpath_file);
   } else {
     arguments.push_back(classpath_str);

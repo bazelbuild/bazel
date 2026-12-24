@@ -751,6 +751,81 @@ class LauncherTest(test_base.TestBase):
     _, stdout, _ = self.RunProgram([launcher])
     self.assertEqual('helloworld', ''.join(stdout))
 
+  def testWindowsJavaLauncherNonAsciiClasspathInFlagfile(self):
+    if not self.IsWindows():
+      return
+    self.AddBazelDep('rules_java')
+    self.ScratchFile(
+        'foo/BUILD',
+        [
+            'load("@rules_java//java:java_binary.bzl", "java_binary")',
+            'java_binary(',
+            '  name = "foo",',
+            '  srcs = ["Main.java"],',
+            '  main_class = "Main",',
+            ')',
+        ],
+    )
+    self.ScratchFile('foo/Main.java', [
+        'public class Main {',
+        '  public static void main(String[] args) {',
+        '    System.out.println(Main.class.getResource("/extra.txt") != null);',
+        '  }',
+        '}',
+    ])
+
+    _, stdout, _ = self.RunBazel(['info', 'bazel-bin'])
+    foo = os.path.join(stdout[0], 'foo', 'foo.exe')
+    self.RunBazel(['build', '//foo'])
+
+    # The toolchain's java.exe uses the code page of the system. Bazel's own
+    # uses UTF-8 if its manifest sets that. src/minimize_jdk.sh only patches the
+    # manifest when Bazel is built on Windows.
+    _, stdout, _ = self.RunProgram([foo, '--print_javabin'])
+    java = stdout[0]
+    _, stdout, _ = self.RunBazel(['info', 'java-home'])
+    utf8_java = stdout[0].replace('\\', '/') + '/bin/java.exe'
+    with open(utf8_java, 'rb') as f:
+      has_utf8_java = b'>UTF-8</activeCodePage>' in f.read()
+    with open(foo + '.runfiles_manifest', encoding='utf-8') as f:
+      manifest = f.read()
+    self.assertIn(' %s\n' % java, manifest)
+    utf8_java_manifest = self.ScratchFile(
+        'utf8_java_manifest', manifest.replace(java, utf8_java).splitlines()
+    )
+
+    # In code page 1252, the last one is similar to a quote.
+    for name in [u'caf\u00e9', u'\u30bd', u'\uff02']:
+      extra_dir = self.ScratchDir(name)
+      self.ScratchFile(name + '/extra.txt')
+      args = [
+          foo,
+          '--main_advice_classpath=' + extra_dir,
+          '--classpath_limit=0',
+      ]
+
+      with self.subTest(name=name, java='UTF-8'):
+        if not has_utf8_java:
+          self.skipTest("Bazel's java.exe has no manifest that sets UTF-8")
+        _, stdout, stderr = self.RunProgram(
+            args,
+            env_add={'RUNFILES_MANIFEST_FILE': utf8_java_manifest},
+            allow_failure=True,
+        )
+        self.assertEqual(stdout, ['true'], stderr)
+
+      with self.subTest(name=name, java='system code page'):
+        exit_code, stdout, stderr = self.RunProgram(args, allow_failure=True)
+        try:
+          name.encode('mbcs')
+        except UnicodeEncodeError:
+          self.assertEqual(exit_code, 1, stderr)
+          self.assertIn(
+              "LAUNCHER ERROR: Java can't read the path", ''.join(stderr)
+          )
+        else:
+          self.assertEqual(stdout, ['true'], stderr)
+
   def testWindowsNativeLauncherInNonEnglishPath(self):
     if not self.IsWindows():
       return
