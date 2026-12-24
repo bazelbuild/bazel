@@ -45,6 +45,10 @@ import javax.annotation.Nullable;
  * the build refers to it, so such a key costs the cache nothing, whereas an absolute path has to be
  * built and retained for the entry alone.
  *
+ * <p>A large file is also cached under its real path, so that its contents are read only once if it
+ * is reached through several symlinks, such as the tools of a multicall binary. Small files are
+ * cheap to read again and don't get this second entry.
+ *
  * <p>The methods taking a key verify that it identifies the path, which holds for every exec path
  * since a path is always its root followed by its exec path.
  */
@@ -52,13 +56,16 @@ public class DigestUtils {
   // Typical size for a digest byte array.
   public static final int ESTIMATED_SIZE = 32;
 
+  /** The size from which on a file is also cached under its real path. */
+  private static final long MIN_SIZE_FOR_REAL_PATH_ENTRY = 1024 * 1024;
+
   private static final HexFormat HEX_FORMAT = HexFormat.of();
 
   /**
    * The digest of a file together with the metadata of the file it was computed from, for files
    * where we don't have fast digests.
    *
-   * <p>The cache holds one such value per file. A lookup only uses the digest if the file's current
+   * <p>The cache holds one such value per key. A lookup only uses the digest if the file's current
    * metadata still matches, which is derived from many properties of the file metadata in an
    * attempt to detect most file changes.
    *
@@ -220,29 +227,70 @@ public class DigestUtils {
         "digest cache key %s does not identify %s",
         cacheKey,
         path);
-    // Attempt a cache lookup if the cache is enabled.
     DigestCache cache = globalCache;
-    if (cache != null) {
-      if (status == null) {
-        status = path.stat();
-      }
-      // Look up through the map view, which informs the eviction policy but does not record
-      // statistics, so that only a usable digest counts as a hit.
-      CachedDigest cached = cache.cache().asMap().get(cacheKey);
-      if (cached != null && cached.matches(status)) {
-        cache.stats().recordHits(1);
-        return cached.digest;
-      }
-      cache.stats().recordMisses(1);
+    if (cache == null) {
+      return readDigest(path);
     }
-
-    byte[] digest = path.getDigest();
-
-    Preconditions.checkNotNull(digest, "Missing digest for %s", path);
-    if (cache != null) {
-      cache.cache().put(cacheKey, new CachedDigest(status, digest));
+    if (status == null) {
+      status = path.stat();
     }
-    return digest;
+    CachedDigest cached = lookUp(cache, cacheKey, status);
+    if (cached == null) {
+      cached =
+          status.getSize() >= MIN_SIZE_FOR_REAL_PATH_ENTRY
+              ? getByRealPath(cache, path, status)
+              : readAndRecordMiss(cache, path, status);
+      cache.cache().put(cacheKey, cached);
+    }
+    return cached.digest;
+  }
+
+  /**
+   * Returns the digest cached under the real path of the given file, reading it if necessary. If
+   * the real path can't be resolved, reads the file without looking up or storing such an entry.
+   */
+  private static CachedDigest getByRealPath(DigestCache cache, Path path, FileStatus status)
+      throws IOException {
+    Path realPath;
+    try {
+      realPath = path.resolveSymbolicLinks();
+    } catch (IOException _) {
+      // The file may still be readable: the OS can follow more symlinks than
+      // FileSystem#MAX_SYMLINKS. If it isn't, reading it reports the error.
+      return readAndRecordMiss(cache, path, status);
+    }
+    CachedDigest cached = lookUp(cache, realPath.asFragment(), status);
+    if (cached == null) {
+      // Read the real path: if a symlink is retargeted in the meantime, path leads to another file,
+      // whose digest must not be stored for this one.
+      cached = readAndRecordMiss(cache, realPath, status);
+      cache.cache().put(realPath.asFragment(), cached);
+    }
+    return cached;
+  }
+
+  /** Returns the entry for the given key if it is still valid, and records a hit in that case. */
+  @Nullable
+  private static CachedDigest lookUp(DigestCache cache, PathFragment key, FileStatus status)
+      throws IOException {
+    // Look up through the map view, which informs the eviction policy but does not record
+    // statistics, so that only a usable digest counts as a hit.
+    CachedDigest cached = cache.cache().asMap().get(key);
+    if (cached == null || !cached.matches(status)) {
+      return null;
+    }
+    cache.stats().recordHits(1);
+    return cached;
+  }
+
+  private static CachedDigest readAndRecordMiss(DigestCache cache, Path path, FileStatus status)
+      throws IOException {
+    cache.stats().recordMisses(1);
+    return new CachedDigest(status, readDigest(path));
+  }
+
+  private static byte[] readDigest(Path path) throws IOException {
+    return Preconditions.checkNotNull(path.getDigest(), "Missing digest for %s", path);
   }
 
   /**
