@@ -21,6 +21,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
+import com.google.common.collect.Sets;
 import com.google.devtools.build.lib.actions.FileValue;
 import com.google.devtools.build.lib.actions.ThreadStateReceiver;
 import com.google.devtools.build.lib.clock.BlazeClock;
@@ -359,6 +360,63 @@ public abstract class PackageFunction implements SkyFunction {
   private static class State implements SkyKeyComputeState {
     @Nullable private CompiledBuildFile compiledBuildFile;
     @Nullable private LoadedPackage loadedPackage;
+
+    /**
+     * Package-relative directories that contain a glob result, set together with {@link
+     * #loadedPackage}. See {@link GlobResultDirectoryRecorder}.
+     */
+    @Nullable private Set<PathFragment> globResultDirectories;
+  }
+
+  /**
+   * Records every package-relative directory that contains a result of a glob in the package.
+   *
+   * <p>A glob does not descend into a subpackage, and it checks each directory it descends into.
+   * So no such directory is a subpackage, and a label below one of them cannot cross into a
+   * subpackage there. The glob's Skyframe dependencies already cover that check, so {@link
+   * #handleLabelsCrossingSubpackagesAndPropagateInconsistentFilesystemExceptions} need not look up
+   * these directories again. Without this, every file a glob finds in a subdirectory costs the
+   * package a {@link PackageLookupValue} per ancestor directory, each with nonexistent BUILD file
+   * nodes behind it.
+   */
+  private static final class GlobResultDirectoryRecorder implements Globber {
+    private final Globber delegate;
+    // Globs may be fetched concurrently, as in GlobsGlobber.
+    private final Set<PathFragment> directories = Sets.newConcurrentHashSet();
+
+    private GlobResultDirectoryRecorder(Globber delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public Token runAsync(
+        List<String> includes, List<String> excludes, Operation operation, boolean allowEmpty)
+        throws BadGlobException, InterruptedException {
+      return delegate.runAsync(includes, excludes, operation, allowEmpty);
+    }
+
+    @Override
+    public List<String> fetchUnsorted(Token token)
+        throws BadGlobException, IOException, InterruptedException {
+      List<String> result = delegate.fetchUnsorted(token);
+      for (String path : result) {
+        // The set is closed under parents, so stop at the first directory already in it.
+        for (PathFragment dir = PathFragment.create(path).getParentDirectory();
+            dir != null && !dir.isEmpty() && directories.add(dir);
+            dir = dir.getParentDirectory()) {}
+      }
+      return result;
+    }
+
+    @Override
+    public void onInterrupt() {
+      delegate.onInterrupt();
+    }
+
+    @Override
+    public void onCompletion() {
+      delegate.onCompletion();
+    }
   }
 
   /**
@@ -543,7 +601,7 @@ public abstract class PackageFunction implements SkyFunction {
       // expects to mutate pkgBuilder.getTargets(), and thus can only be safely called if
       // pkgBuilder.buildPartial() didn't throw.
       handleLabelsCrossingSubpackagesAndPropagateInconsistentFilesystemExceptions(
-          packageLookupValue.getRoot(), packageId, pkgBuilder, env);
+          packageLookupValue.getRoot(), packageId, pkgBuilder, state.globResultDirectories, env);
     } catch (NoSuchPackageException e) {
       // If non-Skyframe globbing encounters an IOException, #buildPartial will throw a
       // NoSuchPackageException. If that happens, we prefer throwing an exception derived from
@@ -887,9 +945,15 @@ public abstract class PackageFunction implements SkyFunction {
    *
    * @param pkgBuilder a {@link Package.AbstractBuilder} whose {@code getTargets()} set is mutable
    *     (i.e. {@code pkgBuilder.buildPartial()} must have been successfully called).
+   * @param globResultDirectories package-relative directories known not to be subpackages, see
+   *     {@link GlobResultDirectoryRecorder}
    */
   private static void handleLabelsCrossingSubpackagesAndPropagateInconsistentFilesystemExceptions(
-      Root pkgRoot, PackageIdentifier pkgId, Package.AbstractBuilder pkgBuilder, Environment env)
+      Root pkgRoot,
+      PackageIdentifier pkgId,
+      Package.AbstractBuilder pkgBuilder,
+      Set<PathFragment> globResultDirectories,
+      Environment env)
       throws InternalInconsistentFilesystemException, InterruptedException {
     PathFragment pkgDir = pkgId.getPackageFragment();
     // Contains a key for each package whose label that might have a presence of a subpackage.
@@ -906,13 +970,21 @@ public abstract class PackageFunction implements SkyFunction {
       List<PackageLookupValue.Key> subpackagePackageLookupKeys = new ArrayList<>();
       PathFragment labelAsRelativePath = dir.relativeTo(pkgDir);
       PathFragment subpackagePath = pkgDir;
+      PathFragment relativeSubpackagePath = PathFragment.EMPTY_FRAGMENT;
       for (String segment : labelAsRelativePath.segments()) {
         // Please note that the order from the shallowest path to the deepest is preserved.
         subpackagePath = subpackagePath.getRelative(segment);
+        relativeSubpackagePath = relativeSubpackagePath.getRelative(segment);
+        if (globResultDirectories.contains(relativeSubpackagePath)) {
+          continue;
+        }
         PackageLookupValue.Key currentPackageLookupKey =
             PackageLookupValue.key(PackageIdentifier.create(pkgId.getRepository(), subpackagePath));
         subpackagePackageLookupKeys.add(currentPackageLookupKey);
         allPackageLookupKeys.add(currentPackageLookupKey);
+      }
+      if (subpackagePackageLookupKeys.isEmpty()) {
+        continue;
       }
       targetsAndSubpackagePackageLookupKeys.add(Pair.of(target, subpackagePackageLookupKeys));
     }
@@ -1182,6 +1254,7 @@ public abstract class PackageFunction implements SkyFunction {
               packageLocator,
               threadStateReceiverFactoryForMetrics.apply(keyForMetrics));
       Globber globber = makeGlobber(nonSkyframeGlobber, packageId, packageRoot, env);
+      GlobResultDirectoryRecorder recordingGlobber = new GlobResultDirectoryRecorder(globber);
 
       // Create the package,
       // even if it will be empty because we cannot attempt execution.
@@ -1197,7 +1270,7 @@ public abstract class PackageFunction implements SkyFunction {
                   cpuBoundSemaphore.get(),
                   /* (Nullable) */ compiled.generatorMap,
                   configSettingVisibilityPolicy,
-                  globber)
+                  recordingGlobber)
               : packageFactory.newPackagePieceForBuildFileBuilder(
                   packagePieceId,
                   buildFileRootedPath,
@@ -1208,7 +1281,7 @@ public abstract class PackageFunction implements SkyFunction {
                   cpuBoundSemaphore.get(),
                   /* (Nullable) */ compiled.generatorMap,
                   configSettingVisibilityPolicy,
-                  globber);
+                  recordingGlobber);
       pkgBuilder.setMainRepoMappingSupplier(LazyMainRepoMapping.supplier(env));
 
       pkgBuilder.mergePackageArgsFrom(
@@ -1262,6 +1335,7 @@ public abstract class PackageFunction implements SkyFunction {
       }
 
       long loadTimeNanos = Math.max(BlazeClock.nanoTime() - startTimeNanos, 0L);
+      state.globResultDirectories = recordingGlobber.directories;
       return newLoadedPackage(
           pkgBuilder,
           globber,
