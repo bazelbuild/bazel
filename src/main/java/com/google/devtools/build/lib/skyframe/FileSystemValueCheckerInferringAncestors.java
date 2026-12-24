@@ -86,9 +86,18 @@ public final class FileSystemValueCheckerInferringAncestors {
     private final AtomicInteger childrenToProcess = new AtomicInteger();
     // non-volatile since childrenToProcess ensures happens-before relationship.
     private boolean needsToBeVisited;
+    // Only set before processing starts.
+    private boolean isReported;
 
     private volatile boolean isInferredDirectory;
     private volatile Set<String> maybeDeletedChildren;
+
+    void markReported() {
+      isReported = true;
+      needsToBeVisited = true;
+      // The type of a reported entry is always checked, so there is no need to infer it.
+      maybeDeletedChildren = null;
+    }
 
     void markInferredDirectory() {
       isInferredDirectory = true;
@@ -160,17 +169,14 @@ public final class FileSystemValueCheckerInferringAncestors {
       for (RootedPath path = top; path != null; path = path.getParentDirectory()) {
         @Nullable NodeVisitState existingState = nodeStates.get(path);
         NodeVisitState state;
-        // We disable the optimization which detects whether directory still exists based on the
-        // list of deleted children and listing. It is possible for the diff to report a deleted
-        // directory without listing all of the files under it as deleted.
         if (existingState == null) {
-          state = new NodeVisitState(/* collectMaybeDeletedChildren= */ !path.equals(top));
+          state = new NodeVisitState(/* collectMaybeDeletedChildren= */ true);
           nodeStates.put(path, state);
         } else {
           state = existingState;
-          if (path == top) {
-            state.maybeDeletedChildren = null;
-          }
+        }
+        if (path == top) {
+          state.markReported();
         }
         if (lastCreated) {
           state.childrenToProcess.incrementAndGet();
@@ -216,8 +222,8 @@ public final class FileSystemValueCheckerInferringAncestors {
       invalidateParentListingIfMissingExistingEntry(key.argument());
     }
 
-    // If any directory was deleted, invalidate all FSVs and DLSVs under it since the diff may only
-    // report the root of the deleted subtree.
+    // If any directory was deleted or replaced by a non-directory, invalidate all FSVs and DLSVs
+    // under it since the diff may only report the root of the deleted subtree.
     if (!deletedDirectories.isEmpty()) {
       var treesToInvalidate = new TreeSet<>(deletedDirectories);
       // Optimize the walk over all keys below by trimming those trees that are subtrees of other
@@ -267,7 +273,12 @@ public final class FileSystemValueCheckerInferringAncestors {
       NodeVisitState parentState =
           parentPath != null ? nodeStates.get(parentPath) : rootParentSentinel;
       boolean visitParent =
-          visitEntry(path, state.isInferredDirectory, state.maybeDeletedChildren, parentState);
+          visitEntry(
+              path,
+              state.isReported,
+              state.isInferredDirectory,
+              state.maybeDeletedChildren,
+              parentState);
       boolean processParent = parentState.signalFinishedChild(visitParent);
 
       if (!processParent) {
@@ -286,12 +297,15 @@ public final class FileSystemValueCheckerInferringAncestors {
    * <p>Returns false if we know that the type has not changed. It may however return true if the
    * type has not changed.
    *
+   * @param isReported whether the node was reported in the diff, in which case its type is checked
+   *     rather than inferred.
    * @param isInferredDirectory whether the node was already inferred as a directory from children.
    * @param maybeDeletedChildren if not null, exhaustive list of all children which may have their
    *     file system type changed (including deletions).
    */
   private boolean visitEntry(
       RootedPath path,
+      boolean isReported,
       boolean isInferredDirectory,
       @Nullable Set<String> maybeDeletedChildren,
       NodeVisitState parentState) {
@@ -308,9 +322,12 @@ public final class FileSystemValueCheckerInferringAncestors {
       return true;
     }
 
-    if (isInferredDirectory
-        || (maybeDeletedChildren != null
-            && listingHasEntriesOutsideOf(path, maybeDeletedChildren))) {
+    // An existing child only implies that the node resolves to a directory, so a reported node may
+    // have been replaced by a symlink to a directory.
+    if (!isReported
+        && (isInferredDirectory
+            || (maybeDeletedChildren != null
+                && listingHasEntriesOutsideOf(path, maybeDeletedChildren)))) {
       parentState.markInferredDirectory();
       if (oldFsv.getType().isDirectory()) {
         return false;
@@ -351,7 +368,7 @@ public final class FileSystemValueCheckerInferringAncestors {
     boolean typeChanged = newFsv.getType() != oldFsv.getType();
     if (typeChanged) {
       parentListingKey(path).ifPresent(valuesToInvalidate::add);
-      if (oldFsv.isDirectory() && !newFsv.exists()) {
+      if (oldFsv.isDirectory()) {
         deletedDirectories.add(path);
       }
     } else if (skyValueDirtinessChecker.invalidateListingsOnFileModification()) {

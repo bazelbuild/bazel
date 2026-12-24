@@ -263,6 +263,38 @@ public class LocalDiffAwarenessIntegrationTest extends SkyframeIntegrationTestBa
   }
 
   @Test
+  public void replaceDirectoryWithSymlinkToDirectory_thenWithDirectory_glob() throws Exception {
+    write(
+        "foo/BUILD",
+        """
+        genrule(
+            name = "foo",
+            srcs = glob(["**/*.txt"]),
+            outs = ["out"],
+            cmd = "echo $(SRCS) > $@",
+        )
+        """);
+    Path dir = write("foo/dir/sub/file.txt").getParentDirectory().getParentDirectory();
+    write("other/sub/file.txt");
+    write("other/sub/other.txt");
+    Path staging = write("staging/sub/staged.txt").getParentDirectory().getParentDirectory();
+    buildTarget("//foo");
+    assertContents("foo/dir/sub/file.txt", "//foo");
+
+    dir.deleteTree();
+    dir.createSymbolicLink(PathFragment.create("../other"));
+    write("foo/marker1.txt");
+    buildTargetWithRetryUntilSeesChange("//foo", "foo/marker1.txt");
+    assertContents("foo/dir/sub/file.txt foo/dir/sub/other.txt foo/marker1.txt", "//foo");
+
+    dir.delete();
+    staging.renameTo(dir);
+    write("foo/marker2.txt");
+    buildTargetWithRetryUntilSeesChange("//foo", "foo/marker2.txt");
+    assertContents("foo/dir/sub/staged.txt foo/marker1.txt foo/marker2.txt", "//foo");
+  }
+
+  @Test
   public void fileWithTransientErrorIsFixedAndModifiedAfterUnrelatedBuild() throws Exception {
     // Builds garbage collect dirty nodes that they did not need by default, which would remove the
     // dirty file state node this test is about. Commands that do not run BuildTool, such as query,

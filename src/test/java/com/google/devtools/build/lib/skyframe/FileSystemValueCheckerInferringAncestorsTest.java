@@ -217,7 +217,7 @@ public final class FileSystemValueCheckerInferringAncestorsTest
             directoryListingStateValueKey(""),
             directoryListingStateValueKey("a"),
             directoryListingStateValueKey("a/b"));
-    assertThat(statedPaths).containsExactly("a/b/file");
+    assertThat(statedPaths).containsExactly("a/b/file", "a");
   }
 
   /**
@@ -615,7 +615,7 @@ public final class FileSystemValueCheckerInferringAncestorsTest
         .containsExactly(file1Key, NONEXISTENT_FILE_STATE_NODE_DELTA, file2Key, file2NewValue);
     assertThat(diff.changedKeysWithoutNewValues())
         .containsExactly(directoryListingStateValueKey("dir"));
-    assertThat(statedPaths).containsExactly("dir/file1", "dir/file2");
+    assertThat(statedPaths).containsExactly("dir/file1", "dir/file2", "dir");
   }
 
   @Test
@@ -672,6 +672,55 @@ public final class FileSystemValueCheckerInferringAncestorsTest
             subdirListingKey,
             subdirFileKey);
     assertThat(statedPaths).containsExactly("dir", "");
+  }
+
+  @Test
+  public void getDiffWithInferredAncestors_replaceDirWithSymlinkToDir_returnsSymlinkAndSubtree()
+      throws Exception {
+    scratch.file("dir/subdir/file", "old");
+    scratch.file("other/subdir/file", "new");
+    FileStateKey dirKey = fileStateValueKey("dir");
+    FileStateKey subdirKey = fileStateValueKey("dir/subdir");
+    FileStateKey fileKey = fileStateValueKey("dir/subdir/file");
+    SkyKey dirListingKey = directoryListingStateValueKey("dir");
+    SkyKey subdirListingKey = directoryListingStateValueKey("dir/subdir");
+    addDoneNodesAndThenMarkChanged(
+        ImmutableMap.of(
+            fileStateValueKey(""),
+            fileStateValue(""),
+            dirKey,
+            fileStateValue("dir"),
+            subdirKey,
+            fileStateValue("dir/subdir"),
+            fileKey,
+            fileStateValue("dir/subdir/file")));
+    addDoneNodes(
+        ImmutableMap.of(
+            directoryListingStateValueKey(""),
+            directoryListingStateValue(directory("dir"), directory("other")),
+            dirListingKey,
+            directoryListingStateValue(directory("subdir")),
+            subdirListingKey,
+            directoryListingStateValue(file("file"))));
+    scratch.dir("dir").deleteTree();
+    scratch.resolve("dir").createSymbolicLink(PathFragment.create("other"));
+
+    ImmutableDiff diff =
+        FileSystemValueCheckerInferringAncestors.getDiffWithInferredAncestors(
+            /* tsgm= */ null,
+            inMemoryGraph,
+            /* modifiedKeys= */ ImmutableSet.of(dirKey, subdirKey, fileKey),
+            fsvcThreads,
+            syscallCache,
+            skyValueDirtinessChecker);
+
+    assertThat(diff.changedKeysWithNewValues())
+        .containsExactly(
+            dirKey, fileStateValueDelta("dir"), fileKey, fileStateValueDelta("dir/subdir/file"));
+    assertThat(diff.changedKeysWithoutNewValues())
+        .containsExactly(
+            directoryListingStateValueKey(""), subdirKey, dirListingKey, subdirListingKey);
+    assertThat(statedPaths).containsExactly("dir", "dir/subdir", "dir/subdir/file");
   }
 
   @Test
