@@ -81,6 +81,7 @@ public abstract class RemoteOptions extends CommonRemoteOptions {
 
   @Option(
       name = "remote_max_concurrency_per_connection",
+      converter = PositiveConcurrencyConverter.class,
       // The number of concurrent requests for one connection to a gRPC server is limited by
       // MAX_CONCURRENT_STREAMS which is normally being 100+. We assume 50 concurrent requests for
       // each connection should be fairly well. The number of connections opened by one channel is
@@ -91,10 +92,22 @@ public abstract class RemoteOptions extends CommonRemoteOptions {
       effectTags = {OptionEffectTag.HOST_MACHINE_RESOURCE_OPTIMIZATIONS},
       help =
           """
-          Limit the max number of concurrent requests per gRPC connection. By default the value \
-          is 100.\
+          Limit the max number of concurrent requests per gRPC connection. The value must be \
+          positive and defaults to 100.\
           """)
   public abstract int getRemoteMaxConcurrencyPerConnection();
+
+  /** A gRPC connection must be able to start at least one RPC. */
+  public static final class PositiveConcurrencyConverter extends Converters.IntegerConverter {
+    @Override
+    public Integer convert(String input) throws OptionsParsingException {
+      int value = super.convert(input);
+      if (value <= 0) {
+        throw new OptionsParsingException("Per-connection concurrency must be at least 1.");
+      }
+      return value;
+    }
+  }
 
   @Option(
       name = "remote_executor",

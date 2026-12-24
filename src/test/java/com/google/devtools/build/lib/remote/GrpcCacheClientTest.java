@@ -1256,6 +1256,27 @@ public class GrpcCacheClientTest {
   }
 
   @Test
+  public void downloadActionResult_cancelWithoutInterrupt_cancelsServerCall() throws Exception {
+    var cancelled = new AtomicBoolean();
+    serviceRegistry.addService(
+        new ActionCacheImplBase() {
+          @Override
+          public void getActionResult(
+              GetActionResultRequest request, StreamObserver<ActionResult> responseObserver) {
+            ((ServerCallStreamObserver<ActionResult>) responseObserver)
+                .setOnCancelHandler(() -> cancelled.set(true));
+          }
+        });
+    var actionKey = DIGEST_UTIL.asActionKey(DIGEST_UTIL.computeAsUtf8("key"));
+    var lookup =
+        newClient()
+            .downloadActionResult(context, actionKey, /* inlineOutErr= */ false, ImmutableSet.of());
+
+    assertThat(lookup.cancel(/* mayInterruptIfRunning= */ false)).isTrue();
+    assertThat(cancelled.get()).isTrue();
+  }
+
+  @Test
   public void testGetCachedActionResultWithRetries() throws Exception {
     GrpcCacheClient client = newClient();
     ActionKey actionKey = DIGEST_UTIL.asActionKey(DIGEST_UTIL.computeAsUtf8("key"));

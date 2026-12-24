@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.remote;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.extensions.proto.ProtoTruth.assertThat;
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -23,9 +24,14 @@ import static org.mockito.Mockito.when;
 
 import build.bazel.remote.execution.v2.ServerCapabilities;
 import build.bazel.semver.SemVer;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.remote.ChannelConnectionWithServerCapabilitiesFactory.ChannelConnectionWithServerCapabilities;
 import io.grpc.ManagedChannel;
 import io.reactivex.rxjava3.core.Single;
+import io.reactivex.rxjava3.subjects.SingleSubject;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.FutureTask;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -33,6 +39,82 @@ import org.junit.runners.JUnit4;
 /** Tests for {@link ReferenceCountedChannel}. */
 @RunWith(JUnit4.class)
 public class ReferenceCountedChannelTest {
+
+  private static ReferenceCountedChannel onePermit(
+      Single<ChannelConnectionWithServerCapabilities> setup) {
+    var factory = mock(ChannelConnectionWithServerCapabilitiesFactory.class);
+    when(factory.maxConcurrency()).thenReturn(1);
+    when(factory.create()).thenAnswer(unused -> setup);
+    return new ReferenceCountedChannel(factory, /* maxConnections= */ 1);
+  }
+
+  @Test
+  public void cancelDuringHandoff_returnsExactlyOnePermit() throws Exception {
+    var setup = SingleSubject.<ChannelConnectionWithServerCapabilities>create();
+    var channel = onePermit(setup);
+    try {
+      var first = channel.withChannelFuture(unused -> SettableFuture.create());
+      var connection = mock(ChannelConnectionWithServerCapabilities.class);
+      var underlying = mock(ManagedChannel.class);
+      when(connection.getChannel())
+          .thenAnswer(
+              unused -> {
+                first.cancel(false);
+                return underlying;
+              });
+      setup.onSuccess(connection);
+
+      assertThrows(CancellationException.class, () -> first.get(10, SECONDS));
+      var started = SettableFuture.<Void>create();
+      var held =
+          channel.withChannelFuture(
+              unused -> {
+                started.set(null);
+                return SettableFuture.create();
+              });
+      started.get(10, SECONDS);
+      var queued = channel.withChannelFuture(unused -> Futures.immediateFuture("done"));
+      assertThat(queued.isDone()).isFalse();
+      held.cancel(false);
+      assertThat(queued.get(10, SECONDS)).isEqualTo("done");
+    } finally {
+      channel.release();
+    }
+  }
+
+  @Test
+  public void queuedBlockingCall_receivesCallerInterrupt() throws Exception {
+    var connection = mock(ChannelConnectionWithServerCapabilities.class);
+    var underlying = mock(ManagedChannel.class);
+    when(connection.getChannel()).thenReturn(underlying);
+    var channel = onePermit(Single.just(connection));
+    var held = channel.withChannelFuture(unused -> SettableFuture.create());
+    var request =
+        new FutureTask<>(
+            () -> {
+              Thread caller = Thread.currentThread();
+              return channel.withChannelBlocking(
+                  unused -> {
+                    caller.interrupt();
+                    return Thread.interrupted();
+                  });
+            });
+    var thread = Thread.ofPlatform().start(request);
+    try {
+      // Return the permit from another thread only after this caller is waiting for it.
+      long start = System.nanoTime();
+      while (thread.getState() != Thread.State.WAITING
+          && System.nanoTime() - start < SECONDS.toNanos(10)) {
+        Thread.sleep(1);
+      }
+      assertThat(thread.getState()).isEqualTo(Thread.State.WAITING);
+      held.cancel(false);
+      assertThat(request.get(10, SECONDS)).isTrue();
+    } finally {
+      request.cancel(true);
+      channel.release();
+    }
+  }
 
   @Test
   public void release_interruptedDuringTermination_finishesClosingAndRestoresInterrupt()
