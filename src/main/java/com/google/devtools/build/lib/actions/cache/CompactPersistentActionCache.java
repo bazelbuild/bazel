@@ -60,6 +60,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
@@ -162,13 +163,14 @@ public class CompactPersistentActionCache implements ActionCache {
    */
   private static final class TimestampMap extends PersistentMap<Integer, Timestamp> {
     private final Clock clock;
-    private long nextUpdateNanos;
+    // Atomic because shouldFlushJournal() is called concurrently without locking.
+    private final AtomicLong nextUpdateNanos;
 
     TimestampMap(Clock clock, Path timestampFile, Path timestampJournalFile) throws IOException {
       super(
           VERSION, TIMESTAMP_CODEC, new ConcurrentHashMap<>(), timestampFile, timestampJournalFile);
       this.clock = clock;
-      this.nextUpdateNanos = clock.nanoTime() + SAVE_INTERVAL.toNanos();
+      this.nextUpdateNanos = new AtomicLong(clock.nanoTime() + SAVE_INTERVAL.toNanos());
       load();
     }
 
@@ -176,11 +178,9 @@ public class CompactPersistentActionCache implements ActionCache {
     protected boolean shouldFlushJournal() {
       // Use nanoTime() instead of currentTimeMillis() to get monotonic time, not wall time.
       long currentTimeNanos = clock.nanoTime();
-      if (currentTimeNanos > nextUpdateNanos) {
-        nextUpdateNanos = currentTimeNanos + SAVE_INTERVAL.toNanos();
-        return true;
-      }
-      return false;
+      long next = nextUpdateNanos.get();
+      return currentTimeNanos > next
+          && nextUpdateNanos.compareAndSet(next, currentTimeNanos + SAVE_INTERVAL.toNanos());
     }
 
     @Override
@@ -237,7 +237,8 @@ public class CompactPersistentActionCache implements ActionCache {
     private final Clock clock;
     private final PersistentPathFragmentIndexer indexer;
     private final TimestampMap timestampMap;
-    private long nextUpdateNanos;
+    // Atomic because shouldFlushJournal() is called concurrently without locking.
+    private final AtomicLong nextUpdateNanos;
 
     ActionMap(
         PersistentPathFragmentIndexer indexer,
@@ -251,7 +252,7 @@ public class CompactPersistentActionCache implements ActionCache {
       this.timestampMap = timestampMap;
       this.clock = clock;
       // Use nanoTime() instead of currentTimeMillis() to get monotonic time, not wall time.
-      nextUpdateNanos = clock.nanoTime() + SAVE_INTERVAL.toNanos();
+      this.nextUpdateNanos = new AtomicLong(clock.nanoTime() + SAVE_INTERVAL.toNanos());
       load();
     }
 
@@ -259,8 +260,9 @@ public class CompactPersistentActionCache implements ActionCache {
     protected boolean shouldFlushJournal() {
       // Use nanoTime() instead of currentTimeMillis() to get monotonic time, not wall time.
       long currentTimeNanos = clock.nanoTime();
-      if (currentTimeNanos > nextUpdateNanos) {
-        nextUpdateNanos = currentTimeNanos + SAVE_INTERVAL.toNanos();
+      long next = nextUpdateNanos.get();
+      if (currentTimeNanos > next
+          && nextUpdateNanos.compareAndSet(next, currentTimeNanos + SAVE_INTERVAL.toNanos())) {
         // Flush the PersistentPathFragmentIndexer and TimestampMap.
         // This ensures an action isn't saved to disk before its timestamp or referenced paths.
         indexer.flush();
