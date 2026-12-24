@@ -1515,6 +1515,24 @@ java_library(
 )
 
 java_library(
+    name = "missing_target_event",
+    srcs = ["MissingTargetEvent.java"],
+    deps = [
+        ":configured_value_creation_exception",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
+        "//src/main/java/com/google/devtools/build/lib/causes",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/events",
+        "//src/main/java/com/google/devtools/build/lib/packages",
+        "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
+        "//src/main/protobuf:failure_details_java_proto",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+    ],
+)
+
+java_library(
     name = "mutable_supplier",
     srcs = ["MutableSupplier.java"],
     deps = ["//third_party/java/guava:base"],
@@ -2699,6 +2717,7 @@ java_library(
     name = "transitive_base_traversal_function",
     srcs = ["TransitiveBaseTraversalFunction.java"],
     deps = [
+        ":missing_target_event",
         ":target_loading_util",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/events",
@@ -3525,6 +3544,7 @@ java_library(
         ":configured_value_creation_exception",
         ":detailed_exceptions",
         ":load_aspects_key",
+        ":missing_target_event",
         ":prerequisite_package_function",
         ":starlark_builtins_value",
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
@@ -3693,6 +3713,7 @@ java_library(
     name = "starlark_build_settings_details_function",
     srcs = ["StarlarkBuildSettingsDetailsFunction.java"],
     deps = [
+        ":missing_target_event",
         ":package_lookup_value",
         ":package_value",
         ":project_files_lookup_value",
@@ -3702,6 +3723,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/analysis:starlark/starlark_transition",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:scope",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/packages",
         "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
@@ -3989,6 +4011,7 @@ java_library(
         ":macro_instance_function",
         ":map_as_package_roots",
         ":metadata_consumer_for_metrics",
+        ":missing_target_event",
         ":non_finalizer_package_pieces_function",
         ":package_declarations_function",
         ":package_error_function",

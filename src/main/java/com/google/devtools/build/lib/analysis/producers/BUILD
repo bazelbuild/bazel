@@ -90,6 +90,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/skyframe:detailed_exceptions",
         "//src/main/java/com/google/devtools/build/lib/skyframe:load_aspects_key",
         "//src/main/java/com/google/devtools/build/lib/skyframe:load_aspects_value",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:missing_target_event",
         "//src/main/java/com/google/devtools/build/lib/skyframe:package_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe:precomputed_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe:rule_configured_target_value",

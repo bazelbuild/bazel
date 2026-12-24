@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDeta
 import com.google.devtools.build.lib.analysis.starlark.StarlarkTransition.TransitionException;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.BuildSetting;
 import com.google.devtools.build.lib.packages.BuildType.SelectorList;
 import com.google.devtools.build.lib.packages.NoSuchPackageException;
@@ -444,7 +445,8 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
         }
       }
       unverifiedBuildSettings =
-          verifyBuildSettingsAndGetAliases(buildSettingPackages, unverifiedBuildSettings);
+          verifyBuildSettingsAndGetAliases(
+              buildSettingPackages, unverifiedBuildSettings, env.getListener());
       unverifiedFeatureFlags = getFeatureFlagAliases(buildSettingPackages, unverifiedFeatureFlags);
     }
     return ImmutableMap.copyOf(buildSettingPackages);
@@ -477,7 +479,9 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
    *     one link in the alias chain per call of this method)
    */
   private static ImmutableSet<Label> verifyBuildSettingsAndGetAliases(
-      Map<PackageIdentifier, PackageValue> buildSettingPackages, Set<Label> buildSettingsToVerify)
+      Map<PackageIdentifier, PackageValue> buildSettingPackages,
+      Set<Label> buildSettingsToVerify,
+      ExtendedEventHandler eventHandler)
       throws TransitionException {
     ImmutableSet.Builder<Label> actualSettingBuilder = new ImmutableSet.Builder<>();
     for (Label allegedBuildSetting : buildSettingsToVerify) {
@@ -489,6 +493,7 @@ final class StarlarkBuildSettingsDetailsFunction implements SkyFunction {
       try {
         buildSettingTarget = buildSettingPackage.getTarget(allegedBuildSetting.getName());
       } catch (NoSuchTargetException e) {
+        MissingTargetEvent.maybePost(eventHandler, e);
         throw new TransitionException(e);
       }
       if (buildSettingTarget.getAssociatedRule() == null) {

@@ -96,6 +96,7 @@ public abstract class TransitiveBaseTraversalFunction<ProcessedTargetsT> impleme
     try {
       targetAndErrorIfAny = loadTarget(env, label);
     } catch (NoSuchTargetException e) {
+      MissingTargetEvent.maybePost(env.getListener(), e);
       throw new TransitiveBaseTraversalFunctionException(e);
     } catch (NoSuchPackageException e) {
       throw new TransitiveBaseTraversalFunctionException(e);
