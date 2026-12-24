@@ -708,6 +708,50 @@ class LauncherTest(test_base.TestBase):
     self.assertIn('SF:foo/Lib.java', coverage)
     self.assertIn('DA:4,1', coverage)
 
+  def testWindowsJavaLauncherWithoutRunfilesTree(self):
+    # With --nobuild_runfile_links only the runfiles manifest is built, so the
+    # launcher must point the program at it rather than at the missing tree.
+    if not self.IsWindows():
+      return
+    self.AddBazelDep('rules_java')
+    self.ScratchFile(
+        'foo/BUILD',
+        [
+            'load("@rules_java//java:java_binary.bzl", "java_binary")',
+            'java_binary(',
+            '  name = "foo",',
+            '  srcs = ["Main.java"],',
+            '  main_class = "Main",',
+            ')',
+        ],
+    )
+    self.ScratchFile('foo/Main.java', [
+        'public class Main {',
+        '  public static void main(String[] args) {',
+        '    for (String name : args) {',
+        '      System.out.println(name + "=" + System.getenv(name));',
+        '    }',
+        '  }',
+        '}',
+    ])
+
+    _, stdout, _ = self.RunBazel(['info', 'bazel-bin'])
+    foo = os.path.join(stdout[0], 'foo', 'foo.exe')
+    self.RunBazel(
+        ['build', '--enable_runfiles', '--nobuild_runfile_links', '//foo']
+    )
+    self.assertFalse(os.path.exists(foo + '.runfiles'))
+
+    _, stdout, _ = self.RunProgram(
+        [foo, 'RUNFILES_DIR', 'RUNFILES_MANIFEST_ONLY', 'RUNFILES_MANIFEST_FILE']
+    )
+    self.assertEqual(stdout[0], 'RUNFILES_DIR=null')
+    self.assertEqual(stdout[1], 'RUNFILES_MANIFEST_ONLY=1')
+    self.assertRegex(
+        stdout[2],
+        r'^RUNFILES_MANIFEST_FILE=[a-zA-Z]:[/\\].*foo\.exe\.runfiles_manifest$',
+    )
+
   def testWindowsShBinaryLauncherWithoutRunfilesManifest(self):
     # Without a runfiles manifest, e.g. in a remotely executed action, the
     # launcher derives the script's path from its own path, so the script's
