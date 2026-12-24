@@ -116,7 +116,13 @@ public class VendorManager {
         // 3. Move/copy the external repo to vendor dir. Note that, in the "move" case, it's fine if
         // this step fails or is interrupted, because the marker file under external is gone anyway.
         if (isCached) {
-          FileSystemUtils.copyTreesBelow(repoUnderExternal.resolveSymbolicLinks(), repoUnderVendor);
+          Path cacheRepoDir = repoUnderExternal.resolveSymbolicLinks();
+          FileSystemUtils.copyTreesBelow(cacheRepoDir, repoUnderVendor);
+          // The copy keeps the permissions of a read-only cache entry, but vendored repos are
+          // meant to be edited.
+          if (!cacheRepoDir.isWritable()) {
+            LocalRepoContentsCache.makeTreeWritable(repoUnderVendor);
+          }
         } else {
           try {
             repoUnderExternal.renameTo(repoUnderVendor);
