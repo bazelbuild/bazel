@@ -1413,6 +1413,31 @@ public class PackageFunctionTest extends BuildViewTestCase {
         "visibility() can only be used during .bzl initialization (top-level evaluation)");
   }
 
+  @Test
+  public void fileBecomesDirectory_updatesGlobEvenIfAnotherGlobStillMatches(
+      @TestParameter ComputationMode computationMode) throws Exception {
+    scratch.file(
+        "foo/BUILD",
+        """
+        exports_files(glob(["match*"], exclude_directories = 0))
+        [filegroup(name = "has_file") for _ in glob(["match*"], allow_empty = True)]
+        """);
+    Path match = scratch.file("foo/match");
+    preparePackageLoading(computationMode, rootDirectory);
+    assertThat(validPackageoidWithoutErrors("foo").getTarget("has_file")).isNotNull();
+
+    match.delete();
+    match.createDirectory();
+    getSkyframeExecutor()
+        .invalidateFilesUnderPathForTesting(
+            reporter,
+            ModifiedFileSet.builder().modify(PathFragment.create("foo/match")).build(),
+            Root.fromPath(rootDirectory));
+    Packageoid updated = validPackageoidWithoutErrors("foo");
+    assertThat(updated.getTarget("match")).isNotNull();
+    assertThrows(NoSuchTargetException.class, () -> updated.getTarget("has_file"));
+  }
+
   // Regression test for the two ugly consequences of a bug where GlobFunction incorrectly matched
   // dangling symlinks.
   @Test
@@ -2261,13 +2286,13 @@ public class PackageFunctionTest extends BuildViewTestCase {
       assertThat(packageNode.getDirectDeps()).contains(globsKey);
 
       InMemoryNodeEntry globsNode = graph.getIfPresent(globsKey);
-      SkyValue globsValue = globsNode.getValue();
-      assertThat(globsValue).isInstanceOf(GlobsValue.class);
-      assertThat(((GlobsValue) globsValue).getMatches())
-          .containsExactly(
-              PathFragment.create("subpkg"),
-              PathFragment.create("dir/bar.sh"),
-              PathFragment.create("dir/baz.sh"));
+      var shellFiles =
+          ImmutableSet.of(PathFragment.create("dir/bar.sh"), PathFragment.create("dir/baz.sh"));
+      var subpackages = ImmutableSet.of(PathFragment.create("subpkg"));
+      assertThat(globsNode.getValue())
+          .isEqualTo(
+              new GlobsValue(
+                  GlobsValue.fingerprint(shellFiles), GlobsValue.fingerprint(subpackages)));
       ImmutableSet<SkyKey> globsDirectDeps = ImmutableSet.copyOf(globsNode.getDirectDeps());
       assertThat(globsDirectDeps)
           .containsAtLeast(

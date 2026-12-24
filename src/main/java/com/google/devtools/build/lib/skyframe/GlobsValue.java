@@ -15,50 +15,54 @@ package com.google.devtools.build.lib.skyframe;
 
 import static java.util.stream.Collectors.joining;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.packages.Globber;
 import com.google.devtools.build.lib.packages.Globber.Operation;
 import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
+import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.UnixGlob;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import java.util.Arrays;
 import java.util.Objects;
 
-/** {@link SkyValue} corresponding to the computation result of the {@link GlobsFunction}. */
-public class GlobsValue implements SkyValue {
+/**
+ * Detects changes to any of the glob results that a package observed.
+ *
+ * <p>The package already has its glob results when it requests this node. Retaining fingerprints is
+ * sufficient for change pruning. Comparing the union of all matches would miss changes if one glob
+ * stops matching a path and another still matches it.
+ */
+public final class GlobsValue implements SkyValue {
+  private final byte[] fingerprint;
 
-  // TODO: b/290998109 - Storing the matches seem unnecessary except for tests. Consider only
-  // storing `matches` when testing.
-  private final ImmutableSet<PathFragment> matches;
-
-  public GlobsValue(ImmutableSet<PathFragment> matches) {
-    this.matches = matches;
+  /** The fingerprints must follow the same request order on every evaluation of the key. */
+  GlobsValue(byte[]... fingerprints) {
+    var combined = new Fingerprint();
+    for (byte[] result : fingerprints) {
+      combined.addBytes(result);
+    }
+    fingerprint = combined.digestAndReset();
   }
 
-  public ImmutableSet<PathFragment> getMatches() {
-    return matches;
+  static byte[] fingerprint(ImmutableSet<PathFragment> matches) {
+    return new Fingerprint().addPaths(ImmutableList.sortedCopyOf(matches)).digestAndReset();
   }
 
   @Override
   public boolean equals(Object other) {
-    if (other == this) {
-      return true;
-    }
-    if (!(other instanceof GlobsValue)) {
-      return false;
-    }
-
-    return getMatches().equals(((GlobsValue) other).getMatches());
+    return other instanceof GlobsValue value && Arrays.equals(fingerprint, value.fingerprint);
   }
 
   @Override
   public int hashCode() {
-    return matches.hashCode();
+    return Arrays.hashCode(fingerprint);
   }
 
   /**

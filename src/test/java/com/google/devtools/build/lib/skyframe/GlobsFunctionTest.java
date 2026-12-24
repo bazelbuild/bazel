@@ -15,12 +15,11 @@ package com.google.devtools.build.lib.skyframe;
 
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static org.junit.Assert.assertThrows;
 
-import com.google.common.base.Functions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.io.FileSymlinkInfiniteExpansionException;
 import com.google.devtools.build.lib.packages.Globber;
 import com.google.devtools.build.lib.packages.Globber.Operation;
@@ -35,6 +34,7 @@ import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import java.util.Arrays;
 import java.util.Map;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -49,13 +49,14 @@ public final class GlobsFunctionTest extends GlobTestBase {
   @Override
   protected void assertSingleGlobMatches(
       String pattern, Globber.Operation globberOperation, String... expecteds) throws Exception {
-    ImmutableSet<PathFragment> matchesInPathFragment =
-        runSingleGlob(pattern, globberOperation).getMatches();
-    assertThat(
-            matchesInPathFragment.stream()
-                .map(PathFragment::getPathString)
-                .collect(toImmutableSet()))
-        .isEqualTo(ImmutableSet.copyOf(expecteds));
+    assertWithMessage("%s %s expected %s", pattern, globberOperation, Arrays.toString(expecteds))
+        .that(runSingleGlob(pattern, globberOperation))
+        .isEqualTo(new GlobsValue(fingerprint(expecteds)));
+  }
+
+  private static byte[] fingerprint(String... matches) {
+    return GlobsValue.fingerprint(
+        Arrays.stream(matches).map(PathFragment::create).collect(toImmutableSet()));
   }
 
   @Override
@@ -95,31 +96,27 @@ public final class GlobsFunctionTest extends GlobTestBase {
         ImmutableSet.of(GlobRequest.create(pattern, globberOperation)));
   }
 
-  @Override
-  protected Iterable<String> getSubpackagesMatches(String pattern) throws Exception {
-    SkyValue skyValue = runSingleGlob(pattern, Globber.Operation.SUBPACKAGES);
-    assertThat(skyValue).isInstanceOf(GlobsValue.class);
-    return Iterables.transform(((GlobsValue) skyValue).getMatches(), Functions.toStringFunction());
-  }
-
   // The test cases below cover scenario when there are multiple GlobRequests defined.
   @Test
   public void testGlobs_allGlobRequestsAllSucceeds() throws Exception {
     GlobRequest globRequest1 = GlobRequest.create("foo/barnacle/**", Operation.FILES_AND_DIRS);
     GlobRequest globRequest2 = GlobRequest.create("foo/bar/**", Operation.FILES);
     GlobRequest globRequest3 = GlobRequest.create("a2/**", Operation.SUBPACKAGES);
+    GlobRequest filesOnly = GlobRequest.create("foo/barnacle/**", Operation.FILES);
 
     GlobsValue globsValue =
         queryGlobsValue(
             GlobsValue.key(
                 PKG_ID,
                 Root.fromPath(root),
-                ImmutableSet.of(globRequest1, globRequest2, globRequest3)));
-    assertThat(
-            globsValue.getMatches().stream()
-                .map(PathFragment::getPathString)
-                .collect(toImmutableSet()))
-        .containsExactly("a2/b2", "foo/barnacle", "foo/barnacle/wiz", "foo/bar/wiz/file");
+                ImmutableSet.of(globRequest1, globRequest2, globRequest3, filesOnly)));
+    assertThat(globsValue)
+        .isEqualTo(
+            new GlobsValue(
+                fingerprint("a2/b2"),
+                fingerprint("foo/bar/wiz/file"),
+                fingerprint(), // foo/barnacle/** (FILES)
+                fingerprint("foo/barnacle/wiz", "foo/barnacle")));
   }
 
   @Test
