@@ -418,6 +418,9 @@ public class BazelRepositoryModule extends BlazeModule {
                 Code.BAD_REPO_CONTENTS_CACHE));
       }
       if (repositoryCache.getRepoContentsCache().isEnabled()) {
+        repositoryCache
+            .getRepoContentsCache()
+            .setMeasureNewEntries(repoOptions.getRepoContentsCacheGcMaxSize() > 0);
         try (SilentCloseable c =
             Profiler.instance()
                 .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
@@ -437,11 +440,16 @@ public class BazelRepositoryModule extends BlazeModule {
           throw InterruptedFailureDetails.abruptExitException(
               "interrupted while waiting for the lock on the repo contents cache", e);
         }
+        long maxSize = repoOptions.getRepoContentsCacheGcMaxSize();
+        if (maxSize > 0) {
+          env.addIdleTask(repositoryCache.getRepoContentsCache().createSizeLimitIdleTask(maxSize));
+        }
         env.addIdleTask(
             repositoryCache
                 .getRepoContentsCache()
                 .createGcIdleTask(
                     repoOptions.getRepoContentsCacheGcMaxAge(),
+                    maxSize,
                     repoOptions.getRepoContentsCacheGcIdleDelay()));
       }
 

@@ -85,11 +85,17 @@ class RepoContentsCacheTest(test_base.TestBase):
     return False
 
   def sleepUntilCacheEmpty(self):
-    for _ in range(10):
-      if not self.hasCacheEntry():
-        return
-      time.sleep(0.5)
-    self.fail('repo contents cache still not empty after 5 seconds')
+    """Waits until garbage collection has deleted all entries.
+
+    When a command ends, it marks the entries that its server uses as used. So
+    even for a maximum age of 1 ms, the idle delay must be longer than that and
+    the resolution of file times, or these entries are too new and stay. The
+    server ignores fractions of a second in idle delays, so use 1 s.
+
+    There is no deadline: if this never happens, the test times out.
+    """
+    while self.hasCacheEntry():
+      time.sleep(0.1)
 
   def repoDir(self, repo_name, cwd=None):
     _, stdout, _ = self.RunBazel(['info', 'output_base'], cwd=cwd)
@@ -607,7 +613,7 @@ class RepoContentsCacheTest(test_base.TestBase):
     _, _, stderr = self.RunBazel([
         'build',
         '--repo_contents_cache_gc_max_age=1ms',
-        '--repo_contents_cache_gc_idle_delay=1ms',
+        '--repo_contents_cache_gc_idle_delay=1s',
         '@my_repo//:haha',
     ])
     self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
@@ -642,7 +648,7 @@ class RepoContentsCacheTest(test_base.TestBase):
     _, _, stderr = self.RunBazel([
         'build',
         '--repo_contents_cache_gc_max_age=1ms',
-        '--repo_contents_cache_gc_idle_delay=1ms',
+        '--repo_contents_cache_gc_idle_delay=1s',
         '@my_repo//:haha',
     ])
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
@@ -726,7 +732,7 @@ class RepoContentsCacheTest(test_base.TestBase):
         [
             'build',
             '--repo_contents_cache_gc_max_age=1ms',
-            '--repo_contents_cache_gc_idle_delay=1ms',
+            '--repo_contents_cache_gc_idle_delay=1s',
             '//:gen',
         ]
         + extra_args
@@ -982,7 +988,7 @@ class RepoContentsCacheTest(test_base.TestBase):
         [
             'build',
             '--repo_contents_cache_gc_max_age=1ms',
-            '--repo_contents_cache_gc_idle_delay=1ms',
+            '--repo_contents_cache_gc_idle_delay=1s',
             '@my_repo//:haha',
         ],
         cwd=dir_b,
@@ -996,7 +1002,7 @@ class RepoContentsCacheTest(test_base.TestBase):
         [
             'build',
             '--repo_contents_cache_gc_max_age=1ms',
-            '--repo_contents_cache_gc_idle_delay=1ms',
+            '--repo_contents_cache_gc_idle_delay=1s',
             '@my_repo//:haha',
         ],
         cwd=dir_a,
@@ -1129,7 +1135,7 @@ class RepoContentsCacheTest(test_base.TestBase):
           [
               'build',
               '--repo_contents_cache_gc_max_age=1ms',
-              '--repo_contents_cache_gc_idle_delay=1ms',
+              '--repo_contents_cache_gc_idle_delay=1s',
               '@other_repo//:haha',
           ],
           cwd=dir_b,
