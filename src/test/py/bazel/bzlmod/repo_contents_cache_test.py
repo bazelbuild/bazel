@@ -61,10 +61,11 @@ class RepoContentsCacheTest(test_base.TestBase):
     with open(self._test_bazelrc, 'at') as f:
       f.write('common --repo_contents_cache=%s\n' % self.repo_contents_cache)
 
-  def hasCacheEntry(self):
+  def recordedInputsFiles(self):
+    files = []
     entries_dir = os.path.join(self.repo_contents_cache, 'v2')
     if not os.path.isdir(entries_dir):
-      return False
+      return files
     for l1 in os.listdir(entries_dir):
       l1_path = os.path.join(entries_dir, l1)
       if not l1.startswith('_') and os.path.isdir(l1_path):
@@ -80,9 +81,11 @@ class RepoContentsCacheTest(test_base.TestBase):
           continue
         for l2 in l2_names:
           if l2.endswith('.recorded_inputs'):
-            # we still have some cache entries!
-            return True
-    return False
+            files.append(os.path.join(l1_path, l2))
+    return files
+
+  def hasCacheEntry(self):
+    return bool(self.recordedInputsFiles())
 
   def sleepUntilCacheEmpty(self):
     """Waits until garbage collection has deleted all entries.
@@ -95,6 +98,15 @@ class RepoContentsCacheTest(test_base.TestBase):
     There is no deadline: if this never happens, the test times out.
     """
     while self.hasCacheEntry():
+      time.sleep(0.1)
+
+  def waitUntil(self, condition):
+    """Waits for what a Bazel server does once the command has ended.
+
+    Only the timeout of the test limits this, since how long it takes depends on
+    the load of the machine.
+    """
+    while not condition():
       time.sleep(0.1)
 
   def repoDir(self, repo_name, cwd=None):
@@ -884,6 +896,17 @@ class RepoContentsCacheTest(test_base.TestBase):
 
     self.assertWorkerUsesNewRepo(args)
 
+  def testWorkerRestartedAfterTheDiskWasLow(self):
+    args, old_entry = self.startWorkerThatUsesRepo()
+
+    # No disk has this much free space, so this deletes all entries once the
+    # command has ended, also the JDK that the idle workers run from.
+    self.RunBazel(args + ['--repo_contents_cache_gc_min_free_space=1000000T'])
+    self.waitUntil(lambda: not self.hasCacheEntry())
+    self.assertFalse(os.path.exists(old_entry))
+
+    self.assertWorkerUsesNewRepo(args)
+
   def testGcOfLinkedDuplicateRollsOverToRemainingEntry(self):
     self.setUpRepoUsedByAction()
     self.RunBazel(['build', '//:gen'])
@@ -953,6 +976,88 @@ class RepoContentsCacheTest(test_base.TestBase):
     _, _, stderr = self.RunBazel(args)
     self.assertIn('has been modified externally', '\n'.join(stderr))
     self.assertEqual(os.path.realpath(repo_dir), os.path.realpath(good))
+
+  def testGc_minFreeSpace(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+
+    # No disk has this much free space. The check doesn't wait for the default
+    # idle delay.
+    args = [
+        'build',
+        '--repo_contents_cache_gc_min_free_space=1000000T',
+        '@my_repo//:haha',
+    ]
+    _, _, stderr = self.RunBazel(args)
+    stderr = '\n'.join(stderr)
+    self.assertIn('JUST FETCHED', stderr)
+
+    # GC'd while server is alive: not cached, but also no crash
+    self.waitUntil(lambda: not self.hasCacheEntry())
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('JUST FETCHED', stderr)
+    self.assertNoUnexpectedWarning(stderr)
+
+  def testGc_minFreeSpace_afterTheRepoOfAStarlarkFlagWasNotFetched(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+            'repo(name = "flags", error = "No space left on device")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  if rctx.attr.error:',
+            '    fail(rctx.attr.error)',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(',
+            '  _repo_impl,',
+            '  attrs = {"error": attr.string()},',
+            ')',
+        ],
+    )
+    self.RunBazel(['build', '@my_repo//:haha'])
+    self.assertTrue(self.hasCacheEntry())
+    for recorded_inputs in self.recordedInputsFiles():
+      os.utime(recorded_inputs, (1000000000, 1000000000))
+
+    # The command fails while it parses its options. If the check didn't run
+    # then, the disk would stay full and every other attempt fail as well.
+    exit_code, _, stderr = self.RunBazel(
+        [
+            'build',
+            '--repo_contents_cache_gc_min_free_space=1000000T',
+            '--@flags//:flag=1',
+            '@my_repo//:haha',
+        ],
+        allow_failure=True,
+    )
+    self.assertNotEqual(exit_code, 0)
+    self.assertIn('No space left on device', '\n'.join(stderr))
+    self.waitUntil(lambda: not self.hasCacheEntry())
 
   def testGc_multipleServers(self):
     module_bazel_lines = [
