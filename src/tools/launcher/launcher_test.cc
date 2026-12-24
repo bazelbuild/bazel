@@ -152,6 +152,35 @@ TEST(LauncherLongPathTest, LaunchesBareExeFromPath) {
   EXPECT_EQ(rc, 19);
 }
 
+TEST(LauncherManifestTest, ResolvesNonAsciiAndEscapedKeys) {
+  const char* tmp_env = std::getenv("TEST_TMPDIR");
+  ASSERT_NE(tmp_env, nullptr);
+  const string manifest = blaze_util::JoinPath(tmp_env, "MANIFEST");
+  ASSERT_TRUE(
+      blaze_util::WriteFile("_main/caf\xc3\xa9.jar C:/out dir/caf\xc3\xa9.jar\n"
+                            " _main/a\\sb\\bc.jar C:/out dir/a b\\bc.jar\n"
+                            "_main/plain.jar C:/out dir/plain.jar\n",
+                            manifest, 0644));
+
+  wstring old_manifest;
+  const bool had_manifest = GetEnv(L"RUNFILES_MANIFEST_FILE", &old_manifest);
+  ASSERT_TRUE(SetEnv(L"RUNFILES_MANIFEST_FILE",
+                     blaze_util::CstringToWstring(manifest)));
+  auto info = DefaultLaunchInfo();
+  wchar_t arg0[] = L"launcher.exe";
+  wchar_t* argv[] = {arg0};
+  TestLauncher launcher(info, GetSelfExePath(), 1, argv);
+  ::SetEnvironmentVariableW(L"RUNFILES_MANIFEST_FILE",
+                            had_manifest ? old_manifest.c_str() : nullptr);
+
+  EXPECT_EQ(launcher.Rlocation(L"_main/caf\u00e9.jar", true),
+            L"C:/out dir/caf\u00e9.jar");
+  EXPECT_EQ(launcher.Rlocation(L"_main/a b\\c.jar", true),
+            L"C:/out dir/a b\\c.jar");
+  EXPECT_EQ(launcher.Rlocation(L"_main/plain.jar", true),
+            L"C:/out dir/plain.jar");
+}
+
 }  // namespace
 }  // namespace launcher
 }  // namespace bazel
