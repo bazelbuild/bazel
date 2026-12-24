@@ -26,6 +26,7 @@ load(
     "DEFAULT_CANONICAL_ID_ENV",
 )
 load(":git_worker.bzl", "git_repo")
+load(":overlay.bzl", _apply_overlay = "apply_overlay")
 load(
     ":utils.bzl",
     "get_auth",
@@ -163,6 +164,13 @@ _common_attrs = {
     "canonical_id": attr.string(
         doc = CANONICAL_ID_DOC,
     ),
+    "overlay_dir": attr.string(
+        doc = """A directory relative to the fetched source root whose contents are copied
+on top of that root before explicit build files and patches are applied.
+Only regular files and directories are accepted. Overlay files are copied as
+non-executable files, and the original overlay directory is consumed in the
+materialized repository.""",
+    ),
     "strip_prefix": attr.string(
         default = "",
         doc = """A directory prefix to strip from the extracted files.
@@ -278,6 +286,7 @@ def _git_repository_implementation(ctx):
         fail("Only one of sparse_checkout_patterns and sparse_checkout_file can be provided.")
 
     update = _clone_or_update_repo(ctx)
+    _apply_overlay(ctx, _checkout_path(ctx), ctx.attr.overlay_dir)
     workspace_and_buildfile(ctx)
     patch(ctx)
 

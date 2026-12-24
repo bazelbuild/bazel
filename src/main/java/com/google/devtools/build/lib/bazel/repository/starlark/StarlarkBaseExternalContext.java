@@ -46,6 +46,7 @@ import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler.FetchProgress;
+import com.google.devtools.build.lib.packages.BuiltinRestriction;
 import com.google.devtools.build.lib.packages.StarlarkInfo;
 import com.google.devtools.build.lib.packages.StructImpl;
 import com.google.devtools.build.lib.packages.StructProvider;
@@ -85,6 +86,7 @@ import java.net.URISyntaxException;
 import java.nio.file.InvalidPathException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -1574,6 +1576,44 @@ Strip the given number of leading components from file paths on extraction. Only
     } catch (InvalidPathException e) {
       throw new RepositoryFunctionException(
           Starlark.errorf("Could not create %s: %s", p, e.getMessage()), Transience.PERSISTENT);
+    }
+  }
+
+  @StarlarkMethod(
+      name = "_validate_overlay_tree",
+      documented = false,
+      useStarlarkThread = true,
+      parameters = {
+        @Param(name = "source", allowedTypes = {@ParamType(type = StarlarkPath.class)})
+      })
+  public void validateOverlayTree(StarlarkPath source, StarlarkThread thread)
+      throws EvalException, RepositoryFunctionException {
+    BuiltinRestriction.failIfCalledOutsideAllowlist(
+        thread,
+        BuiltinRestriction.Allowlist.of(
+            BuiltinRestriction.externalRepoAllowlistEntry("bazel_tools", "tools/build_defs/repo")));
+    checkInOutputDirectory("validate overlay", source, /* checkLeaf= */ true);
+    try {
+      var directories = new ArrayDeque<Path>();
+      directories.add(source.getPath());
+      while (!directories.isEmpty()) {
+        Path directory = directories.removeFirst();
+        for (Dirent entry : directory.readdir(Symlinks.NOFOLLOW)) {
+          Path child = directory.getChild(entry.getName());
+          if (Ascii.equalsIgnoreCase(entry.getName(), ".git")) {
+            throw Starlark.errorf("overlay_dir must not contain Git metadata");
+          }
+          switch (entry.getType()) {
+            case DIRECTORY -> directories.add(child);
+            case FILE -> {}
+            default ->
+                throw Starlark.errorf(
+                    "overlay_dir must contain only regular files and directories: %s", child);
+          }
+        }
+      }
+    } catch (IOException e) {
+      throw new RepositoryFunctionException(e, Transience.TRANSIENT);
     }
   }
 

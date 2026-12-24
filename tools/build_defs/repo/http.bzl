@@ -49,6 +49,7 @@ load(
     "DEFAULT_CANONICAL_ID_ENV",
     "get_default_canonical_id",
 )
+load(":overlay.bzl", _apply_overlay = "apply_overlay")
 load(
     ":utils.bzl",
     "download_remote_files",
@@ -212,6 +213,7 @@ def _http_archive_impl(ctx):
         auth = get_auth(ctx, source_urls),
         integrity = ctx.attr.integrity,
     )
+    _apply_overlay(ctx, ctx.path(ctx.attr.add_prefix or "."), ctx.attr.overlay_dir)
     workspace_and_buildfile(ctx)
 
     remote_files_info = download_remote_files(ctx)
@@ -389,6 +391,13 @@ easier but either this attribute or `sha256` should be set before shipping.""",
     ),
     "canonical_id": attr.string(
         doc = CANONICAL_ID_DOC,
+    ),
+    "overlay_dir": attr.string(
+        doc = """A directory relative to the fetched source root whose contents are copied
+on top of that root before explicit build files and patches are applied.
+Only regular files and directories are accepted. Overlay files are copied as
+non-executable files, and the original overlay directory is consumed in the
+materialized repository.""",
     ),
     "strip_prefix": attr.string(
         doc = """A directory prefix to strip from the extracted files.
