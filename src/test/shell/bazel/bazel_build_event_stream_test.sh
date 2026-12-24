@@ -169,6 +169,93 @@ EOF
   expect_not_log 'label.*@+failing+remote//file'
 }
 
+function setup_packages_that_fail_to_load() {
+  mkdir -p broken eval_error good missing_dep
+  cat > broken/BUILD <<'EOF'
+this is not Starlark
+EOF
+  cat > eval_error/BUILD <<'EOF'
+filegroup(name = "before")
+fail("eval_error message")
+EOF
+  cat > good/BUILD <<'EOF'
+filegroup(name = "good")
+EOF
+  cat > missing_dep/BUILD <<'EOF'
+filegroup(
+    name = "missing_dep",
+    srcs = ["//no/such/package:file"],
+)
+EOF
+}
+
+function expect_failed_packages_in_bep() {
+  # Only the ids of the events, not the children that a progress event announces.
+  assert_equals "$(printf '%s\n' "$@")" \
+      "$(grep -A 2 '^id {' bep.txt | grep -A 1 '^  package {' \
+          | sed -n 's/^    name: "\(.*\)"$/\1/p' | LC_ALL=C sort)"
+}
+
+function test_query_reports_packages_that_fail_to_load() {
+  setup_packages_that_fail_to_load
+  local command
+  for command in query cquery; do
+    bazel shutdown
+    # The second run gets the errors from the warm server.
+    for _ in 1 2; do
+      rm -f bep.txt
+      bazel "$command" --keep_going --build_event_text_file=bep.txt \
+          'deps(//broken:all + //eval_error:all + //good:all + //missing_dep:all)' \
+          >& "$TEST_log" && fail "expected bazel $command to fail"
+      cat bep.txt >> "$TEST_log"
+      expect_failed_packages_in_bep //broken //eval_error //no/such/package
+      expect_log 'reason: LOADING_FAILURE'
+      expect_log 'description:.*eval_error message'
+      expect_log "description: \"no such package .*no/such/package"
+    done
+  done
+
+  bazel query --build_event_text_file=bep.txt //broken:all >& "$TEST_log" \
+      && fail "expected bazel query to fail"
+  expect_failed_packages_in_bep //broken
+}
+
+function test_query_reports_repo_that_was_not_fetched() {
+  cat > MODULE.bazel <<'EOF'
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+http_file(name = "remote", urls = ["http://localhost:1/file"])
+EOF
+  mkdir -p loads
+  cat > loads/BUILD <<'EOF'
+load("@remote//file:defs.bzl", "defs")
+EOF
+  mkdir -p local
+  cat > local/BUILD <<'EOF'
+genrule(
+  name = "local",
+  outs = ["local.out"],
+  cmd = "touch $@",
+)
+EOF
+  # Fetch the repos that cquery itself needs, such as platforms, so that only
+  # @remote is missing below.
+  bazel cquery 'deps(//local)' >& "$TEST_log" || fail "expected bazel cquery to succeed"
+
+  local command
+  for command in query cquery; do
+    # The second run gets the errors from the warm server.
+    for _ in 1 2; do
+      rm -f bep.txt
+      bazel "$command" --keep_going --repository_disable_download \
+          --build_event_text_file=bep.txt 'deps(//pkg:main + //loads:all)' \
+          >& "$TEST_log" && fail "expected bazel $command to fail"
+      cat bep.txt >> "$TEST_log"
+      expect_log 'label: "//external:+http_file+remote"'
+      expect_failed_packages_in_bep //loads '@@+http_file+remote//file'
+    done
+  done
+}
+
 function test_residue_in_run_bep(){
   add_rules_shell "MODULE.bazel"
   mkdir -p a

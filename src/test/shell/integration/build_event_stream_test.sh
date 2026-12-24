@@ -1095,8 +1095,10 @@ function test_loading_failure() {
   # being expanded.
   (bazel build --build_event_text_file=$TEST_log \
          //does/not/exist && fail "build failure expected") || true
-  expect_log_once 'aborted\ {'
-  expect_log_once 'reason: LOADING_FAILURE'
+  # One for the target pattern and one for the package.
+  expect_log_n 'aborted\ {' 2
+  expect_log_n 'reason: LOADING_FAILURE' 2
+  expect_log 'name: "//does/not/exist"'
   expect_log 'description.*BUILD file not found'
   expect_not_log 'expanded\ {'
   expect_log 'last_message: true'
@@ -1152,8 +1154,10 @@ function test_independent_visibility_failures() {
 function test_loading_failure_keep_going() {
   (bazel build --build_event_text_file=$TEST_log \
          -k //does/not/exist && fail "build failure expected") || true
-  expect_log_once 'aborted'
-  expect_log_once 'reason: LOADING_FAILURE'
+  # One for the target pattern and one for the package.
+  expect_log_n 'aborted' 2
+  expect_log_n 'reason: LOADING_FAILURE' 2
+  expect_log 'name: "//does/not/exist"'
   # We don't expect an expanded message in this case, since all patterns failed.
   expect_log 'description.*BUILD file not found'
   expect_log 'last_message: true'
@@ -1163,8 +1167,10 @@ function test_loading_failure_keep_going() {
 function test_loading_failure_keep_going_two_targets() {
   (bazel build --build_event_text_file=$TEST_log \
          -k //does/not/exist //pkg:somesourcefile && fail "build failure expected") || true
-  expect_log_once 'aborted'
-  expect_log_once 'reason: LOADING_FAILURE'
+  # One for the target pattern and one for the package.
+  expect_log_n 'aborted' 2
+  expect_log_n 'reason: LOADING_FAILURE' 2
+  expect_log 'name: "//does/not/exist"'
   expect_log_once '^expanded'
   expect_log 'description.*BUILD file not found'
   expect_log 'last_message: true'
