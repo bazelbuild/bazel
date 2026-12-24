@@ -14,19 +14,29 @@
 
 package com.google.devtools.build.lib.bazel.repository.cache;
 
-
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
+import com.google.common.collect.ImmutableList;
 import com.google.common.hash.HashFunction;
 import com.google.common.hash.Hasher;
 import com.google.common.io.BaseEncoding;
+import com.google.devtools.build.lib.server.IdleTask;
+import com.google.devtools.build.lib.server.IdleTaskException;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
+import com.google.devtools.build.lib.util.FileSystemLock;
+import com.google.devtools.build.lib.util.FileSystemLock.LockAlreadyHeldException;
+import com.google.devtools.build.lib.util.FileSystemLock.LockMode;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 
 /**
@@ -88,8 +98,60 @@ public class DownloadCache {
   public static final String TMP_PREFIX = "tmp-";
   public static final String ID_PREFIX = "id-";
 
+  /**
+   * The suffix of the lock file next to each entry directory. Reading or writing an entry holds a
+   * shared lock on it, and garbage collection holds an exclusive lock while it removes the entry,
+   * so it skips just the entries in use instead of waiting for all other servers to be idle.
+   */
+  static final String ENTRY_LOCK_SUFFIX = ".lock";
+
+  private static final int MAX_ENTRY_LOCK_ATTEMPTS = 3;
+
+  /**
+   * The path to a trash directory, relative to the root of the download cache. Garbage collected
+   * entries are moved there with a single rename and deleted afterwards.
+   */
+  public static final String TRASH_PATH = "_trash";
+
   @Nullable private Path path;
   private boolean useHardlinks;
+
+  /**
+   * The entry locks held by this process, by lock path. A process can't lock the same file twice,
+   * and on POSIX systems closing one channel to a file releases all locks of the process on it, so
+   * concurrent uses of an entry share one lock. An {@link EntryLock} stays in the map until its
+   * lock is closed, so the file is never opened again before that.
+   *
+   * <p>Guarded by {@code this}, which is only held for map operations. Opening, locking and closing
+   * a lock file happens under the monitor of its {@link EntryLock}, so it only delays other uses of
+   * the same entry.
+   */
+  private final Map<Path, EntryLock> entryLocks = new HashMap<>();
+
+  /**
+   * The cache paths to garbage collect after the next command: this server has stored a value there
+   * since it last started a garbage collection, or its last one was interrupted. One that failed
+   * isn't repeated until then, since it would likely fail after every command. Kept in memory
+   * rather than in the cache, since servers that share a cache may have different limits, so a run
+   * of one of them doesn't replace that of another.
+   */
+  private final Set<Path> gcDue = ConcurrentHashMap.newKeySet();
+
+  private static final class EntryLock {
+    /** Null if the entry couldn't be locked, for example because the cache is read-only. */
+    @Nullable private FileSystemLock lock;
+
+    private int users;
+
+    /** Whether this was removed from {@link #entryLocks}, so a new one must be used. */
+    private boolean released;
+  }
+
+  /** A use of an entry, which keeps garbage collection from removing it until closed. */
+  private interface EntryUse extends AutoCloseable {
+    @Override
+    void close() throws IOException;
+  }
 
   public void setPath(@Nullable Path path) {
     this.path = path;
@@ -102,6 +164,185 @@ public class DownloadCache {
   /** Returns true iff the cache path is set. */
   public boolean isEnabled() {
     return path != null;
+  }
+
+  /**
+   * Creates the {@link IdleTask}s that garbage collect the cache, or none if neither limit is set.
+   *
+   * <p>The first one has no idle delay, since servers that run one command after the other are
+   * never idle for {@code idleDelay}. To not look at all entries after every command, it only does
+   * so if this server has stored one since it last started to collect garbage, or was interrupted
+   * then. If not, it just deletes the trash that a killed server may have left. The second one runs
+   * after {@code idleDelay} and always looks at the entries. It also handles what the first one
+   * doesn't notice: entries that have become too old, a lowered limit, and entries stored by
+   * servers that have no limits.
+   *
+   * @param maxSizeBytes the maximum total size of the cache, or zero for no size limit
+   * @param maxAge the maximum time since an entry was last used, or zero for no age limit
+   * @param idleDelay how long the server must be idle before the second task runs
+   */
+  public ImmutableList<IdleTask> createGcIdleTasks(
+      long maxSizeBytes, Duration maxAge, Duration idleDelay) {
+    Preconditions.checkState(isEnabled());
+    if (maxSizeBytes <= 0 && !maxAge.isPositive()) {
+      return ImmutableList.of();
+    }
+    Path root = path;
+    var gc = new RepositoryCacheGarbageCollector(root, maxSizeBytes, maxAge);
+    GcRun fullRun =
+        () -> {
+          gcDue.remove(root);
+          try {
+            gc.run();
+          } catch (InterruptedException e) {
+            gcDue.add(root);
+            throw e;
+          }
+        };
+    GcRun runIfDue =
+        () -> {
+          if (gcDue.contains(root)) {
+            fullRun.run();
+          } else {
+            gc.deleteLeftoverTrash();
+          }
+        };
+    return ImmutableList.of(
+        createGcIdleTask(
+            "Repository cache garbage collection after a command", Duration.ZERO, runIfDue),
+        createGcIdleTask("Repository cache garbage collection", idleDelay, fullRun));
+  }
+
+  /** A run of a {@link RepositoryCacheGarbageCollector}. */
+  private interface GcRun {
+    void run() throws IOException, InterruptedException;
+  }
+
+  private static IdleTask createGcIdleTask(String displayName, Duration delay, GcRun gcRun) {
+    return new IdleTask() {
+      @Override
+      public String displayName() {
+        return displayName;
+      }
+
+      @Override
+      public Duration delay() {
+        return delay;
+      }
+
+      @Override
+      public void run() throws InterruptedException, IdleTaskException {
+        try {
+          gcRun.run();
+        } catch (IOException e) {
+          throw new IdleTaskException(e);
+        }
+      }
+    };
+  }
+
+  static Path entryLockPath(Path entryDir) {
+    return entryDir.replaceName(entryDir.getBaseName() + ENTRY_LOCK_SUFFIX);
+  }
+
+  /**
+   * Marks an entry as used by this process until the returned {@link EntryUse} is closed. The entry
+   * may have been removed before it was locked, so callers must check that it still exists.
+   *
+   * @return null if garbage collection is removing the entry
+   */
+  @Nullable
+  private EntryUse useEntry(Path entryDir) {
+    Path lockPath = entryLockPath(entryDir);
+    while (true) {
+      EntryLock entryLock;
+      synchronized (this) {
+        entryLock = entryLocks.computeIfAbsent(lockPath, unused -> new EntryLock());
+      }
+      synchronized (entryLock) {
+        if (entryLock.released) {
+          // Its last use ended or it couldn't be locked; it's no longer in the map.
+          continue;
+        }
+        if (entryLock.users == 0) {
+          try {
+            entryLock.lock = lockEntry(lockPath, LockMode.SHARED);
+          } catch (LockAlreadyHeldException e) {
+            removeEntryLock(lockPath, entryLock);
+            return null;
+          } catch (IOException e) {
+            // The cache may be read-only or on a filesystem without locking support. The entry is
+            // used without a lock, so this process doesn't keep garbage collection from removing
+            // it.
+          }
+        }
+        entryLock.users++;
+        return () -> releaseEntry(lockPath, entryLock);
+      }
+    }
+  }
+
+  /**
+   * Tries to lock the lock file of an entry. Garbage collection may delete a lock file while it
+   * holds it exclusively, so a lock acquired on a file opened before that is released and acquired
+   * again on the file now at the path.
+   *
+   * @throws LockAlreadyHeldException if another process holds a conflicting lock
+   * @throws IOException if the lock file is deleted on every attempt, or another error occurred
+   */
+  static FileSystemLock lockEntry(Path lockPath, LockMode mode) throws IOException {
+    for (int attempt = 0; attempt < MAX_ENTRY_LOCK_ATTEMPTS; attempt++) {
+      FileSystemLock lock = FileSystemLock.tryGet(lockPath, mode);
+      boolean deleted = true;
+      try {
+        deleted = lock.isLockFileDeleted();
+      } finally {
+        if (deleted) {
+          lock.close();
+        }
+      }
+      if (!deleted) {
+        return lock;
+      }
+    }
+    throw new IOException("lock file " + lockPath + " was deleted on every attempt to lock it");
+  }
+
+  private void releaseEntry(Path lockPath, EntryLock entryLock) throws IOException {
+    synchronized (entryLock) {
+      if (--entryLock.users > 0) {
+        return;
+      }
+      try {
+        if (entryLock.lock != null) {
+          entryLock.lock.close();
+        }
+      } finally {
+        removeEntryLock(lockPath, entryLock);
+      }
+    }
+  }
+
+  /** Must be called while holding the monitor of {@code entryLock}. */
+  private void removeEntryLock(Path lockPath, EntryLock entryLock) {
+    entryLock.released = true;
+    synchronized (this) {
+      entryLocks.remove(lockPath);
+    }
+  }
+
+  /**
+   * Like {@link #useEntry}, but returns null without creating a lock file if the entry doesn't
+   * exist.
+   */
+  @Nullable
+  private EntryUse useExistingEntry(String cacheKey, KeyType keyType) throws IOException {
+    Preconditions.checkState(isEnabled());
+    assertKeyIsValid(cacheKey, keyType);
+    if (!exists(cacheKey, keyType)) {
+      return null;
+    }
+    return useEntry(keyType.getCachePath(path).getChild(cacheKey));
   }
 
   /**
@@ -148,19 +389,24 @@ public class DownloadCache {
   public Path get(
       String cacheKey, Path targetPath, KeyType keyType, String canonicalId, boolean mayHardlink)
       throws IOException, InterruptedException {
-    Path cacheValue = findCacheValue(cacheKey, keyType, canonicalId);
-    if (cacheValue == null) {
-      return null;
-    }
+    try (EntryUse use = useExistingEntry(cacheKey, keyType)) {
+      if (use == null) {
+        return null;
+      }
+      Path cacheValue = findCacheValue(cacheKey, keyType, canonicalId);
+      if (cacheValue == null) {
+        return null;
+      }
 
-    targetPath.getParentDirectory().createDirectoryAndParents();
-    if (useHardlinks && mayHardlink) {
-      FileSystemUtils.createHardLink(targetPath, cacheValue);
-    } else {
-      FileSystemUtils.copyFile(cacheValue, targetPath);
-    }
+      targetPath.getParentDirectory().createDirectoryAndParents();
+      if (useHardlinks && mayHardlink) {
+        FileSystemUtils.createHardLink(targetPath, cacheValue);
+      } else {
+        FileSystemUtils.copyFile(cacheValue, targetPath);
+      }
 
-    return targetPath;
+      return targetPath;
+    }
   }
 
   /**
@@ -173,12 +419,17 @@ public class DownloadCache {
   @Nullable
   public byte[] getBytes(String cacheKey, KeyType keyType)
       throws IOException, InterruptedException {
-    Path cacheValue = findCacheValue(cacheKey, keyType, /* canonicalId= */ null);
-    if (cacheValue == null) {
-      return null;
-    }
+    try (EntryUse use = useExistingEntry(cacheKey, keyType)) {
+      if (use == null) {
+        return null;
+      }
+      Path cacheValue = findCacheValue(cacheKey, keyType, /* canonicalId= */ null);
+      if (cacheValue == null) {
+        return null;
+      }
 
-    return FileSystemUtils.readContent(cacheValue);
+      return FileSystemUtils.readContent(cacheValue);
+    }
   }
 
   @Nullable
@@ -194,6 +445,10 @@ public class DownloadCache {
     Path cacheEntry = keyType.getCachePath(path).getRelative(cacheKey);
     Path cacheValue = cacheEntry.getRelative(DEFAULT_CACHE_FILENAME);
 
+    if (!Strings.isNullOrEmpty(canonicalId) && !hasCanonicalId(cacheKey, keyType, canonicalId)) {
+      return null;
+    }
+
     try {
       assertFileChecksum(cacheKey, cacheValue, keyType);
     } catch (IOException e) {
@@ -206,14 +461,10 @@ public class DownloadCache {
               + " and try again.");
     }
 
-    if (!Strings.isNullOrEmpty(canonicalId)) {
-      if (!hasCanonicalId(cacheKey, keyType, canonicalId)) {
-        return null;
-      }
-    }
-
     try {
-      FileSystemUtils.touchFile(cacheValue);
+      // Unlike FileSystemUtils#touchFile, this doesn't recreate the file if it was deleted
+      // concurrently.
+      cacheValue.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
     } catch (IOException e) {
       // Ignore, because the cache might be on a read-only volume.
     }
@@ -245,13 +496,23 @@ public class DownloadCache {
     Path cacheEntry = keyType.getCachePath(path).getRelative(cacheKey);
     Path cacheValue = cacheEntry.getRelative(DEFAULT_CACHE_FILENAME);
     Path tmpName = cacheEntry.getRelative(TMP_PREFIX + UUID.randomUUID());
-    cacheEntry.createDirectoryAndParents();
-    fileWriter.writeTo(tmpName);
-    FileSystemUtils.renameToleratingConcurrentCreation(tmpName, cacheValue);
+    try (EntryUse use = useEntry(cacheEntry)) {
+      if (use == null) {
+        // Garbage collection is removing an old copy of the entry, so the value isn't cached this
+        // time.
+        return;
+      }
+      cacheEntry.createDirectoryAndParents();
+      fileWriter.writeTo(tmpName);
+      // Copying may preserve the mtime of the source, but the mtime of an entry is its last use.
+      tmpName.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
+      FileSystemUtils.renameToleratingConcurrentCreation(tmpName, cacheValue);
+      gcDue.add(path);
 
-    if (!Strings.isNullOrEmpty(canonicalId)) {
-      String idHash = hashCanonicalId(keyType, canonicalId);
-      FileSystemUtils.touchFile(cacheEntry.getRelative(ID_PREFIX + idHash));
+      if (!Strings.isNullOrEmpty(canonicalId)) {
+        String idHash = hashCanonicalId(keyType, canonicalId);
+        FileSystemUtils.touchFile(cacheEntry.getRelative(ID_PREFIX + idHash));
+      }
     }
   }
 
