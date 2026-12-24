@@ -25,6 +25,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.remote.chunking.ChunkingConfig;
 import com.google.devtools.build.lib.remote.common.BlobNotSplittableException;
+import com.google.devtools.build.lib.remote.common.CorruptDownloadException;
 import com.google.devtools.build.lib.remote.common.MaybePathBacked;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteCacheClient;
@@ -129,19 +130,19 @@ public class ChunkedBlobDownloader {
       throws IOException {
     long remainingSize = blobDigest.getSizeBytes();
     if (remainingSize < 0) {
-      throw new IOException(
+      throw new CorruptDownloadException(
           "Invalid SplitBlob response for %s: blob size is negative"
               .formatted(DigestUtil.toString(blobDigest)));
     }
     for (Digest chunkDigest : chunkDigests) {
       long chunkSize = chunkDigest.getSizeBytes();
       if (chunkSize <= 0) {
-        throw new IOException(
+        throw new CorruptDownloadException(
             "Invalid SplitBlob response for %s: chunk %s has non-positive size"
                 .formatted(DigestUtil.toString(blobDigest), DigestUtil.toString(chunkDigest)));
       }
       if (chunkSize > maxChunkSize) {
-        throw new IOException(
+        throw new CorruptDownloadException(
             "Invalid SplitBlob response for %s: chunk %s exceeds max chunk size %d"
                 .formatted(
                     DigestUtil.toString(blobDigest),
@@ -149,14 +150,14 @@ public class ChunkedBlobDownloader {
                     maxChunkSize));
       }
       if (chunkSize > remainingSize) {
-        throw new IOException(
+        throw new CorruptDownloadException(
             "Invalid SplitBlob response for %s: chunk sizes exceed blob size"
                 .formatted(DigestUtil.toString(blobDigest)));
       }
       remainingSize -= chunkSize;
     }
     if (remainingSize != 0) {
-      throw new IOException(
+      throw new CorruptDownloadException(
           "Invalid SplitBlob response for %s: chunk sizes do not match blob size"
               .formatted(DigestUtil.toString(blobDigest)));
     }

@@ -42,6 +42,12 @@ public final class CacheNotFoundException extends IOException {
     this.filename = filename;
   }
 
+  /** Creates an exception for a blob that may exist, but that the cache failed to provide. */
+  public CacheNotFoundException(Digest missingDigest, PathFragment execPath, IOException cause) {
+    this(missingDigest, execPath);
+    initCause(cause);
+  }
+
   // The exec path of the artifact that was not found in the cache if the missing cache entry
   // corresponds to one.
   public void setExecPath(PathFragment execPath) {
@@ -74,6 +80,10 @@ public final class CacheNotFoundException extends IOException {
     if (execPath != null || filename != null) {
       // Prefer filename over execPath as it contains strictly more information.
       message += " for " + (filename != null ? filename : execPath);
+    }
+    if (getCause() != null) {
+      // Not just the message, which some exceptions don't have.
+      message += " (" + getCause() + ")";
     }
     return message;
   }

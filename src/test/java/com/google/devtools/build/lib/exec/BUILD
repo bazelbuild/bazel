@@ -80,6 +80,8 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/exec:test_log_helper",
         "//src/main/java/com/google/devtools/build/lib/exec:test_xml_output_parser",
         "//src/main/java/com/google/devtools/build/lib/exec:test_xml_output_parser_exception",
+        "//src/main/java/com/google/devtools/build/lib/remote/common:bulk_transfer_exception",
+        "//src/main/java/com/google/devtools/build/lib/remote/common:cache_not_found_exception",
         "//src/main/java/com/google/devtools/build/lib/remote/options",
         "//src/main/java/com/google/devtools/build/lib/runtime:test_summary_options",
         "//src/main/java/com/google/devtools/build/lib/skyframe:tree_artifact_value",
@@ -121,6 +123,7 @@ java_library(
         "//third_party/java/testparameterinjector",
         "//third_party/java/truth",
         "//third_party/java/zstd_jni",
+        "@remoteapis//:build_bazel_remote_execution_v2_remote_execution_java_proto",
     ],
 )
 

@@ -13,7 +13,9 @@
 // limitations under the License.
 package com.google.devtools.build.lib.remote.zstd;
 
+import com.github.luben.zstd.ZstdIOException;
 import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
+import com.google.devtools.build.lib.remote.common.CorruptDownloadException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -56,7 +58,11 @@ public final class ZstdDecompressingOutputStream extends OutputStream {
   @Override
   public void write(byte[] b, int off, int len) throws IOException {
     inner = new ByteArrayInputStream(b, off, len);
-    zis.transferTo(out);
+    try {
+      zis.transferTo(out);
+    } catch (ZstdIOException e) {
+      throw new CorruptDownloadException("Failed to decompress: " + e.getMessage(), e);
+    }
   }
 
   @Override

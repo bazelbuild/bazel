@@ -79,12 +79,17 @@ abstract class AbstractHttpHandler<T extends HttpObject> extends SimpleChannelIn
     }
   }
 
-  protected static IOException failedDecodeException(HttpObject msg) {
+  protected IOException failedDecodeException(HttpObject msg) {
     Throwable cause = msg.decoderResult().cause();
     if (cause instanceof PrematureChannelClosureException) {
       return closedChannelException(cause);
     }
-    return new IOException("Failed to parse the HTTP response.", cause);
+    return invalidResponseException("Failed to parse the HTTP response.", cause);
+  }
+
+  /** Returns the exception for a response that isn't valid HTTP or can't be decompressed. */
+  protected IOException invalidResponseException(String message, Throwable cause) {
+    return new IOException(message, cause);
   }
 
   protected void addCredentialHeaders(HttpRequest request, URI uri) throws IOException {
@@ -149,9 +154,9 @@ abstract class AbstractHttpHandler<T extends HttpObject> extends SimpleChannelIn
     if (t instanceof PrematureChannelClosureException) {
       t = closedChannelException(t);
     } else if (t instanceof TooLongFrameException) {
-      t = new IOException("HTTP response too large", t);
+      t = invalidResponseException("HTTP response too large", t);
     } else if (t instanceof DecoderException) {
-      t = new IOException("Failed to decode the HTTP response.", t);
+      t = invalidResponseException("Failed to decode the HTTP response.", t);
     }
     failAndClose(t, ctx);
     ctx.fireExceptionCaught(t);

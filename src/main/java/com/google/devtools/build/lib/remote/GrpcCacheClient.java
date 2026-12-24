@@ -56,6 +56,7 @@ import com.google.devtools.build.lib.remote.RemoteRetrier.ProgressiveBackoff;
 import com.google.devtools.build.lib.remote.common.ActionKey;
 import com.google.devtools.build.lib.remote.common.BlobNotSplittableException;
 import com.google.devtools.build.lib.remote.common.CacheNotFoundException;
+import com.google.devtools.build.lib.remote.common.CorruptDownloadException;
 import com.google.devtools.build.lib.remote.common.MissingDigestsFinder;
 import com.google.devtools.build.lib.remote.common.OutputDigestMismatchException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
@@ -115,7 +116,7 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
 
     private void checkSize(int bytesToWrite) throws IOException {
       if (bytesToWrite > digest.getSizeBytes() - out.getCount()) {
-        throw new IOException(
+        throw new CorruptDownloadException(
             String.format(
                 "Received more bytes than expected for digest '%s/%d'. "
                     + "Server may have ignored read_offset.",
