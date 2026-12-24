@@ -13,8 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe;
 
-import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.packages.NoSuchTargetException;
@@ -26,18 +24,20 @@ import javax.annotation.Nullable;
  * A <i>transitive</i> target reference that, when built in skyframe, loads the entire transitive
  * closure of a target.
  *
- * <p>Use {@link #unsuccessfulTransitiveLoading(NestedSet, NoSuchTargetException)} if this or any of
- * its transitive values failed to load.
+ * <p>Use {@link #unsuccessfulTransitiveLoading(NoSuchTargetException)} if this or any of its
+ * transitive values failed to load.
  */
 @Immutable
 @ThreadSafe
 public sealed class TransitiveTargetValue implements SkyValue
     permits UnsuccessfulTransitiveTargetValue {
-  private final NestedSet<Label> transitiveTargets;
+  // Values without a direct loading error are shared so that they compare equal across
+  // evaluations.
+  private static final TransitiveTargetValue SUCCESSFUL = new TransitiveTargetValue();
+  private static final TransitiveTargetValue UNSUCCESSFUL_DEPENDENCY =
+      new UnsuccessfulTransitiveTargetValue(null);
 
-  private TransitiveTargetValue(NestedSet<Label> transitiveTargets) {
-    this.transitiveTargets = transitiveTargets;
-  }
+  private TransitiveTargetValue() {}
 
   /**
    * A value that represents an unsuccessful target loading.
@@ -53,11 +53,9 @@ public sealed class TransitiveTargetValue implements SkyValue
    */
   static final class UnsuccessfulTransitiveTargetValue extends TransitiveTargetValue {
 
-    private final NoSuchTargetException errorLoadingTarget;
+    @Nullable private final NoSuchTargetException errorLoadingTarget;
 
-    private UnsuccessfulTransitiveTargetValue(
-        NestedSet<Label> transitiveTargets, NoSuchTargetException errorLoadingTarget) {
-      super(transitiveTargets);
+    private UnsuccessfulTransitiveTargetValue(@Nullable NoSuchTargetException errorLoadingTarget) {
       this.errorLoadingTarget = errorLoadingTarget;
     }
 
@@ -74,17 +72,14 @@ public sealed class TransitiveTargetValue implements SkyValue
   }
 
   static TransitiveTargetValue unsuccessfulTransitiveLoading(
-      NestedSet<Label> transitiveTargets, @Nullable NoSuchTargetException errorLoadingTarget) {
-    return new UnsuccessfulTransitiveTargetValue(transitiveTargets, errorLoadingTarget);
+      @Nullable NoSuchTargetException errorLoadingTarget) {
+    return errorLoadingTarget == null
+        ? UNSUCCESSFUL_DEPENDENCY
+        : new UnsuccessfulTransitiveTargetValue(errorLoadingTarget);
   }
 
-  static TransitiveTargetValue successfulTransitiveLoading(NestedSet<Label> transitiveTargets) {
-    return new TransitiveTargetValue(transitiveTargets);
-  }
-
-  /** Returns the targets that were transitively loaded. */
-  public NestedSet<Label> getTransitiveTargets() {
-    return transitiveTargets;
+  static TransitiveTargetValue successfulTransitiveLoading() {
+    return SUCCESSFUL;
   }
 
   public boolean encounteredLoadingError() {

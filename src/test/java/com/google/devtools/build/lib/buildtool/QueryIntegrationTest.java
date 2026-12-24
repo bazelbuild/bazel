@@ -21,6 +21,7 @@ import static org.junit.Assert.fail;
 
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
+import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
 import com.google.devtools.build.lib.events.EventKind;
@@ -38,6 +39,7 @@ import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.In
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.skyframe.DefaultSyscallCache;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
+import com.google.devtools.build.lib.skyframe.TransitiveTargetKey;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.unix.UnixFileSystem;
 import com.google.devtools.build.lib.util.ExitCode;
@@ -50,6 +52,8 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.skyframe.NotifyingHelper;
+import com.google.devtools.build.skyframe.SkyframeGraphStatsEvent;
+import com.google.devtools.build.skyframe.SkyframeGraphStatsEvent.EvaluationStats;
 import com.google.devtools.build.skyframe.TrackingAwaiter;
 import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.protobuf.ExtensionRegistry;
@@ -1272,6 +1276,85 @@ public class QueryIntegrationTest extends BuildIntegrationTestCase {
     }
   }
 
+  @Test
+  public void buildFileEditWithUnchangedDeps_doesNotRecomputeDependentClosures()
+      throws Exception {
+    write(
+        "a/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "a", deps = ["//b"])
+        """);
+    write(
+        "b/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "b", deps = ["//c"])
+        """);
+    write(
+        "c/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "c")
+        """);
+    runQuery("deps(//a)");
+
+    var stats = new EvaluationStatsCollector();
+    getRuntimeWrapper().registerSubscriber(stats);
+    write(
+        "c/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "c", tags = ["edited"])
+        """);
+    runQuery("deps(//a)");
+
+    assertThat(stats.last.built()).containsEntry(SkyFunctions.PACKAGE, 1);
+    assertThat(stats.last.evaluated()).containsEntry(TransitiveTargetKey.NAME, 1);
+  }
+
+  @Test
+  public void newEdgeWithinClosure_doesNotRecomputeDependentClosures() throws Exception {
+    write(
+        "a/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "a", deps = ["//b", "//d"])
+        """);
+    write(
+        "b/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "b", deps = ["//c"])
+        """);
+    write(
+        "c/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "c")
+        """);
+    write(
+        "d/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "d")
+        """);
+    runQuery("deps(//a)");
+
+    var stats = new EvaluationStatsCollector();
+    getRuntimeWrapper().registerSubscriber(stats);
+    write(
+        "c/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "c", deps = ["//d"])
+        """);
+    runQuery("deps(//a)");
+
+    assertThat(stats.last.built()).containsEntry(SkyFunctions.PACKAGE, 1);
+    assertThat(stats.last.evaluated()).containsEntry(TransitiveTargetKey.NAME, 1);
+  }
+
   private QueryOutput getQueryResult(String queryString, String... flags) throws Exception {
     Collections.addAll(options, flags);
     setupOptions();
@@ -1376,5 +1459,22 @@ public class QueryIntegrationTest extends BuildIntegrationTestCase {
   Element getResultNode(Document xml, String ruleName) throws Exception {
     return (Element)
         Iterables.getOnlyElement(xpathSelect(xml, String.format("/query/*[@name='%s']", ruleName)));
+  }
+
+  private void runQuery(String query) throws Exception {
+    runtimeWrapper.resetOptions();
+    setupOptions();
+    runtimeWrapper.addOptions(query);
+    runtimeWrapper.newCommand(QueryCommand.class);
+    runtimeWrapper.executeCustomCommand();
+  }
+
+  private static final class EvaluationStatsCollector {
+    private EvaluationStats last;
+
+    @Subscribe
+    public void onSkyframeGraphStats(SkyframeGraphStatsEvent event) {
+      last = event.getEvaluationStats();
+    }
   }
 }

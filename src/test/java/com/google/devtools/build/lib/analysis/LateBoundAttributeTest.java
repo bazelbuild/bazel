@@ -20,12 +20,12 @@ import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.packages.Attribute;
 import com.google.devtools.build.lib.packages.Attribute.LateBoundDefault;
 import com.google.devtools.build.lib.packages.AttributeMap;
 import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.RuleClass;
+import com.google.devtools.build.lib.query2.common.QueryPreloadingTestCase;
 import com.google.devtools.build.lib.skyframe.TransitiveTargetKey;
 import com.google.devtools.build.lib.skyframe.TransitiveTargetValue;
 import com.google.devtools.build.skyframe.EvaluationContext;
@@ -203,10 +203,10 @@ public class LateBoundAttributeTest extends BuildViewTestCase {
      * Returns whether a path exists from the first given label to the second.
      */
     private boolean existsPath(Label from, Label to) throws Exception {
-      return from.equals(to) || visitTransitively(from).toList().contains(to);
+      return from.equals(to) || visitTransitively(from).contains(to);
     }
 
-    private NestedSet<Label> visitTransitively(Label label) throws InterruptedException {
+    private ImmutableSet<Label> visitTransitively(Label label) throws InterruptedException {
       SkyKey key = TransitiveTargetKey.of(label);
       EvaluationContext evaluationContext =
           EvaluationContext.newBuilder().setParallelism(5).setEventHandler(reporter).build();
@@ -217,7 +217,8 @@ public class LateBoundAttributeTest extends BuildViewTestCase {
       if (result.hasError() || hasTransitiveError) {
         throw new RuntimeException(result.getError().getException());
       }
-      return value.getTransitiveTargets();
+      return QueryPreloadingTestCase.getVisitedLabels(
+          ImmutableSet.of(label), getSkyframeExecutor());
     }
   }
 }
