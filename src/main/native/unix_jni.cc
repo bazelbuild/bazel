@@ -19,10 +19,12 @@
 #include <fcntl.h>
 #include <jni.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
@@ -31,6 +33,7 @@
 #include <unistd.h>
 #include <utime.h>
 
+#include <algorithm>
 #include <iterator>
 // Linting disabled for this line because for google code we could use
 // absl::Mutex but we cannot yet because Bazel doesn't depend on absl.
@@ -634,6 +637,146 @@ Java_com_google_devtools_build_lib_unix_NativePosixFiles_mkfifo(JNIEnv* env,
   RESTARTABLE(mkfifo(path_chars, mode), err);
   if (err == -1) {
     POST_EXCEPTION_FROM_ERRNO(env, errno, path_chars);
+  }
+}
+
+static void PostPipeException(JNIEnv* env, const char* function) {
+  PostException(env, "java/io/IOException",
+                std::string(function) + ": " + ErrorMessage(errno));
+}
+
+/*
+ * Class:     com.google.devtools.build.lib.unix.NativePosixPipe
+ * Method:    create
+ * Signature: ()[I
+ * Throws:    java.io.IOException
+ */
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_google_devtools_build_lib_unix_NativePosixPipe_create(JNIEnv* env,
+                                                               jclass clazz) {
+  int fds[2];
+  // Not pipe2(2), because macOS doesn't have it.
+  if (pipe(fds) == -1) {
+    PostPipeException(env, "pipe");
+    return nullptr;
+  }
+  if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) == -1 ||
+      fcntl(fds[1], F_SETFD, FD_CLOEXEC) == -1) {
+    PostPipeException(env, "fcntl");
+    close(fds[0]);
+    close(fds[1]);
+    return nullptr;
+  }
+  jint result[] = {fds[0], fds[1]};
+  jintArray array = env->NewIntArray(2);
+  if (array == nullptr) {
+    close(fds[0]);
+    close(fds[1]);
+    return nullptr;
+  }
+  env->SetIntArrayRegion(array, 0, 2, result);
+  return array;
+}
+
+/*
+ * Class:     com.google.devtools.build.lib.unix.NativePosixPipe
+ * Method:    createFifo
+ * Signature: (Ljava/lang/String;)I
+ * Throws:    java.io.IOException
+ */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_google_devtools_build_lib_unix_NativePosixPipe_createFifo(
+    JNIEnv* env, jclass clazz, jstring path) {
+  JStringLatin1Holder path_chars(env, path);
+  if (env->ExceptionOccurred()) {
+    return -1;
+  }
+  if (mkfifo(path_chars, 0600) == -1) {
+    PostPipeException(env, "mkfifo");
+    return -1;
+  }
+  // Without O_NONBLOCK, this would wait for the first writer. Reads only happen
+  // after poll(2), so it makes no difference for them.
+  int fd = open(path_chars, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd == -1) {
+    PostPipeException(env, "open");
+  }
+  return fd;
+}
+
+/*
+ * Class:     com.google.devtools.build.lib.unix.NativePosixPipe
+ * Method:    poll
+ * Signature: (II)Z
+ * Throws:    java.io.IOException
+ */
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_google_devtools_build_lib_unix_NativePosixPipe_poll(JNIEnv* env,
+                                                             jclass clazz,
+                                                             jint fd,
+                                                             jint wake_fd) {
+  struct pollfd fds[] = {{fd, POLLIN, 0}, {wake_fd, POLLIN, 0}};
+  int result;
+  RESTARTABLE(poll(fds, 2, -1), result);
+  if (result == -1) {
+    PostPipeException(env, "poll");
+    return JNI_FALSE;
+  }
+  return fds[1].revents != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+/*
+ * Class:     com.google.devtools.build.lib.unix.NativePosixPipe
+ * Method:    available
+ * Signature: (I)I
+ * Throws:    java.io.IOException
+ */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_google_devtools_build_lib_unix_NativePosixPipe_available(JNIEnv* env,
+                                                                  jclass clazz,
+                                                                  jint fd) {
+  int count;
+  if (ioctl(fd, FIONREAD, &count) == -1) {
+    PostPipeException(env, "ioctl");
+    return -1;
+  }
+  return count;
+}
+
+/*
+ * Class:     com.google.devtools.build.lib.unix.NativePosixPipe
+ * Method:    read
+ * Signature: (I[BII)I
+ * Throws:    java.io.IOException
+ */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_google_devtools_build_lib_unix_NativePosixPipe_read(
+    JNIEnv* env, jclass clazz, jint fd, jbyteArray buffer, jint offset,
+    jint length) {
+  jbyte bytes[8192];
+  ssize_t count;
+  RESTARTABLE(read(fd, bytes, std::min<size_t>(length, sizeof(bytes))), count);
+  if (count == -1) {
+    PostPipeException(env, "read");
+    return -1;
+  }
+  env->SetByteArrayRegion(buffer, offset, count, bytes);
+  return count;
+}
+
+/*
+ * Class:     com.google.devtools.build.lib.unix.NativePosixPipe
+ * Method:    close
+ * Signature: (I)V
+ * Throws:    java.io.IOException
+ */
+extern "C" JNIEXPORT void JNICALL
+Java_com_google_devtools_build_lib_unix_NativePosixPipe_close(JNIEnv* env,
+                                                              jclass clazz,
+                                                              jint fd) {
+  // Not restarted after EINTR, because the file descriptor may be reused then.
+  if (close(fd) == -1 && errno != EINTR) {
+    PostPipeException(env, "close");
   }
 }
 

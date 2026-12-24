@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.worker;
 
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.flogger.GoogleLogger;
@@ -22,6 +23,7 @@ import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
 import com.google.devtools.build.lib.sandbox.cgroups.VirtualCgroupFactory;
 import com.google.devtools.build.lib.shell.Subprocess;
 import com.google.devtools.build.lib.shell.SubprocessBuilder;
+import com.google.devtools.build.lib.shell.SubprocessBuilder.StreamAction;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest;
@@ -30,6 +32,10 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.GuardedBy;
 
@@ -60,6 +66,19 @@ class SingleplexWorker extends Worker {
   @GuardedBy("this")
   @Nullable
   private WorkerProtocolImpl workerProtocol;
+
+  /**
+   * Runs the blocking reads of the worker's output on a single thread, because a thread that waits
+   * in such a read can't be interrupted.
+   */
+  @GuardedBy("this")
+  @Nullable
+  private ExecutorService responseReader;
+
+  /** The response that is being read or that nobody has taken yet. */
+  @GuardedBy("this")
+  @Nullable
+  private CompletableFuture<WorkResponse> pendingResponse;
 
   private Subprocess process;
 
@@ -92,14 +111,30 @@ class SingleplexWorker extends Worker {
   protected Subprocess createProcess(ImmutableMap<String, String> clientEnv)
       throws IOException, UserExecException {
     ImmutableList<String> args = makeExecPathAbsolute(workerKey.getArgs());
-    Subprocess process = createProcessBuilder(args, clientEnv).start();
     if (cgroupFactory != null) {
       cgroup = cgroupFactory.create(workerId, ImmutableMap.of());
     }
-    if (cgroup != null && cgroup.exists()) {
-      cgroup.addProcess(process.getProcessId());
-    }
+    Subprocess process = createProcessBuilder(args, clientEnv).start();
+    addToCgroup(process);
     return process;
+  }
+
+  /** Moves the process into the cgroup of this worker, if any. If that fails, kills the process. */
+  protected void addToCgroup(Subprocess process) throws IOException {
+    if (cgroup == null || !cgroup.exists()) {
+      return;
+    }
+    try {
+      cgroup.addProcess(process.getProcessId());
+    } catch (IOException e) {
+      try (var _ = process.getInputStream();
+          var _ = process.getOutputStream()) {
+        process.destroyAndWait();
+      } catch (IOException e2) {
+        e.addSuppressed(e2);
+      }
+      throw e;
+    }
   }
 
   protected SubprocessBuilder createProcessBuilder(
@@ -107,6 +142,8 @@ class SingleplexWorker extends Worker {
     SubprocessBuilder processBuilder = new SubprocessBuilder(clientEnv);
     processBuilder.setArgv(argv);
     processBuilder.setWorkingDirectory(workDir.getPathFile());
+    // A child of the worker that outlives it must not keep us waiting for a response.
+    processBuilder.setStdout(StreamAction.STREAM_UNTIL_EXIT);
     processBuilder.setStderr(logFile.getPathFile());
     processBuilder.setEnv(workerKey.getEnv());
     return processBuilder;
@@ -134,6 +171,12 @@ class SingleplexWorker extends Worker {
     }
     synchronized (this) {
       if (workerProtocol == null) {
+        responseReader =
+            Executors.newSingleThreadExecutor(
+                Thread.ofPlatform()
+                    .daemon()
+                    .name("worker-response-reader-" + workerKey.getMnemonic() + "-" + workerId)
+                    .factory());
         workerProtocol =
             switch (workerKey.getProtocolFormat()) {
               case JSON -> new JsonWorkerProtocol(process.getOutputStream(), recordingInputStream);
@@ -180,33 +223,63 @@ class SingleplexWorker extends Worker {
 
   @Override
   WorkResponse getResponse(int requestId) throws IOException, InterruptedException {
-    recordingInputStream.startRecording(4096);
-    while (recordingInputStream.available() == 0) {
-      Thread.sleep(10);
-      if (!process.isAlive()) {
-        break;
+    CompletableFuture<WorkResponse> response;
+    synchronized (this) {
+      // If an earlier call was interrupted, its response is still outstanding. The worker answers
+      // in order, so that response has to be taken before the one to another request is read.
+      if (pendingResponse == null) {
+        recordingInputStream.startRecording(4096);
+        if (workerProtocol == null) {
+          throw new IOException("Worker has been destroyed.");
+        }
+        WorkerProtocolImpl protocol = workerProtocol;
+        CompletableFuture<WorkResponse> newResponse = new CompletableFuture<>();
+        responseReader.execute(() -> readResponse(protocol, newResponse));
+        pendingResponse = newResponse;
+      }
+      response = pendingResponse;
+    }
+    // Don't hold the lock while waiting, so that the worker can be destroyed.
+    WorkResponse result = waitForResponse(response);
+    synchronized (this) {
+      pendingResponse = null;
+    }
+    return result;
+  }
+
+  /** Reads one response. Only called on the {@link #responseReader} thread. */
+  private void readResponse(WorkerProtocolImpl protocol, CompletableFuture<WorkResponse> response) {
+    try {
+      response.complete(protocol.getResponse());
+    } catch (Throwable t) {
+      try {
+        // Collect the rest of the output for getRecordingStreamMessage() here, because no other
+        // thread may read from the stream.
+        recordingInputStream.readRemaining();
+      } finally {
+        response.completeExceptionally(t);
       }
     }
-    // We only want to synchronize on the getResponse() call, and not in the loop above to avoid
-    // locking this worker.
-    synchronized (this) {
-      if (workerProtocol == null) {
-        throw new IOException("Worker has been destroyed.");
-      }
-      return workerProtocol.getResponse();
+  }
+
+  /**
+   * Waits until the response has been read. Returns null if the worker closed its output or died
+   * without a response.
+   */
+  @Nullable
+  private static WorkResponse waitForResponse(CompletableFuture<WorkResponse> response)
+      throws IOException, InterruptedException {
+    try {
+      return response.get();
+    } catch (ExecutionException e) {
+      Throwables.throwIfInstanceOf(e.getCause(), IOException.class);
+      Throwables.throwIfUnchecked(e.getCause());
+      throw new IllegalStateException(e.getCause());
     }
   }
 
   @Override
   synchronized void destroy() {
-    if (workerProtocol != null) {
-      try {
-        workerProtocol.close();
-      } catch (IOException e) {
-        logger.atWarning().withCause(e).log("Caught IOException while closing worker protocol.");
-      }
-      workerProtocol = null;
-    }
     if (shutdownHook != null) {
       try {
         Runtime.getRuntime().removeShutdownHook(shutdownHook);
@@ -218,10 +291,27 @@ class SingleplexWorker extends Worker {
       wasDestroyed = true;
       process.destroyAndWait();
     }
+    if (workerProtocol != null) {
+      // Closing a stream can block while another thread reads from it. So leave that to the reader
+      // thread, which gets to it when its read has ended because the process is dead.
+      WorkerProtocolImpl protocol = workerProtocol;
+      responseReader.execute(() -> closeProtocol(protocol));
+      responseReader.shutdown();
+      workerProtocol = null;
+    }
     if (cgroupFactory != null) {
       cgroupFactory.remove(workerId);
     }
     status.setKilled();
+  }
+
+  private void closeProtocol(WorkerProtocolImpl protocol) {
+    // Not every protocol closes the stream it reads from.
+    try (var _ = recordingInputStream) {
+      protocol.close();
+    } catch (IOException e) {
+      logger.atWarning().withCause(e).log("Caught IOException while closing worker protocol.");
+    }
   }
 
   /** Returns true if this process is dead but we didn't deliberately kill it. */
@@ -239,7 +329,6 @@ class SingleplexWorker extends Worker {
 
   @Override
   String getRecordingStreamMessage() {
-    recordingInputStream.readRemaining();
     return recordingInputStream.getRecordedDataAsString();
   }
 

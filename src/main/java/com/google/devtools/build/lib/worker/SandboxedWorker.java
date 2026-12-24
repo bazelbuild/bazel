@@ -183,9 +183,7 @@ final class SandboxedWorker extends SingleplexWorker {
     // sandboxed children processes (pid 1, 2) into the cgroup. But we still need to move the
     // linux-sandbox process into the worker cgroup. On the other hand, without linux-sandbox, Blaze
     // needs to do this itself for the spawned worker process.
-    if (cgroup != null && cgroup.exists()) {
-      cgroup.addProcess(process.getProcessId());
-    }
+    addToCgroup(process);
     return process;
   }
 
