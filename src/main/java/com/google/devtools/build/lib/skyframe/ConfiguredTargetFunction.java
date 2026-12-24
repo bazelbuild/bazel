@@ -637,7 +637,8 @@ public final class ConfiguredTargetFunction implements SkyFunction {
                           new AnalysisFailedCause(
                               target.getLabel(),
                               configurationIdMessage(configuration),
-                              createDetailedExitCode(event.getMessage())))
+                              createDetailedExitCode(event.getMessage())
+                                  .withLocationIfAbsent(target.getLocation())))
                   .collect(toImmutableList()));
       throw new ConfiguredValueCreationException(
           ctgValue.getTarget(),

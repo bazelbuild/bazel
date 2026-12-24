@@ -1023,7 +1023,15 @@ function test_basic_json() {
   expect_log '"overallSuccess": *true'
 }
 
+# Fetches the external repositories that pkg:fails_to_build needs, so that a
+# later build has no fetch events. Those also have a "success" field.
+function fetch_repos_of_failing_target() {
+  bazel build --nobuild pkg:fails_to_build >& "$TEST_log" \
+    || fail "analysis failed"
+}
+
 function test_root_cause_early() {
+  fetch_repos_of_failing_target
   (bazel build --build_event_text_file=$TEST_log \
          pkg:fails_to_build && fail "build failure expected") || true
   # We expect precisely one action being reported (the failed one) and
@@ -1042,6 +1050,7 @@ function test_root_cause_early() {
 }
 
 function test_root_cause_before_target_summary() {
+  fetch_repos_of_failing_target
   (bazel build --experimental_bep_target_summary \
          --build_event_text_file=$TEST_log \
          pkg:fails_to_build && fail "build failure expected") || true
@@ -1736,6 +1745,179 @@ EOF
 
   expect_log "The Build Event Protocol upload failed"
   expect_log "HELLO_FROM_BINARY"
+}
+
+# Builds the given targets, which must fail, and logs the subject and location
+# from the failure detail of the BuildFinished event.
+function log_failure_subject_and_location() {
+  bazel build --build_event_text_file=bep.txt "$@" >& "$TEST_log" \
+    && fail "build succeeded"
+  sed -n '/^finished {/,/^}/p' bep.txt \
+    | grep -A 3 -E '^    (location \{|subject:)' > "$TEST_log" || true
+}
+
+function test_failure_detail_of_missing_package() {
+  mkdir -p failing
+  cat > failing/BUILD <<'EOF'
+filegroup(name = "ok")
+filegroup(name = "bad", srcs = ["//missing/pkg:lib"])
+filegroup(name = "top", srcs = [":bad"])
+EOF
+
+  log_failure_subject_and_location //missing/pkg:lib
+  expect_log 'subject: "missing/pkg"'
+
+  # The location is that of the target with the wrong dependency.
+  log_failure_subject_and_location //failing:top
+  expect_log 'subject: "missing/pkg"'
+  expect_log 'file: ".*/failing/BUILD"'
+  expect_log 'line: 2'
+}
+
+function test_failure_detail_of_missing_target() {
+  mkdir -p failing
+  cat > failing/BUILD <<'EOF'
+filegroup(name = "ok")
+filegroup(name = "bad", srcs = ["//pkg:nope"])
+filegroup(name = "top", srcs = [":bad"])
+EOF
+
+  log_failure_subject_and_location //pkg:nope
+  expect_log 'subject: "//pkg:nope"'
+
+  log_failure_subject_and_location //failing:top
+  expect_log 'subject: "//pkg:nope"'
+  expect_log 'file: ".*/failing/BUILD"'
+  expect_log 'line: 2'
+}
+
+function test_failure_detail_of_failing_rule() {
+  mkdir -p failing
+  cat > failing/defs.bzl <<'EOF'
+def _impl(ctx):
+    fail("not today")
+
+failing_rule = rule(implementation = _impl)
+EOF
+  cat > failing/BUILD <<'EOF'
+load(":defs.bzl", "failing_rule")
+
+failing_rule(name = "bad")
+
+filegroup(name = "top", srcs = [":bad"])
+EOF
+
+  # Names the target that failed, not the one that was requested.
+  log_failure_subject_and_location //failing:top
+  expect_log 'subject: "//failing:bad"'
+  expect_log 'file: ".*/failing/BUILD"'
+  expect_log 'line: 3'
+}
+
+function test_failure_detail_of_missing_toolchain() {
+  mkdir -p failing
+  cat > failing/defs.bzl <<'EOF'
+def _impl(ctx):
+    pass
+
+needs_toolchain = rule(
+    implementation = _impl,
+    toolchains = ["//failing:some_toolchain_type"],
+)
+EOF
+  cat > failing/BUILD <<'EOF'
+load(":defs.bzl", "needs_toolchain")
+
+toolchain_type(name = "some_toolchain_type")
+
+needs_toolchain(name = "bad")
+
+filegroup(name = "top", srcs = [":bad"])
+EOF
+
+  log_failure_subject_and_location //failing:top
+  expect_log 'subject: "//failing:some_toolchain_type"'
+  expect_log 'code: NO_MATCHING_TOOLCHAIN'
+  expect_log 'file: ".*/failing/BUILD"'
+  expect_log 'line: 5'
+}
+
+# Writes a target //failing:bad that needs a toolchain with the given
+# target_settings, and a target //failing:top that depends on it. The toolchain
+# is //failing:toolchain, which the build has to register.
+function write_toolchain_with_target_setting() {
+  mkdir -p failing
+  cat > failing/defs.bzl <<'EOF'
+def _impl(ctx):
+    return [platform_common.ToolchainInfo()]
+
+toolchain_impl = rule(implementation = _impl)
+
+needs_toolchain = rule(
+    implementation = _impl,
+    toolchains = ["//failing:toolchain_type"],
+)
+EOF
+  cat > failing/BUILD <<EOF
+load(":defs.bzl", "needs_toolchain", "toolchain_impl")
+
+toolchain_type(name = "toolchain_type")
+
+toolchain_impl(name = "impl")
+
+toolchain(
+    name = "toolchain",
+    target_settings = ["$1"],
+    toolchain = ":impl",
+    toolchain_type = ":toolchain_type",
+)
+
+needs_toolchain(name = "bad")
+
+filegroup(name = "top", srcs = [":bad"])
+EOF
+}
+
+# A dependency's toolchain error keeps the code of the error that it wraps.
+function test_failure_detail_of_toolchain_with_invalid_target_setting() {
+  write_toolchain_with_target_setting ":setting"
+  cat >> failing/BUILD <<'EOF'
+
+config_feature_flag(
+    name = "flag",
+    allowed_values = ["a", "b"],
+    default_value = "a",
+)
+
+config_setting(name = "setting", flag_values = {":flag": "b"})
+EOF
+
+  log_failure_subject_and_location //failing:top \
+    --extra_toolchains=//failing:toolchain \
+    --enforce_transitive_configs_for_config_feature_flag
+  expect_log 'subject: "//failing:bad"'
+  expect_log 'line: 14'
+  expect_log 'code: INVALID_CONFIGURATION'
+}
+
+function test_exit_code_of_toolchain_with_io_error() {
+  write_toolchain_with_target_setting "//broken:setting"
+  mkdir -p broken/unreadable
+  cat > broken/BUILD <<'EOF'
+filegroup(name = "files", srcs = glob(["**"]))
+
+config_setting(name = "setting", values = {"compilation_mode": "opt"})
+EOF
+  chmod 000 broken/unreadable
+  local exit_code=0
+  bazel build --build_event_text_file=bep.txt \
+    --extra_toolchains=//failing:toolchain //failing:top >& "$TEST_log" \
+    || exit_code=$?
+  chmod 755 broken/unreadable
+  # An infrastructure failure, as if //failing:bad was built directly.
+  assert_equals 36 "$exit_code"
+  cp bep.txt "$TEST_log"
+  expect_log 'code: GLOB_IO_EXCEPTION'
 }
 
 run_suite "Integration tests for the build event stream"

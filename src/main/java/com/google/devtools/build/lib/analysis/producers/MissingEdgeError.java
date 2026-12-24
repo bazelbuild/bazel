@@ -36,6 +36,7 @@ import com.google.devtools.build.lib.packages.RepositoryFetchException;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.TargetUtils;
 import javax.annotation.Nullable;
+import net.starlark.java.syntax.Location;
 
 /**
  * A dependency error caused by a missing {@link Package} or {@link Target}.
@@ -61,6 +62,7 @@ public final class MissingEdgeError {
       TransitiveDependencyState transitiveState,
       ExtendedEventHandler listener) {
     Target from = fromNode.getTarget();
+    @Nullable Location location = TargetUtils.getLocationMaybe(from);
 
     if (cause instanceof RepositoryFetchException) {
       Label repositoryLabel;
@@ -74,10 +76,11 @@ public final class MissingEdgeError {
         repositoryLabel = label;
       }
       transitiveState.addTransitiveCause(
-          new LoadingFailedCause(repositoryLabel, cause.getDetailedExitCode()));
+          new LoadingFailedCause(
+              repositoryLabel, cause.getDetailedExitCode().withLocationIfAbsent(location)));
       listener.handle(
           Event.error(
-              TargetUtils.getLocationMaybe(from),
+              location,
               String.format(
                   "%s depends on %s in repository %s which failed to fetch. %s",
                   from.getLabel(), label, label.getRepository(), cause.getMessage())));
@@ -91,12 +94,15 @@ public final class MissingEdgeError {
           AnalysisRootCauseEvent.withConfigurationValue(configuration, label, cause.getMessage()));
       transitiveState.addTransitiveCause(
           new AnalysisFailedCause(
-              label, configurationIdMessage(configuration), cause.getDetailedExitCode()));
+              label,
+              configurationIdMessage(configuration),
+              cause.getDetailedExitCode().withLocationIfAbsent(location)));
     } else if (cause instanceof NoSuchTargetException) {
       // If the child target was present, it already has an associated LoadingFailedCause.
       if (!((NoSuchTargetException) cause).hasTarget()) {
         transitiveState.addTransitiveCause(
-            new LoadingFailedCause(label, cause.getDetailedExitCode()));
+            new LoadingFailedCause(
+                label, cause.getDetailedExitCode().withLocationIfAbsent(location)));
       }
     }
 
@@ -109,7 +115,7 @@ public final class MissingEdgeError {
     } else {
       message = TargetUtils.formatMissingEdge(from, label, cause, kind.getAttribute());
     }
-    listener.handle(Event.error(TargetUtils.getLocationMaybe(from), message));
+    listener.handle(Event.error(location, message));
   }
 
   @Override
