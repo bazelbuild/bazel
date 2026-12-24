@@ -99,6 +99,11 @@ public abstract class DirtyBuildingState {
   @Nullable
   public abstract GroupedDeps getLastBuildDirectDeps() throws InterruptedException;
 
+  /** Returns all saved deps in group order. Requires {@link #isIncremental} to be true. */
+  Iterable<SkyKey> getLastBuildDirectDepsAsIterable() throws InterruptedException {
+    return getLastBuildDirectDeps().getAllElementsAsIterable();
+  }
+
   /**
    * The number of groups of the dependencies requested last time when the node was built, or {@code
    * 0} if on its initial build.

@@ -94,6 +94,29 @@ public class IncrementalInMemoryNodeEntryTest extends InMemoryNodeEntryTest<IntV
   }
 
   @Test
+  public void changePruningReadsAllDepsWithoutAdvancingToNextGroup() throws InterruptedException {
+    var entry = (IncrementalInMemoryNodeEntry) createEntry();
+    var all = ImmutableList.of(key("a"), key("b"), key("c"));
+    var first = all.subList(0, 2);
+    var last = all.getLast();
+    entry.addReverseDepAndCheckIfDone(null);
+    entry.markRebuilding();
+    entry.addTemporaryDirectDepGroup(first);
+    entry.addSingletonTemporaryDirectDep(last);
+    for (SkyKey dep : all) {
+      entry.signalDep(initialVersion, dep);
+    }
+    setValue(entry, new IntegerValue(1), /* errorInfo= */ null, initialVersion);
+    entry.markDirty(DirtyType.DIRTY);
+
+    assertThat(entry.lastBuildDepsIfChangePrunable()).containsExactlyElementsIn(all).inOrder();
+    entry.addReverseDepAndCheckIfDone(null);
+    assertThat(entry.getNextDirtyDirectDeps()).containsExactlyElementsIn(first).inOrder();
+    assertThat(entry.lastBuildDepsIfChangePrunable()).containsExactlyElementsIn(all).inOrder();
+    assertThat(entry.getNextDirtyDirectDeps()).containsExactly(last);
+  }
+
+  @Test
   public void changedLifecycle() throws InterruptedException {
     InMemoryNodeEntry entry = createEntry();
     entry.addReverseDepAndCheckIfDone(null); // Start evaluation.
