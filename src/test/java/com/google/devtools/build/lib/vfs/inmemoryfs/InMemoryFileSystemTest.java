@@ -18,12 +18,15 @@ import static com.google.common.truth.Truth.assertWithMessage;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
 import com.google.devtools.build.lib.clock.BlazeClock;
+import com.google.devtools.build.lib.testutil.ManualClock;
 import com.google.devtools.build.lib.testutil.TestThread;
 import com.google.devtools.build.lib.testutil.TestThread.TestRunnable;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -66,6 +69,64 @@ public final class InMemoryFileSystemTest extends SymlinkAwareFileSystemTest {
     try (OutputStream out = path.getOutputStream()) {
       out.write(data.getBytes(Charset.defaultCharset()));
     }
+  }
+
+  @Test
+  public void snapshot_materializesOnlyOpenedFiles() throws Exception {
+    var mountClock = new ManualClock();
+    long mountTime = mountClock.currentTimeMillis() * 1_000_000;
+    var fs = new InMemoryFileSystem(mountClock, DigestHashFunction.SHA256);
+    var file = new FileSystemSnapshot.RegularFile(new byte[] {1}, 42, false);
+    var headers = ImmutableMap.<String, FileSystemSnapshot>builder();
+    for (int i = 0; i < 1024; i++) {
+      headers.put("header" + i, file);
+    }
+    var nested = new FileSystemSnapshot.Directory(headers.buildOrThrow());
+    var tree =
+        new FileSystemSnapshot.Directory(
+            ImmutableMap.of(
+                "dir",
+                nested,
+                "link",
+                new FileSystemSnapshot.Symlink(PathFragment.create("dir/header0"))));
+    var files = new AtomicInteger();
+    InMemoryFileSystem.FileFactory factory =
+        (entry, clock, time) -> {
+          assertThat(time).isEqualTo(mountTime);
+          files.incrementAndGet();
+          return new InMemoryFileInfo(clock);
+        };
+    var first = fs.getPath("/first");
+    var second = fs.getPath("/second");
+    fs.installDirectory(first.asFragment(), tree, factory);
+    fs.installDirectory(second.asFragment(), tree, factory);
+    mountClock.advanceMillis(1000);
+
+    assertThat(fs.readdirNoFollow(first.asFragment()))
+        .containsExactly(
+            new Dirent("dir", Dirent.Type.DIRECTORY), new Dirent("link", Dirent.Type.SYMLINK));
+    var dir = first.getChild("dir");
+    assertThat(dir.stat().getLastModifiedTimeNanos()).isEqualTo(mountTime);
+    assertThat(dir.getChild("absent").exists()).isFalse();
+    var listing = fs.readdirNoFollow(dir.asFragment());
+    assertThat(listing).hasSize(1024);
+    assertThat(files.get()).isEqualTo(0);
+
+    var id = first.getChild("link").stat().getNodeId();
+    assertThat(fs.readdirNoFollow(dir.asFragment())).containsExactlyElementsIn(listing).inOrder();
+    var renamed = dir.getChild("renamed");
+    dir.getChild("header0").renameTo(renamed);
+    assertThat(renamed.stat().getNodeId()).isEqualTo(id);
+    assertThat(first.getChild("link").exists()).isFalse();
+    assertThat(files.get()).isEqualTo(1);
+
+    assertThat(second.getChild("link").stat().getNodeId()).isNotEqualTo(id);
+    assertThat(files.get()).isEqualTo(2);
+    fs.discardTree(first.asFragment());
+    fs.discardTree(second.asFragment());
+    assertThat(first.exists()).isFalse();
+    assertThat(second.exists()).isFalse();
+    assertThat(files.get()).isEqualTo(2);
   }
 
   @Test

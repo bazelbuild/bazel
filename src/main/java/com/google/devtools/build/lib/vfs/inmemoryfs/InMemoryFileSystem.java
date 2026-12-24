@@ -23,6 +23,7 @@ import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.clock.JavaClock;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
@@ -498,14 +499,12 @@ public class InMemoryFileSystem extends FileSystem {
 
   @Override
   public boolean createDirectory(PathFragment path) throws IOException {
-    return createDirectory(path, /* expectedChildCount= */ 0);
+    return createDirectory(path, /* root= */ null);
   }
 
-  /**
-   * Like {@link #createDirectory(PathFragment)}, but if the directory is created, presizes its
-   * entry map for that number of children.
-   */
-  public boolean createDirectory(PathFragment path, int expectedChildCount) throws IOException {
+  // A supplied subtree must never merge with or overwrite an existing directory.
+  private boolean createDirectory(PathFragment path, @Nullable InMemoryDirectoryInfo root)
+      throws IOException {
     if (isRootDirectory(path)) {
       throw Errno.EACCES.exception(path);
     }
@@ -517,17 +516,36 @@ public class InMemoryFileSystem extends FileSystem {
       InMemoryDirectoryInfo parent = getDirectory(parentDir);
       InMemoryContentInfo child = parent.getChild(name);
       if (child != null) { // already exists
-        if (!child.isDirectory()) {
+        if (root != null || !child.isDirectory()) {
           throw Errno.EEXIST.exception(path);
         }
         return false;
       }
-      error = insert(parent, name, new InMemoryDirectoryInfo(clock, expectedChildCount));
+      error = insert(parent, name, root != null ? root : new InMemoryDirectoryInfo(clock));
     }
     if (error != null) {
       throw error.exception(path);
     }
     return true;
+  }
+
+  sealed interface DirectoryEntry permits InMemoryContentInfo, FileSystemSnapshot {}
+
+  @FunctionalInterface
+  protected interface FileFactory {
+    /** Called under the filesystem monitor. Returns a fresh inode with the given creation time. */
+    FileInfo create(FileSystemSnapshot.RegularFile file, Clock clock, long mountTimeNanos);
+  }
+
+  /**
+   * Mounts a snapshot at an absent path, instantiating descendants as they are looked up or
+   * modified. The caller must validate child names and symlink targets before mounting.
+   */
+  protected final void installDirectory(
+      PathFragment path, FileSystemSnapshot.Directory tree, FileFactory files) throws IOException {
+    var mount =
+        new InMemoryDirectoryInfo.Mount(clock, clock.currentTimeMillis() * 1_000_000, files);
+    createDirectory(path, new InMemoryDirectoryInfo(tree, mount));
   }
 
   @Override
@@ -578,11 +596,51 @@ public class InMemoryFileSystem extends FileSystem {
       throw Errno.EACCES.exception(path);
     }
 
-    return new ArrayList<>(dirInfo.getAllChildren());
+    return new ArrayList<>(dirInfo.getAllChildren().keySet());
+  }
+
+  /** Lists entry types without materializing the children of a mounted directory. */
+  protected final synchronized Collection<Dirent> readdirNoFollow(PathFragment path)
+      throws IOException {
+    InMemoryDirectoryInfo dirInfo = getDirectory(path);
+    if (!dirInfo.isReadable()) {
+      throw Errno.EACCES.exception(path);
+    }
+    // The entries already carry their types; avoid walking from the root for each child.
+    var children = dirInfo.getAllChildren();
+    List<Dirent> result = new ArrayList<>(children.size());
+    for (var entry : children.entrySet()) {
+      String child = entry.getKey();
+      if (child.equals(".") || child.equals("..")) {
+        continue;
+      }
+      if (!dirInfo.isExecutable()) {
+        throw Errno.EACCES.exception(path.getChild(child));
+      }
+      var type =
+          switch (entry.getValue()) {
+            case InMemoryContentInfo inode -> direntFromStat(inode);
+            case FileSystemSnapshot stored -> stored.type();
+          };
+      result.add(new Dirent(child, type));
+    }
+    return result;
   }
 
   @Override
   public boolean delete(PathFragment path) throws IOException {
+    return unlinkChild(path, /* requireEmpty= */ true);
+  }
+
+  /**
+   * Drops a subtree owned by this filesystem. Does not visit its descendants. Callers must own the
+   * subtree, since descendants need not be readable or writable.
+   */
+  protected final void discardTree(PathFragment path) throws IOException {
+    unlinkChild(path, /* requireEmpty= */ false);
+  }
+
+  private boolean unlinkChild(PathFragment path, boolean requireEmpty) throws IOException {
     if (isRootDirectory(path)) {
       throw Errno.EBUSY.exception(path);
     }
@@ -594,7 +652,7 @@ public class InMemoryFileSystem extends FileSystem {
           if (child == null) {
             return false;
           }
-          if (child.isDirectory() && child.getSize() > 0) {
+          if (requireEmpty && child.isDirectory() && child.getSize() > 0) {
             throw Errno.ENOTEMPTY.exception(path);
           }
           unlink(parent, baseNameOrWindowsDrive(path), path);

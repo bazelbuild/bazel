@@ -31,6 +31,10 @@ public abstract class FileInfo extends InMemoryContentInfo {
     super(clock);
   }
 
+  protected FileInfo(Clock clock, int permissions, long creationTimeNanos) {
+    super(clock, permissions, creationTimeNanos);
+  }
+
   @Override
   public boolean isDirectory() {
     return false;
