@@ -214,6 +214,102 @@ class BazelWindowsTest(test_base.TestBase):
 
     self.RunBazel(['--batch', 'fetch', '--repo=@env_test'], env_add=env)
 
+  def testRepoEnvironmentVariableNamesAreCaseInsensitive(self):
+    self.ScratchFile('BUILD')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'my_repo = use_repo_rule("//:repo.bzl", "my_repo")',
+            'my_repo(name = "env_test")',
+        ],
+    )
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _my_repo_impl(repository_ctx):',
+            '  repository_ctx.file("env.bat", "@echo environ=%TempDir%\\n")',
+            '  print(repository_ctx.execute(["./env.bat"]).stdout.strip())',
+            '  print("getenv=%s" % repository_ctx.getenv("MYVAR"))',
+            '  repository_ctx.file("BUILD")',
+            '',
+            'my_repo = repository_rule(_my_repo_impl, environ = ["TempDir"])',
+        ],
+    )
+
+    # The client forwards TempDir as TEMPDIR.
+    _, _, stderr = self.RunBazel(
+        ['fetch', '--repo=@env_test'],
+        env_add={'TempDir': 'a', 'MyVar': 'x'},
+    )
+    self.assertIn('environ=a', '\n'.join(stderr))
+    self.assertIn('getenv=x', '\n'.join(stderr))
+
+    _, _, stderr = self.RunBazel(
+        ['fetch', '--repo=@env_test'],
+        env_add={'TempDir': 'b', 'MyVar': 'x'},
+    )
+    self.assertIn('environ=b', '\n'.join(stderr))
+
+    _, _, stderr = self.RunBazel(
+        ['fetch', '--repo=@env_test'],
+        env_add={'TempDir': 'b', 'MyVar': 'y'},
+    )
+    self.assertIn('getenv=y', '\n'.join(stderr))
+
+  def testStrictRepoEnvKeepsPathExtInAnyCase(self):
+    self.ScratchFile('BUILD')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'my_repo = use_repo_rule("//:repo.bzl", "my_repo")',
+            'my_repo(name = "env_test")',
+        ],
+    )
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _my_repo_impl(repository_ctx):',
+            '  print("PATHEXT=%s" % repository_ctx.getenv("PATHEXT"))',
+            '  repository_ctx.file("BUILD")',
+            '',
+            'my_repo = repository_rule(_my_repo_impl)',
+        ],
+    )
+
+    _, _, stderr = self.RunBazel(
+        ['fetch', '--experimental_strict_repo_env', '--repo=@env_test'],
+        env_add={'PathExt': '.COM;.EXE;.BAT;.CMD'},
+    )
+    self.assertIn('PATHEXT=.COM;.EXE;.BAT;.CMD', '\n'.join(stderr))
+
+  def testActionEnvironmentVariableNamesAreCaseInsensitive(self):
+    self.ScratchFile('MODULE.bazel')
+    self.ScratchFile(
+        'BUILD',
+        [
+            'genrule(',
+            '    name = "x",',
+            '    outs = ["x.txt"],',
+            '    cmd_bat = "echo %TEMPDIR%> $@",',
+            ')',
+        ],
+    )
+    _, stdout, _ = self.RunBazel(['info', 'bazel-bin'])
+    output = os.path.join(stdout[0], 'x.txt')
+
+    # The client forwards TempDir as TEMPDIR.
+    self.RunBazel(
+        ['build', '--action_env=TempDir', '//:x'], env_add={'TempDir': 'a'}
+    )
+    with open(output, 'r') as f:
+      self.assertEqual(f.read().strip(), 'a')
+
+    self.RunBazel(
+        ['build', '--action_env=TempDir', '//:x'], env_add={'TempDir': 'b'}
+    )
+    with open(output, 'r') as f:
+      self.assertEqual(f.read().strip(), 'b')
+
   def testRunPowershellInAction(self):
     self.ScratchFile('BUILD', [
         'load(":execute.bzl", "run_powershell")',
