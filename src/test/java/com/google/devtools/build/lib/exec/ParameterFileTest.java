@@ -42,6 +42,37 @@ public class ParameterFileTest extends FoundationTestCase {
   }
 
   @Test
+  public void writeGccAndWindows() throws Exception {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ParameterFile.writeParameterFile(
+        out,
+        ImmutableList.of(
+            "--",
+            "clang++",
+            "-Ipublic headers",
+            "-DMSG=\"it's OK\"",
+            "C:\\SDK\\",
+            "\\\\host",
+            "a\\\\\"b",
+            "'",
+            ""),
+        ParameterFileType.GCC_AND_WINDOWS);
+    assertThat(out.toString(StandardCharsets.UTF_8))
+        .isEqualTo(
+            """
+            --
+            clang++
+            "-Ipublic headers"
+            "-DMSG=\\"it's OK\\""
+            "C:"\\\\"SDK"\\\\""
+            ""\\\\""\\\\"host"
+            "a"\\\\""\\\\"\\\"b"
+            "'"
+            ""
+            """);
+  }
+
+  @Test
   public void testWriteAscii() throws Exception {
     assertThat(writeContent(StandardCharsets.ISO_8859_1, ImmutableList.of("--foo", "--bar")))
         .containsExactly("--foo", "--bar");

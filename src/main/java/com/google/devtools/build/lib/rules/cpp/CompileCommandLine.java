@@ -21,6 +21,7 @@ import com.google.devtools.build.lib.actions.AbstractCommandLine;
 import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.actions.CommandLineExpansionException;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
+import com.google.devtools.build.lib.actions.ParameterFile.ParameterFileType;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.rules.cpp.CcToolchainFeatures.ExpansionException;
 import com.google.devtools.build.lib.rules.cpp.CcToolchainFeatures.FeatureConfiguration;
@@ -95,6 +96,19 @@ public final class CompileCommandLine {
     // second: The compiler options.
     commandLine.addAll(compilerOptions);
     return commandLine;
+  }
+
+  ParameterFileType getParameterFileType() {
+    if (featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES)) {
+      return featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_SINGLE_LINE_COMPILER_PARAM_FILE)
+          ? ParameterFileType.WINDOWS_SINGLE_LINE
+          : ParameterFileType.WINDOWS;
+    }
+    // clang-scan-deps expands the entire @file using the execution host's quoting, even
+    // when the compiler after `--` uses GNU quoting.
+    return actionName.equals(CppActionNames.CPP_MODULE_DEPS_SCANNING)
+        ? ParameterFileType.GCC_AND_WINDOWS
+        : ParameterFileType.GCC_QUOTED;
   }
 
   /**

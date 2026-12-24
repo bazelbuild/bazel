@@ -1097,6 +1097,57 @@ public class CcCommonTest extends BuildViewTestCase {
   }
 
   @Test
+  public void moduleScanParameterFileQuoting() throws Exception {
+    CppCompileAction scan =
+        getModuleScanAction(CppRuleClasses.CPP_MODULES, CppRuleClasses.COMPILER_PARAM_FILE);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    scan.getArgumentsForExecute(PathMapper.NOOP).paramFileActionInput().writeTo(out);
+    assertThat(out.toString(UTF_8).lines().toList()).contains("\"a/source with spaces.cc\"");
+    Args args = (Args) scan.getStarlarkArgs().get(0);
+    assertThat(args.getParamFileInfo().getFileType()).isEqualTo(ParameterFileType.GCC_AND_WINDOWS);
+  }
+
+  @Test
+  public void moduleScanRespectsWindowsSingleLineQuoting() throws Exception {
+    CppCompileAction scan =
+        getModuleScanAction(
+            CppRuleClasses.CPP_MODULES,
+            CppRuleClasses.COMPILER_PARAM_FILE,
+            CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES,
+            CppRuleClasses.WINDOWS_SINGLE_LINE_COMPILER_PARAM_FILE);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    scan.getArgumentsForExecute(PathMapper.NOOP).paramFileActionInput().writeTo(out);
+    assertThat(out.toString(UTF_8)).isEqualTo("-- clang++ \"a/source with spaces.cc\"\n");
+  }
+
+  private CppCompileAction getModuleScanAction(String... features) throws Exception {
+    AnalysisMock.get()
+        .ccSupport()
+        .setupCcToolchainConfig(
+            mockToolsConfig,
+            CcToolchainConfig.builder()
+                .withFeatures(features)
+                .withActionConfigs(CppActionNames.CPP_MODULE_DEPS_SCANNING));
+    scratch.file(
+        "a/BUILD",
+        """
+        load("@rules_cc//cc:cc_library.bzl", "cc_library")
+        cc_library(name = "foo", srcs = ["source with spaces.cc"], features = ["cpp_modules"])
+        """);
+    useConfiguration(
+        "--platforms=" + TestConstants.PLATFORM_LABEL,
+        "--experimental_cpp_modules",
+        "--experimental_use_cpp_compile_action_args_params_file");
+
+    RuleConfiguredTarget library = (RuleConfiguredTarget) getConfiguredTarget("//a:foo");
+    return (CppCompileAction)
+        library.getActions().stream()
+            .filter(action -> action.getMnemonic().equals("CppDepsScanning"))
+            .findFirst()
+            .orElseThrow();
+  }
+
+  @Test
   public void testCompilationParameterFileQuotingAffectsActionKey() throws Exception {
     assertCompilationParameterFileQuoting(
         CppRuleClasses.COMPILER_PARAM_FILE, /* windowsQuoting= */ true);

@@ -135,6 +135,12 @@ _FEATURE_NAMES = struct(
 _cpp_modules_feature = feature(
     name = _FEATURE_NAMES.cpp_modules,
     enabled = False,
+    flag_sets = [
+        flag_set(
+            actions = [ACTION_NAMES.cpp_module_deps_scanning],
+            flag_groups = [flag_group(flags = ["--", "clang++", "%{source_file}"])],
+        ),
+    ],
 )
 
 _no_copts_tokenization_feature = feature(name = _FEATURE_NAMES.no_copts_tokenization)

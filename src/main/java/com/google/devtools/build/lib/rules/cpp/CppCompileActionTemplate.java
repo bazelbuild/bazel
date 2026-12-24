@@ -217,7 +217,7 @@ public final class CppCompileActionTemplate extends ActionKeyComputer
           cppCompileActionBuilder.getExecutionInfo(),
           CppCompileAction.computeCommandLineKey(
               commandLine.getCompilerOptions(/* overwrittenVariables= */ null, PathMapper.NOOP)),
-          CppCompileAction.getParameterFileType(cppCompileActionBuilder.getFeatureConfiguration()),
+          commandLine.getParameterFileType(),
           cppCompileActionBuilder.getCcCompilationContext().getDeclaredIncludeSrcs(),
           mandatoryInputs,
           mandatoryInputs,
