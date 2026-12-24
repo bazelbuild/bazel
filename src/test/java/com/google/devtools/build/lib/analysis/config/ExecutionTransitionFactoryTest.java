@@ -300,6 +300,9 @@ public class ExecutionTransitionFactoryTest extends BuildViewTestCase {
             // A rare (only?) case of a flag named "--experimental_..." that isn't
             // actually experimental.
             .filter(o -> !o.getKey().equals("experimental_deps_ok"))
+            // This only chooses the format of coverage data, which the exec configuration never
+            // collects.
+            .filter(o -> !o.getKey().equals("experimental_use_llvm_covmap"))
             .collect(toImmutableMap(Map.Entry::getKey, Map.Entry::getValue));
 
     // Verify all "--experimental_*" options also have the EXPERIMENTAL metadata tag.
@@ -349,6 +352,24 @@ public class ExecutionTransitionFactoryTest extends BuildViewTestCase {
     }
 
     assertThat(unpreservedOptions.build()).isEmpty();
+  }
+
+  @Test
+  @TestParameters({"{flag: '--experimental_use_llvm_covmap'}"})
+  public void coverageFormat_sameExecConfiguration(String flag) throws Exception {
+    useConfiguration("--collect_code_coverage");
+    BuildOptions withoutFlag = execOptionsOfTarget();
+
+    useConfiguration("--collect_code_coverage", flag);
+
+    assertThat(execOptionsOfTarget()).isEqualTo(withoutFlag);
+  }
+
+  private BuildOptions execOptionsOfTarget() throws Exception {
+    PatchTransition transition = getExecTransition(EXECUTION_PLATFORM);
+    return transition.patch(
+        new BuildOptionsView(targetConfig.getOptions(), transition.requiresOptionFragments()),
+        reporter);
   }
 
   @Test
