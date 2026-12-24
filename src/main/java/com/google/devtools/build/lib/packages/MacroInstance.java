@@ -313,14 +313,42 @@ public final class MacroInstance extends RuleOrMacroInstance {
         continue;
       }
       Object value = getAttr(name, type);
-      visitAttributeLabels(value, type, attribute, consumer);
+      visitAttributeLabels(
+          value, type, attribute, consumer, /* includeKeys= */ false, /* includeValues= */ true);
+    }
+  }
+
+  /**
+   * Visits the condition labels of every {@code select()} given to a non-implicit attribute, of any
+   * type. The {@code //conditions:default} key is skipped.
+   *
+   * <p>Like {@link #visitExplicitAttributeLabels}, this is used to decide whether the caller
+   * delegated a visibility privilege to us, here on a {@code config_setting}.
+   */
+  public void visitExplicitSelectKeys(Consumer<Label> consumer) {
+    for (Attribute attribute : macroClass.getAttributeProvider().getAttributes()) {
+      String name = attribute.getName();
+      if (name.startsWith("_")) {
+        continue;
+      }
+      Type<?> type = attribute.getType();
+      Object value = getAttr(name, type);
+      if (value instanceof SelectorList) {
+        visitAttributeLabels(
+            value, type, attribute, consumer, /* includeKeys= */ true, /* includeValues= */ false);
+      }
     }
   }
 
   // Separate method needed to satisfy type system w.r.t. Type<T>.
   // `value` is either a T or SelectorList<T>.
   private <T> void visitAttributeLabels(
-      Object value, Type<T> type, Attribute attribute, Consumer<Label> consumer) {
+      Object value,
+      Type<T> type,
+      Attribute attribute,
+      Consumer<Label> consumer,
+      boolean includeKeys,
+      boolean includeValues) {
     if (value == null) {
       return;
     }
@@ -336,8 +364,8 @@ public final class MacroInstance extends RuleOrMacroInstance {
           type,
           visitor,
           /* rule= */ null, // safe because late-bound defaults aren't a thing for macros
-          /* includeKeys= */ false,
-          /* includeValues= */ true);
+          includeKeys,
+          includeValues);
     } else {
       T castValue = type.cast(value);
       type.visitLabels(visitor, castValue, attribute);

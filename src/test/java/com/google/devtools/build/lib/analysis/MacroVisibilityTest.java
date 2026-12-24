@@ -591,6 +591,153 @@ public final class MacroVisibilityTest extends BuildViewTestCase {
   }
 
   /**
+   * Creates {@code //common} with a {@code simple_rule} {@code vis_to_pkg}, visible to {@code
+   * //pkg}, and {@code config_setting}s that match the default configuration: {@code
+   * cs_vis_to_pkg}, {@code cs_vis_to_macros} (visible to {@code //macros}) and {@code cs_private}.
+   */
+  private void defineCommonPackageWithConfigSettings() throws Exception {
+    scratch.file(
+        "common/BUILD",
+        """
+        load("//rules:simple_rule.bzl", "simple_rule")
+
+        simple_rule(
+            name = "vis_to_pkg",
+            visibility = ["//pkg:__pkg__"],
+        )
+
+        [
+            config_setting(
+                name = name,
+                values = {"compilation_mode": "fastbuild"},
+                visibility = visibility,
+            )
+            for name, visibility in [
+                ("cs_vis_to_pkg", ["//pkg:__pkg__"]),
+                ("cs_vis_to_macros", ["//macros:__pkg__"]),
+                ("cs_private", ["//visibility:private"]),
+            ]
+        ]
+        """);
+  }
+
+  /**
+   * Asserts that {@code consumer} analyzes successfully, with no visibility violation on its
+   * {@code select()} key {@code configSetting}.
+   */
+  private void assertSelectKeyVisibilityPermits(String consumer, String configSetting)
+      throws Exception {
+    ConfiguredTarget consumerTarget = getConfiguredTarget(consumer);
+    assertDoesNotContainEvent(visibilityErrorMessage(consumer, configSetting));
+    assertWithMessage("%s had an error", consumer).that(consumerTarget).isNotNull();
+  }
+
+  @Test
+  public void buildFileCanDelegateSelectKeyVisibilityPrivilegesToMacro() throws Exception {
+    defineSimpleRule();
+    defineCommonPackageWithConfigSettings();
+    scratch.file(
+        "rules/flags_rule.bzl",
+        """
+        def _impl(ctx):
+            pass
+
+        flags_rule = rule(
+            implementation = _impl,
+            attrs = {"flags": attr.string_list()},
+        )
+        """);
+    scratch.file("macros/BUILD");
+    scratch.file(
+        "macros/flags_macro.bzl",
+        """
+        load("//rules:flags_rule.bzl", "flags_rule")
+
+        def _impl(name, visibility, **kwargs):
+            flags_rule(
+                name = name,
+                **kwargs
+            )
+
+        flags_macro = macro(
+            implementation = _impl,
+            inherit_attrs = flags_rule,
+        )
+        """);
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load("//macros:flags_macro.bzl", "flags_macro")
+
+        [
+            flags_macro(
+                name = name,
+                flags = select({key: ["-O"], "//conditions:default": []}),
+            )
+            for name, key in [
+                ("foo", "//common:cs_vis_to_pkg"),
+                ("bar", "//common:cs_vis_to_macros"),
+                ("baz", "//common:cs_private"),
+            ]
+        ]
+        """);
+
+    // Allowed, even though //pkg:foo's declaration location is //macros, because the caller passed
+    // the key in, although `flags` is not a label attribute.
+    assertSelectKeyVisibilityPermits("//pkg:foo", "//common:cs_vis_to_pkg");
+    // Allowed because the key is visible to //macros, where it was checked before keys were
+    // delegated. Unlike a label passed as an attribute value, the caller's privilege isn't needed.
+    assertSelectKeyVisibilityPermits("//pkg:bar", "//common:cs_vis_to_macros");
+    // Visible to neither the caller nor the macro.
+    assertVisibilityDisallows("//pkg:baz", "//common:cs_private");
+  }
+
+  @Test
+  public void buildFileCanDelegateSelectKeyOfLabelAttrToMacro() throws Exception {
+    defineSimpleRule();
+    defineCommonPackageWithConfigSettings();
+    defineWrappingMacroWithSameDep("my_macro", "//rules:simple_rule.bzl%simple_rule");
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load("//my_macro:macro.bzl", "my_macro")
+
+        my_macro(
+            name = "foo",
+            dep = select({
+                "//common:cs_vis_to_pkg": "//common:vis_to_pkg",
+                "//conditions:default": None,
+            }),
+        )
+        """);
+
+    assertSelectKeyVisibilityPermits("//pkg:foo", "//common:cs_vis_to_pkg");
+    assertVisibilityPermits("//pkg:foo", "//common:vis_to_pkg");
+  }
+
+  @Test
+  public void selectKeyDelegationCanBeTransitiveThroughAnIntermediaryMacro() throws Exception {
+    defineSimpleRule();
+    defineCommonPackageWithConfigSettings();
+    defineWrappingMacroWithSameDep("inner", "//rules:simple_rule.bzl%simple_rule");
+    defineWrappingMacroWithSameDep("outer", "//inner:macro.bzl%inner");
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load("//outer:macro.bzl", "outer")
+
+        outer(
+            name = "foo",
+            dep = select({"//common:cs_vis_to_pkg": None, "//conditions:default": None}),
+        )
+        """);
+
+    // Allowed because the package passes the key to the outer macro, which passes it on to the
+    // inner macro.
+    assertSelectKeyVisibilityPermits("//pkg:foo", "//common:cs_vis_to_pkg");
+  }
+
+  /**
    * Defines a macro {@code name} whose body calls symbol {@code wraps} to instantiate its main
    * target or submacro, passing along {@code attrExpr}.
    *

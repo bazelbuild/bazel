@@ -378,6 +378,10 @@ This process can repeat recursively, as long as a target or macro declaration is
 inside of another symbolic macro taking the dependency's label in one of its
 label-typed attributes.
 
+A `config_setting` used as a key of a `select()` passed to any attribute of the
+macro is delegated the same way. Such a key is also accepted if it is visible to
+the location of the consuming target.
+
 Note: Visibility delegation does not work for labels that were not passed into
 the macro, such as labels derived by string manipulation.
 
