@@ -59,4 +59,11 @@ final class ConcurrentArtifactPathTrie {
     var floorPath = paths.floor(execPath);
     return floorPath != null && execPath.startsWith(floorPath);
   }
+
+  /** Returns whether the trie contains a path strictly below {@code directory}. */
+  boolean hasDescendant(PathFragment directory) {
+    // The hierarchical comparator places all descendants immediately after the directory.
+    var next = paths.higher(directory);
+    return next != null && next.startsWith(directory);
+  }
 }

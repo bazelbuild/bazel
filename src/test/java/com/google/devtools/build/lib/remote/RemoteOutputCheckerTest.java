@@ -46,6 +46,35 @@ public class RemoteOutputCheckerTest {
       ArtifactRoot.asDerivedRoot(fs.getPath("/execroot"), ArtifactRoot.RootType.OUTPUT, "out");
 
   @Test
+  public void treeDownloads_recheckRequestsAfterSkippingTree() {
+    var tree = PathFragment.create("out/reports");
+    remoteOutputChecker.addOutputToDownload(
+        ActionsTestUtil.createArtifact(execRoot, "reports-old"));
+    assertThat(remoteOutputChecker.mayDownloadTreeChildren(tree)).isFalse();
+
+    var shard = ActionsTestUtil.createTreeArtifactWithGeneratingAction(execRoot, "reports/shard");
+    remoteOutputChecker.addOutputToDownload(shard);
+    assertThat(remoteOutputChecker.mayDownloadTreeChildren(tree)).isTrue();
+    assertThat(remoteOutputChecker.mayDownloadTreeChildren(shard.getExecPath())).isTrue();
+    assertThat(remoteOutputChecker.mayDownloadTreeChildren(shard.getExecPath().getChild("data")))
+        .isTrue();
+  }
+
+  @Test
+  public void treeDownloads_allMode() {
+    var checker = new RemoteOutputChecker("build", RemoteOutputsMode.ALL, ImmutableList.of());
+    assertThat(checker.mayDownloadTreeChildren(PathFragment.create("out/tree"))).isTrue();
+  }
+
+  @Test
+  public void treeDownloads_childMatchesRegex() throws Exception {
+    var regex = new Converters.RegexPatternConverter().convert(".*/data");
+    var checker =
+        new RemoteOutputChecker("build", RemoteOutputsMode.MINIMAL, ImmutableList.of(regex));
+    assertThat(checker.mayDownloadTreeChildren(PathFragment.create("out/tree"))).isTrue();
+  }
+
+  @Test
   public void testShouldDownloadOutput() {
     remoteOutputChecker.addOutputToDownload(
         ActionsTestUtil.createTreeArtifactWithGeneratingAction(execRoot, "foo/bar"));
