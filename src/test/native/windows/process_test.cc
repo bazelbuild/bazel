@@ -20,8 +20,11 @@
 #include <wchar.h>
 #include <windows.h>
 
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -402,6 +405,46 @@ TEST(ProcessTest, BatchFileRejectsDangerousArgs) {
       EXPECT_NE(error.find(L"dangerous characters for batch file execution"),
                 std::wstring::npos);
     }
+  }
+}
+
+// A worker is destroyed while the thread that waits for it cleans up, so
+// Terminate() must never use a handle that WaitFor() has closed.
+TEST(ProcessTest, TerminateDuringWaitFor) {
+  wchar_t system_dir[MAX_PATH];
+  UINT length = ::GetSystemDirectoryW(system_dir, MAX_PATH);
+  ASSERT_GT(length, 0u);
+  ASSERT_LT(length, static_cast<UINT>(MAX_PATH));
+  const std::wstring cmd = std::wstring(system_dir) + L"\\cmd.exe";
+
+  for (int i = 0; i < 20; ++i) {
+    bazel::windows::WaitableProcess proc;
+    std::wstring error;
+    ASSERT_TRUE(proc.Create(cmd, L"/c exit 0", nullptr, L"", &error))
+        << blaze_util::WstringToCstring(error);
+
+    std::atomic<bool> done(false);
+    int wait_result = -1;
+    std::wstring wait_error;
+    std::thread waiter([&] {
+      wait_result = proc.WaitFor(-1, nullptr, &wait_error);
+      done = true;
+    });
+    // The lock isn't fair: without a limit, these calls could keep the waiting
+    // thread from getting it for a long time.
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    bool terminated = true;
+    while (terminated && !done && std::chrono::steady_clock::now() < deadline) {
+      terminated = proc.Terminate(&error);
+    }
+    waiter.join();
+
+    ASSERT_TRUE(terminated) << blaze_util::WstringToCstring(error);
+    ASSERT_EQ(wait_result, bazel::windows::WaitableProcess::kWaitSuccess)
+        << blaze_util::WstringToCstring(wait_error);
+    proc.GetExitCode(&error);
+    ASSERT_EQ(error, L"");
   }
 }
 
