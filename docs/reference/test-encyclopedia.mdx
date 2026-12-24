@@ -407,6 +407,24 @@ The initial environment block shall be composed as follows:
     <td>required</td>
   </tr>
   <tr>
+    <td><code>TMPDIR</code></td>
+    <td>set to <code>$TEST_TMPDIR</code> by the test wrapper. Use
+      <code>--test_env==TMPDIR</code> to skip this assignment.</td>
+    <td>optional</td>
+  </tr>
+  <tr>
+    <td><code>TEMP</code></td>
+    <td>set to <code>$TEST_TMPDIR</code> by the test wrapper. Use
+      <code>--test_env==TEMP</code> to skip this assignment.</td>
+    <td>optional</td>
+  </tr>
+  <tr>
+    <td><code>TMP</code></td>
+    <td>set to <code>$TEST_TMPDIR</code> by the test wrapper. Use
+      <code>--test_env==TMP</code> to skip this assignment.</td>
+    <td>optional</td>
+  </tr>
+  <tr>
     <td><code>TEST_WORKSPACE</code></td>
     <td>the local repository's workspace name</td>
     <td>optional</td>
