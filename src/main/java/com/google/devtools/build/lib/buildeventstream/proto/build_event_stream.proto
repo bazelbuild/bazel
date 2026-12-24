@@ -397,6 +397,18 @@ message BuildEventId {
     string key = 1;
   }
 
+  // Identifier of an event reporting that a package couldn't be loaded, or was
+  // loaded with errors. The payload is always an Aborted event with the reason
+  // LOADING_FAILURE; packages that load without errors have no event.
+  //
+  // Announced by: ProgressId (chained in dynamically).
+  // Children: None (leaf).
+  message PackageId {
+    // The canonical form of the package, for example "//foo/bar" in the main
+    // repository or "@@repo//foo/bar" in an external one.
+    string name = 1;
+  }
+
   reserved 27;
 
   oneof id {
@@ -429,6 +441,7 @@ message BuildEventId {
     ConvenienceSymlinksIdentifiedId convenience_symlinks_identified = 25;
     ExecRequestId exec_request = 28;
     SkyValueUploadedId skyvalue_uploaded = 31;
+    PackageId package = 32;
   }
 }
 
