@@ -20,6 +20,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.bugreport.Crash;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.server.CommandProtos.ExecRequest;
+import com.google.devtools.build.lib.server.ExecLock;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.IdleTask;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -40,23 +41,32 @@ public final class BlazeCommandResult {
   private final ImmutableList<Any> responseExtensions;
   private final boolean shutdown;
   private final ImmutableList<IdleTask> idleTasks;
+  private final ImmutableList<ExecLock> execLocks;
 
   private BlazeCommandResult(
       DetailedExitCode detailedExitCode,
       @Nullable ExecRequest execDescription,
       boolean shutdown,
       ImmutableList<Any> responseExtensions,
-      ImmutableList<IdleTask> idleTasks) {
+      ImmutableList<IdleTask> idleTasks,
+      ImmutableList<ExecLock> execLocks) {
     this.detailedExitCode = Preconditions.checkNotNull(detailedExitCode);
     this.execDescription = execDescription;
     this.shutdown = shutdown;
     this.responseExtensions = responseExtensions;
     this.idleTasks = idleTasks;
+    this.execLocks = execLocks;
   }
 
   private BlazeCommandResult(
       DetailedExitCode detailedExitCode, @Nullable ExecRequest execDescription, boolean shutdown) {
-    this(detailedExitCode, execDescription, shutdown, ImmutableList.of(), ImmutableList.of());
+    this(
+        detailedExitCode,
+        execDescription,
+        shutdown,
+        ImmutableList.of(),
+        ImmutableList.of(),
+        ImmutableList.of());
   }
 
   public ExitCode getExitCode() {
@@ -91,6 +101,14 @@ public final class BlazeCommandResult {
 
   public ImmutableList<IdleTask> getIdleTasks() {
     return idleTasks;
+  }
+
+  /**
+   * Returns the locks to hold while the program of {@link #getExecRequest} runs. Whoever starts the
+   * program must release them.
+   */
+  public ImmutableList<ExecLock> getExecLocks() {
+    return execLocks;
   }
 
   @Override
@@ -131,7 +149,8 @@ public final class BlazeCommandResult {
         result.execDescription,
         result.shutdown,
         responseExtensions,
-        result.idleTasks);
+        result.idleTasks,
+        result.execLocks);
   }
 
   public static BlazeCommandResult withIdleTasks(
@@ -141,7 +160,19 @@ public final class BlazeCommandResult {
         result.execDescription,
         result.shutdown,
         result.responseExtensions,
-        idleTasks);
+        idleTasks,
+        result.execLocks);
+  }
+
+  public static BlazeCommandResult withExecLocks(
+      BlazeCommandResult result, ImmutableList<ExecLock> execLocks) {
+    return new BlazeCommandResult(
+        result.detailedExitCode,
+        result.execDescription,
+        result.shutdown,
+        result.responseExtensions,
+        result.idleTasks,
+        execLocks);
   }
 
   public static BlazeCommandResult execute(ExecRequest execDescription) {
