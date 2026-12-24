@@ -529,6 +529,7 @@ public interface JavaCommonApi<
         @Param(name = "enable_direct_classpath", defaultValue = "True", named = true),
         @Param(name = "additional_inputs", defaultValue = "[]", named = true),
         @Param(name = "additional_outputs", defaultValue = "[]", named = true),
+        @Param(name = "baseline_coverage_file", defaultValue = "None", named = true),
         @Param(
             name = "extra_args",
             allowedTypes = {
@@ -568,6 +569,7 @@ public interface JavaCommonApi<
       boolean enableDirectClasspath,
       Sequence<?> additionalInputs,
       Sequence<?> additionalOutputs,
+      Object baselineCoverageFile,
       Sequence<?> extraArgs,
       StarlarkThread thread)
       throws EvalException,
