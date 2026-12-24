@@ -428,6 +428,11 @@ public class RemoteOutputChecker implements OutputChecker {
     if (lastRemoteOutputChecker == null) {
       return;
     }
+    if (outputsMode == RemoteOutputsMode.ALL
+        && lastRemoteOutputChecker.outputsMode == RemoteOutputsMode.ALL) {
+      // ALL downloads every output regardless of command mode or download regexes.
+      return;
+    }
 
     // Run mode is part of TopLevelArtifactContext, and thus of target and aspect completion keys,
     // so transitions to and from it do not require manual invalidation. The outputs to download

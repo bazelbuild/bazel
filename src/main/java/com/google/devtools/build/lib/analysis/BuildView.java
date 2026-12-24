@@ -312,6 +312,7 @@ public class BuildView {
         }
       }
 
+      BuildOptions execBaseline;
       // Configuration creation.
       // TODO(gregce): Consider dropping this phase and passing on-the-fly target / exec configs as
       // needed. This requires cleaning up the invalidation in SkyframeBuildView.setConfigurations.
@@ -325,6 +326,7 @@ public class BuildView {
                 additionalConfigurationChangeEvent);
         BaselineConfigurations baselines =
             skyframeExecutor.setBaselineConfiguration(targetOptions, eventHandler);
+        execBaseline = baselines.execBaseline();
 
         SettablePlatformConfigurationProvider platformConfigProvider =
             skycacheCoordinator.getPlatformConfigurationProvider();
@@ -356,7 +358,8 @@ public class BuildView {
         buildConfigurationsCreatedCallback.run(topLevelConfig);
       }
 
-      skyframeBuildView.setConfiguration(topLevelConfig, targetOptions, shouldDiscardAnalysisCache);
+      skyframeBuildView.setConfiguration(
+          topLevelConfig, targetOptions, execBaseline, shouldDiscardAnalysisCache);
 
       makeEnvironmentListener.accept(topLevelConfig.getMakeEnvironment());
       eventBus.post(topLevelConfig.toBuildEvent());

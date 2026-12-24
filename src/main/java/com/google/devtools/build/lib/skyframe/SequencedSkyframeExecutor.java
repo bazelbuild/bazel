@@ -145,6 +145,7 @@ public class SequencedSkyframeExecutor extends SkyframeExecutor {
   private boolean evaluatorNeedsReset = false;
   private boolean lastCommandKeptState = false;
   private boolean needGcAfterResettingEvaluator = false;
+  private boolean preserveExecConfigOnAnalysisInvalidation = false;
 
   private final AtomicInteger outputDirtyFiles = new AtomicInteger();
   private final ArrayBlockingQueue<String> outputDirtyFilesExecPathSample =
@@ -728,9 +729,14 @@ public class SequencedSkyframeExecutor extends SkyframeExecutor {
    * <p>The next evaluation will delete all invalid values.
    */
   @Override
-  public void handleAnalysisInvalidatingChange() {
-    super.handleAnalysisInvalidatingChange();
-    memoizingEvaluator.delete(this::shouldDeleteOnAnalysisInvalidatingChange);
+  public void handleAnalysisInvalidatingChange(boolean preserveExecConfig) {
+    this.preserveExecConfigOnAnalysisInvalidation = preserveExecConfig;
+    try {
+      super.handleAnalysisInvalidatingChange(preserveExecConfig);
+      memoizingEvaluator.delete(this::shouldDeleteOnAnalysisInvalidatingChange);
+    } finally {
+      this.preserveExecConfigOnAnalysisInvalidation = false;
+    }
   }
 
   @ForOverride
@@ -756,7 +762,7 @@ public class SequencedSkyframeExecutor extends SkyframeExecutor {
           && k.equals(getSkyframeBuildView().getBuildConfiguration().getKey())) {
         return false;
       }
-      if (isExecConfig(buildConfigurationKey)) {
+      if (preserveExecConfigOnAnalysisInvalidation && isExecConfig(buildConfigurationKey)) {
         return false;
       }
       return true;
@@ -768,7 +774,8 @@ public class SequencedSkyframeExecutor extends SkyframeExecutor {
       if (isEmptyOptionsKey(lookupKey.getConfigurationKey())) {
         return false;
       }
-      if (isExecConfig(lookupKey.getConfigurationKey())) {
+      if (preserveExecConfigOnAnalysisInvalidation
+          && isExecConfig(lookupKey.getConfigurationKey())) {
         return false;
       }
       if (lookupKey.getConfigurationKey() == null) {
