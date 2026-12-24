@@ -504,17 +504,17 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
       // exist, so we plant symlinks in reverse order and only after any download has completed.
       var plantSymlinks = concat(Lists.transform(symlinks.reverse(), this::plantSymlink));
 
-      if (!canDownloadFile(inputPath, metadata)) {
-        // If the artifact is a declared ("unresolved") symlink, it can't be "downloaded", but the
-        // symlink logic above creates it.
-        return toListenableFuture(plantSymlinks);
-      }
-
       for (var symlink : symlinks) {
         // A symlink may be located at an ancestor of the path, e.g. at the root of the tree
         // artifact that a TreeFileArtifact belongs to or at a directory of an external repo, so the
         // part of the path below it has to be translated relative to its target.
         inputPath = symlink.resolveOne(inputPath);
+      }
+
+      if (!canDownloadFile(inputPath, metadata)) {
+        // If the artifact is a declared ("unresolved") symlink, it can't be "downloaded", but the
+        // symlink logic above creates it.
+        return toListenableFuture(plantSymlinks);
       }
 
       @Nullable Path treeRootPath = maybeGetTreeRoot(input, metadataSupplier);
