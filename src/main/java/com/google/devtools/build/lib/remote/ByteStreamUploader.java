@@ -179,7 +179,7 @@ class ByteStreamUploader {
     private final Chunker chunker;
     private final ProgressiveBackoff progressiveBackoff;
 
-    private long lastCommittedOffset = -1;
+    private long highestCommittedOffset = -1;
 
     AsyncUpload(
         RemoteActionExecutionContext context,
@@ -259,18 +259,18 @@ class ByteStreamUploader {
      */
     @Override
     public ListenableFuture<Long> call() {
-      boolean firstAttempt = lastCommittedOffset == -1;
+      boolean firstAttempt = highestCommittedOffset == -1;
       return Futures.transformAsync(
           firstAttempt ? Futures.immediateFuture(0L) : query(),
           committedSize -> {
             if (!firstAttempt) {
-              if (committedSize > lastCommittedOffset) {
+              if (committedSize > highestCommittedOffset) {
                 // We have made progress on this upload in the last request. Reset the backoff so
                 // that this request has a full deck of retries
                 progressiveBackoff.reset();
               }
             }
-            lastCommittedOffset = committedSize;
+            highestCommittedOffset = Math.max(highestCommittedOffset, committedSize);
             return upload(committedSize);
           },
           MoreExecutors.directExecutor());
