@@ -21,6 +21,7 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import com.google.common.base.Ascii;
 import com.google.common.base.Splitter;
 import com.google.common.base.Strings;
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSortedMap;
@@ -75,6 +76,7 @@ import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyKey;
+import com.google.devtools.build.skyframe.WorkerSkyKeyComputeState;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.ForOverride;
 import java.io.File;
@@ -95,6 +97,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -2148,6 +2152,23 @@ Strip the given number of leading components from file paths on extraction. Only
     return Maps.immutableEntry(remotePath, localPath);
   }
 
+  /**
+   * Runs a program without holding a Skyframe thread, as programs can take long and other repos can
+   * be loaded in the meantime. The number of programs that run at once stays limited, since they
+   * can need a lot of memory and CPU.
+   */
+  private StarlarkExecutionResult runProgram(Callable<StarlarkExecutionResult> program)
+      throws EvalException, InterruptedException {
+    try {
+      return WorkerSkyKeyComputeState.callWithoutHostThread(env, executorService, program);
+    } catch (ExecutionException e) {
+      Throwables.throwIfInstanceOf(e.getCause(), EvalException.class);
+      Throwables.throwIfInstanceOf(e.getCause(), InterruptedException.class);
+      Throwables.throwIfUnchecked(e.getCause());
+      throw new IllegalStateException(e);
+    }
+  }
+
   private StarlarkExecutionResult executeRemote(
       Sequence<?> argumentsUnchecked, // <String> or <Label> expected
       int timeout,
@@ -2172,33 +2193,39 @@ Strip the given number of leading components from file paths on extraction. Only
     }
 
     ImmutableList<String> arguments = argumentsBuilder.build();
+    ImmutableSortedMap<PathFragment, Path> inputs = inputsBuilder.buildOrThrow();
+    ImmutableMap<String, String> execProperties = getRemoteExecProperties();
 
-    try (SilentCloseable c =
-        Profiler.instance()
-            .profile(
-                ProfilerTask.STARLARK_REPOSITORY_FN, () -> profileArgsDesc("remote", arguments))) {
-      ExecutionResult result =
-          remoteExecutor.execute(
-              arguments,
-              inputsBuilder.buildOrThrow(),
-              getRemoteExecProperties(),
-              ImmutableMap.copyOf(environment),
-              workingDirectory,
-              Duration.ofSeconds(timeout));
+    return runProgram(
+        () -> {
+          try (SilentCloseable c =
+              Profiler.instance()
+                  .profile(
+                      ProfilerTask.STARLARK_REPOSITORY_FN,
+                      () -> profileArgsDesc("remote", arguments))) {
+            ExecutionResult result =
+                remoteExecutor.execute(
+                    arguments,
+                    inputs,
+                    execProperties,
+                    ImmutableMap.copyOf(environment),
+                    workingDirectory,
+                    Duration.ofSeconds(timeout));
 
-      String stdout = new String(result.stdout(), ISO_8859_1);
-      String stderr = new String(result.stderr(), ISO_8859_1);
+            String stdout = new String(result.stdout(), ISO_8859_1);
+            String stderr = new String(result.stderr(), ISO_8859_1);
 
-      if (!quiet) {
-        OutErr outErr = OutErr.SYSTEM_OUT_ERR;
-        outErr.printOut(stdout);
-        outErr.printErr(stderr);
-      }
+            if (!quiet) {
+              OutErr outErr = OutErr.SYSTEM_OUT_ERR;
+              outErr.printOut(stdout);
+              outErr.printErr(stderr);
+            }
 
-      return new StarlarkExecutionResult(result.exitCode(), stdout, stderr);
-    } catch (IOException e) {
-      throw Starlark.errorf("remote_execute failed: %s", e.getMessage());
-    }
+            return new StarlarkExecutionResult(result.exitCode(), stdout, stderr);
+          } catch (IOException e) {
+            throw Starlark.errorf("remote_execute failed: %s", e.getMessage());
+          }
+        });
   }
 
   private void validateExecuteArguments(Sequence<?> arguments) throws EvalException {
@@ -2367,18 +2394,23 @@ Strip the given number of leading components from file paths on extraction. Only
     createDirectory(workingDirectoryPath);
 
     final List<String> fargs = args;
-    try (SilentCloseable c =
-        Profiler.instance()
-            .profile(ProfilerTask.STARLARK_REPOSITORY_FN, () -> profileArgsDesc("local", fargs))) {
-      return StarlarkExecutionResult.builder(osObject.getEnvironmentVariables())
-          .addArguments(args)
-          .setDirectory(workingDirectoryPath.getPathFile())
-          .addEnvironmentVariables(forceRepoEnvVariables)
-          .removeEnvironmentVariables(removeRepoEnvVariables)
-          .setTimeout(timeoutMillis)
-          .setQuiet(quiet)
-          .execute();
-    }
+    return runProgram(
+        () -> {
+          try (SilentCloseable c =
+              Profiler.instance()
+                  .profile(
+                      ProfilerTask.STARLARK_REPOSITORY_FN,
+                      () -> profileArgsDesc("local", fargs))) {
+            return StarlarkExecutionResult.builder(osObject.getEnvironmentVariables())
+                .addArguments(fargs)
+                .setDirectory(workingDirectoryPath.getPathFile())
+                .addEnvironmentVariables(forceRepoEnvVariables)
+                .removeEnvironmentVariables(removeRepoEnvVariables)
+                .setTimeout(timeoutMillis)
+                .setQuiet(quiet)
+                .execute();
+          }
+        });
   }
 
   @StarlarkMethod(

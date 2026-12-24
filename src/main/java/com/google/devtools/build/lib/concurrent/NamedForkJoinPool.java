@@ -15,12 +15,16 @@ package com.google.devtools.build.lib.concurrent;
 
 import java.lang.Thread.UncaughtExceptionHandler;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.ForkJoinWorkerThread;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
 
 /** A {@link ForkJoinPool} with support for thread naming. */
 public class NamedForkJoinPool extends ForkJoinPool {
+
+  private final Semaphore permits;
 
   /**
    * Creates a new NamedForkJoinPool.
@@ -46,6 +50,18 @@ public class NamedForkJoinPool extends ForkJoinPool {
     return new NamedForkJoinPool(name, numThreads, uncaughtExceptionHandler);
   }
 
+  /**
+   * Returns the permits of the pool that the current thread belongs to, or null if it belongs to no
+   * {@link NamedForkJoinPool}. There are as many as the pool has threads.
+   *
+   * <p>They are for blocking work that tasks move off the pool to free their threads. With one
+   * permit each, no more of it runs at once than if it had stayed on the pool.
+   */
+  @Nullable
+  public static Semaphore getCurrentPoolPermits() {
+    return ForkJoinTask.getPool() instanceof NamedForkJoinPool pool ? pool.permits : null;
+  }
+
   private NamedForkJoinPool(
       String name, int poolSize, @Nullable UncaughtExceptionHandler uncaughtExceptionHandler) {
     super(
@@ -53,6 +69,7 @@ public class NamedForkJoinPool extends ForkJoinPool {
         new NamedForkJoinWorkerThreadFactory(name + "-%s"),
         uncaughtExceptionHandler,
         /* asyncMode= */ false);
+    this.permits = new Semaphore(poolSize);
   }
 
   /** A {@link ForkJoinWorkerThread} named on construction. */

@@ -18,6 +18,7 @@ package com.google.devtools.build.lib.bazel.repository;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.bazel.bzlmod.BzlmodTestUtil.createModuleKey;
+import static org.junit.Assert.assertThrows;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.base.Suppliers;
@@ -51,13 +52,18 @@ import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RequireR
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.lib.events.Event;
+import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.events.ExtendedEventHandler.FetchProgress;
 import com.google.devtools.build.lib.events.StoredEventHandler;
 import com.google.devtools.build.lib.packages.PackageLoadingListener;
+import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.rules.repository.RepositoryDirectoryValue;
 import com.google.devtools.build.lib.rules.repository.RepositoryDirectoryValue.Failure;
 import com.google.devtools.build.lib.rules.repository.RepositoryDirectoryValue.Success;
+import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor;
+import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor.ExecutionResult;
 import com.google.devtools.build.lib.skyframe.BazelSkyframeExecutorConstants;
 import com.google.devtools.build.lib.skyframe.BzlCompileFunction;
 import com.google.devtools.build.lib.skyframe.BzlLoadFunction;
@@ -83,6 +89,8 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.skyframe.EvaluationContext;
+import com.google.devtools.build.skyframe.EvaluationContext.UnnecessaryTemporaryStateDropper;
+import com.google.devtools.build.skyframe.EvaluationContext.UnnecessaryTemporaryStateDropperReceiver;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.InMemoryMemoizingEvaluator;
 import com.google.devtools.build.skyframe.MemoizingEvaluator;
@@ -92,7 +100,11 @@ import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import java.io.IOException;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import net.starlark.java.eval.StarlarkSemantics;
 import org.junit.Before;
@@ -108,6 +120,7 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
   private RecordingDifferencer differencer;
   private Path rootPath;
   private FakeRegistry.Factory registryFactory;
+  private RepositoryFetchFunction delegatorFunction;
 
   @Before
   public void setupDelegator() throws Exception {
@@ -121,7 +134,7 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
             new ServerDirectories(rootPath, rootPath, rootPath),
             rootPath,
             TestConstants.PRODUCT_NAME);
-    RepositoryFetchFunction delegatorFunction =
+    delegatorFunction =
         new RepositoryFetchFunction(
             ImmutableMap::of, ImmutableMap::of, directories, new LocalRepoContentsCache());
     AtomicReference<PathPackageLocator> pkgLocator =
@@ -359,6 +372,305 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
     assertThat(progress).isNotEmpty();
     assertThat(progress.getFirst().isFinished()).isFalse();
     assertThat(progress.getLast().isFinished()).isTrue();
+  }
+
+  /** What a program does that a repo rule executes. */
+  @FunctionalInterface
+  private interface Program {
+    void run(String repoName) throws IOException, InterruptedException;
+  }
+
+  /** Makes {@code repository_ctx.execute} run the given program, and counts the running ones. */
+  private void setProgram(AtomicInteger running, Program program) {
+    RepositoryRemoteExecutor executor =
+        (arguments, inputFiles, executionProperties, environment, workingDirectory, timeout) -> {
+          running.incrementAndGet();
+          try {
+            program.run(arguments.getFirst());
+          } finally {
+            running.decrementAndGet();
+          }
+          return new ExecutionResult(/* exitCode= */ 0, new byte[0], new byte[0]);
+        };
+    delegatorFunction.setRepositoryRemoteExecutor(executor);
+  }
+
+  /**
+   * Defines the repos 'repo0' to 'repoN', whose rule reports the progress 'ready' and then runs the
+   * given lines.
+   */
+  private ImmutableList<SkyKey> defineExecutingRepos(int count, String... implLines)
+      throws Exception {
+    PrecomputedValue.STARLARK_SEMANTICS.set(
+        differencer,
+        StarlarkSemantics.builder()
+            .setBool(BuildLanguageOptions.EXPERIMENTAL_REPO_REMOTE_EXEC, true)
+            .build());
+    PrecomputedValue.REMOTE_EXECUTION_ENABLED.set(differencer, true);
+    scratch.file(rootPath.getRelative("BUILD").getPathString());
+    scratch.file(
+        rootPath.getRelative("repo_rule.bzl").getPathString(),
+        "def _impl(ctx):",
+        "    ctx.report_progress('ready')",
+        "    " + String.join("\n    ", implLines),
+        "    ctx.file('BUILD')",
+        "program_repo = repository_rule(implementation = _impl, remotable = True)");
+    StringBuilder moduleFile =
+        new StringBuilder("program_repo = use_repo_rule('//:repo_rule.bzl', 'program_repo')\n");
+    ImmutableList.Builder<SkyKey> keys = ImmutableList.builder();
+    for (int i = 0; i < count; i++) {
+      moduleFile.append("program_repo(name = 'repo%d')\n".formatted(i));
+      keys.add(
+          RepositoryDirectoryValue.key(
+              RepositoryName.createUnvalidated("+program_repo+repo" + i)));
+    }
+    scratch.overwriteFile(
+        rootPath.getRelative("MODULE.bazel").getPathString(), moduleFile.toString());
+    return keys.build();
+  }
+
+  /** Evaluates the keys, and counts down the latch for each repo rule that reports 'ready'. */
+  private EvaluationResult<SkyValue> evaluate(
+      ImmutableList<SkyKey> keys, int parallelism, boolean keepGoing, CountDownLatch ready)
+      throws InterruptedException {
+    return evaluate(
+        keys, parallelism, keepGoing, ready, UnnecessaryTemporaryStateDropperReceiver.NULL);
+  }
+
+  private EvaluationResult<SkyValue> evaluate(
+      ImmutableList<SkyKey> keys,
+      int parallelism,
+      boolean keepGoing,
+      CountDownLatch ready,
+      UnnecessaryTemporaryStateDropperReceiver dropperReceiver)
+      throws InterruptedException {
+    ExtendedEventHandler eventHandler =
+        new ExtendedEventHandler() {
+          @Override
+          public void handle(Event event) {}
+
+          @Override
+          public void post(Postable post) {
+            if (post instanceof FetchProgress progress && progress.getProgress().equals("ready")) {
+              ready.countDown();
+            }
+          }
+        };
+    return evaluator.evaluate(
+        keys,
+        EvaluationContext.newBuilder()
+            .setKeepGoing(keepGoing)
+            .setParallelism(parallelism)
+            .setEventHandler(eventHandler)
+            .setUnnecessaryTemporaryStateDropperReceiver(dropperReceiver)
+            .build());
+  }
+
+  /**
+   * Waits until the repo rules are ready. If programs held their Skyframe threads, some rules would
+   * never start. The timeout only turns that hang into an error, once for all programs.
+   */
+  private static void awaitReady(CountDownLatch ready) throws IOException, InterruptedException {
+    if (!ready.await(30, TimeUnit.SECONDS)) {
+      while (ready.getCount() > 0) {
+        ready.countDown();
+      }
+      throw new IOException("the other repo rules did not start");
+    }
+  }
+
+  @Test
+  public void execute_manyRepos_programsHoldNoThreadButStayLimited() throws Exception {
+    int parallelism = 2;
+    int repos = 9;
+    ImmutableList<SkyKey> keys =
+        defineExecutingRepos(repos, "ctx.execute([ctx.original_name])");
+    CountDownLatch allReady = new CountDownLatch(repos);
+    CountDownLatch allowedAtOnce = new CountDownLatch(parallelism);
+    AtomicInteger running = new AtomicInteger();
+    AtomicInteger maxRunning = new AtomicInteger();
+    setProgram(
+        running,
+        unused -> {
+          maxRunning.accumulateAndGet(running.get(), Math::max);
+          allowedAtOnce.countDown();
+          allowedAtOnce.await();
+          awaitReady(allReady);
+          maxRunning.accumulateAndGet(running.get(), Math::max);
+        });
+
+    EvaluationResult<SkyValue> result =
+        evaluate(keys, parallelism, /* keepGoing= */ true, allReady);
+
+    assertThat(result.hasError()).isFalse();
+    for (SkyKey key : keys) {
+      assertThat(((Success) result.get(key)).root().getRelative("BUILD").exists()).isTrue();
+    }
+    assertThat(maxRunning.get()).isEqualTo(parallelism);
+  }
+
+  @Test
+  public void execute_failedProgram_failsOnlyItsRepo() throws Exception {
+    ImmutableList<SkyKey> keys = defineExecutingRepos(3, "ctx.execute([ctx.original_name])");
+    CountDownLatch allReady = new CountDownLatch(3);
+    setProgram(
+        new AtomicInteger(),
+        repoName -> {
+          awaitReady(allReady);
+          if (repoName.equals("repo0")) {
+            throw new IOException("no such program");
+          }
+        });
+
+    EvaluationResult<SkyValue> result =
+        evaluate(keys, /* parallelism= */ 1, /* keepGoing= */ true, allReady);
+
+    assertThat(result.getError(keys.get(0)).getException())
+        .hasMessageThat()
+        .contains("no such program");
+    assertThat(result.get(keys.get(1))).isInstanceOf(Success.class);
+    assertThat(result.get(keys.get(2))).isInstanceOf(Success.class);
+  }
+
+  @Test
+  public void execute_noKeepGoing_failureStopsOtherPrograms() throws Exception {
+    ImmutableList<SkyKey> keys = defineExecutingRepos(5, "ctx.execute([ctx.original_name])");
+    CountDownLatch allReady = new CountDownLatch(5);
+    CountDownLatch bothRunning = new CountDownLatch(2);
+    AtomicReference<String> failedRepo = new AtomicReference<>();
+    AtomicInteger running = new AtomicInteger();
+    setProgram(
+        running,
+        repoName -> {
+          bothRunning.countDown();
+          bothRunning.await();
+          awaitReady(allReady);
+          if (failedRepo.compareAndSet(null, repoName)) {
+            throw new IOException("no such program");
+          }
+          // Only an interrupt ends the others.
+          new CountDownLatch(1).await();
+        });
+
+    EvaluationResult<SkyValue> result =
+        evaluate(keys, /* parallelism= */ 2, /* keepGoing= */ false, allReady);
+
+    assertThat(result.getError().getException()).hasMessageThat().contains("no such program");
+    // No program outlives the evaluation, as it could write to the directory of the next fetch.
+    assertThat(running.get()).isEqualTo(0);
+
+    // The stopped fetches didn't fail, so they can be done again.
+    setProgram(running, unused -> {});
+    ImmutableList<SkyKey> stoppedKeys =
+        keys.stream()
+            .filter(
+                key ->
+                    !((RepositoryName) key.argument()).getName().endsWith("+" + failedRepo.get()))
+            .collect(toImmutableList());
+    assertThat(stoppedKeys).hasSize(4);
+    result =
+        evaluate(
+            stoppedKeys, /* parallelism= */ 2, /* keepGoing= */ false, new CountDownLatch(0));
+    assertThat(result.hasError()).isFalse();
+  }
+
+  @Test
+  public void execute_interrupt_stopsProgramsAndAllowsRefetch() throws Exception {
+    ImmutableList<SkyKey> keys = defineExecutingRepos(5, "ctx.execute([ctx.original_name])");
+    CountDownLatch allReady = new CountDownLatch(5);
+    AtomicInteger running = new AtomicInteger();
+    AtomicReference<Thread> threadToInterrupt = new AtomicReference<>(Thread.currentThread());
+    setProgram(
+        running,
+        unused -> {
+          awaitReady(allReady);
+          // Another program can start before it is stopped too. It must not interrupt the refetch.
+          Thread thread = threadToInterrupt.getAndSet(null);
+          if (thread != null) {
+            thread.interrupt();
+          }
+          new CountDownLatch(1).await();
+        });
+
+    // One program is running and the others wait until they may start.
+    assertThrows(
+        InterruptedException.class,
+        () -> evaluate(keys, /* parallelism= */ 1, /* keepGoing= */ true, allReady));
+    assertThat(running.get()).isEqualTo(0);
+
+    setProgram(running, unused -> {});
+    EvaluationResult<SkyValue> result =
+        evaluate(keys, /* parallelism= */ 1, /* keepGoing= */ true, new CountDownLatch(0));
+    assertThat(result.hasError()).isFalse();
+  }
+
+  @Test
+  public void execute_skyframeRestarts_runsEachProgramOnce() throws Exception {
+    // Reading a label needs a Skyframe restart too.
+    ImmutableList<SkyKey> keys =
+        defineExecutingRepos(
+            3,
+            "ctx.execute(['first'])",
+            "ctx.read(Label('//:' + ctx.original_name + '.txt'))",
+            "ctx.execute(['second'])");
+    for (int i = 0; i < 3; i++) {
+      scratch.file(rootPath.getRelative("repo" + i + ".txt").getPathString());
+    }
+    CountDownLatch allReady = new CountDownLatch(3);
+    AtomicInteger first = new AtomicInteger();
+    AtomicInteger second = new AtomicInteger();
+    setProgram(
+        new AtomicInteger(),
+        name -> {
+          awaitReady(allReady);
+          (name.equals("first") ? first : second).incrementAndGet();
+        });
+
+    EvaluationResult<SkyValue> result =
+        evaluate(keys, /* parallelism= */ 1, /* keepGoing= */ true, allReady);
+
+    assertThat(result.hasError()).isFalse();
+    assertThat(first.get()).isEqualTo(3);
+    assertThat(second.get()).isEqualTo(3);
+  }
+
+  @Test
+  public void execute_stateDroppedUnderMemoryPressure_fetchesAgain() throws Exception {
+    ImmutableList<SkyKey> keys = defineExecutingRepos(1, "ctx.execute([ctx.original_name])");
+    AtomicReference<UnnecessaryTemporaryStateDropper> dropper = new AtomicReference<>();
+    AtomicInteger started = new AtomicInteger();
+    AtomicInteger running = new AtomicInteger();
+    AtomicInteger maxRunning = new AtomicInteger();
+    setProgram(
+        running,
+        unused -> {
+          maxRunning.accumulateAndGet(running.get(), Math::max);
+          if (started.incrementAndGet() == 1) {
+            // Dropping the state waits for this program to end, so it can't happen here.
+            Thread.startVirtualThread(() -> dropper.get().drop());
+            new CountDownLatch(1).await();
+          }
+        });
+
+    EvaluationResult<SkyValue> result =
+        evaluate(
+            keys,
+            /* parallelism= */ 1,
+            /* keepGoing= */ true,
+            new CountDownLatch(0),
+            new UnnecessaryTemporaryStateDropperReceiver() {
+              @Override
+              public void onEvaluationStarted(UnnecessaryTemporaryStateDropper newDropper) {
+                dropper.set(newDropper);
+              }
+
+              @Override
+              public void onEvaluationFinished() {}
+            });
+
+    assertThat(result.hasError()).isFalse();
+    assertThat(started.get()).isEqualTo(2);
+    assertThat(maxRunning.get()).isEqualTo(1);
   }
 
   @Test
