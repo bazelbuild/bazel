@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+import subprocess
+
 from absl.testing import absltest
 from src.test.py.bazel import test_base
 
@@ -39,6 +42,38 @@ class BazelServerModeTest(test_base.TestBase):
       if last_pid is not None:
         self.assertEqual(last_pid, new_pid)
       last_pid = new_pid
+
+  def testNewServerReadsFileItsClientInherited(self):
+    if self.IsWindows():
+      self.skipTest('there is no /dev/fd on Windows')
+    self.ScratchFile('MODULE.bazel')
+    self.ScratchFile('BUILD.bazel', ['filegroup(name = "queried")'])
+    self.RunBazel(['shutdown'])
+
+    # What a shell does for --query_file=<(echo //:queried).
+    read_fd, write_fd = os.pipe()
+    try:
+      os.write(write_fd, b'//:queried')
+      os.close(write_fd)
+      result = subprocess.run(
+          [
+              self.Rlocation('io_bazel/src/bazel'),
+              '--bazelrc=' + self._test_bazelrc,
+              'query',
+              '--query_file=/dev/fd/%d' % read_fd,
+          ],
+          cwd=self._test_cwd,
+          env=self._EnvMap(),
+          pass_fds=[read_fd],
+          stdout=subprocess.PIPE,
+          stderr=subprocess.PIPE,
+      )
+    finally:
+      os.close(read_fd)
+    self.assertEqual(
+        result.returncode, 0, result.stderr.decode(errors='replace')
+    )
+    self.assertEqual(result.stdout.decode().split(), ['//:queried'])
 
 
 if __name__ == '__main__':
