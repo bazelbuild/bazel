@@ -254,6 +254,61 @@ TEST_F(WindowsFileOperationsTest, TestCanDeleteExistingFile) {
   ASSERT_EQ(DeletePath(path.c_str(), nullptr), DeletePathResult::kSuccess);
 }
 
+TEST_F(WindowsFileOperationsTest, TestCanDeleteReadOnlyFile) {
+  wstring tmp(kUncPrefix + GetTestTmpDirW());
+  wstring path = tmp + L"\\file" WLINE;
+  EXPECT_TRUE(blaze_util::CreateDummyFile(path));
+  EXPECT_TRUE(SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_READONLY));
+  ASSERT_EQ(DeletePath(path.c_str(), nullptr), DeletePathResult::kSuccess);
+  EXPECT_EQ(GetFileAttributesW(path.c_str()), INVALID_FILE_ATTRIBUTES);
+}
+
+TEST_F(WindowsFileOperationsTest,
+       TestDeletingReadOnlyHardLinkKeepsOtherLinksReadOnly) {
+  wstring tmp(kUncPrefix + GetTestTmpDirW());
+  wstring path = tmp + L"\\file" WLINE;
+  wstring link = tmp + L"\\link" WLINE;
+  EXPECT_TRUE(blaze_util::CreateDummyFile(path));
+  ASSERT_TRUE(CreateHardLinkW(link.c_str(), path.c_str(), nullptr));
+  // The attribute belongs to the file, so both names see it.
+  EXPECT_TRUE(SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_READONLY));
+  ASSERT_EQ(DeletePath(link.c_str(), nullptr), DeletePathResult::kSuccess);
+  EXPECT_EQ(GetFileAttributesW(link.c_str()), INVALID_FILE_ATTRIBUTES);
+  DWORD attr = GetFileAttributesW(path.c_str());
+  ASSERT_NE(attr, INVALID_FILE_ATTRIBUTES);
+  ASSERT_TRUE(attr & FILE_ATTRIBUTE_READONLY);
+  ASSERT_EQ(DeletePath(path.c_str(), nullptr), DeletePathResult::kSuccess);
+}
+
+TEST_F(WindowsFileOperationsTest, TestCanDeleteOtherHardLinkOfMappedFile) {
+  wstring tmp(kUncPrefix + GetTestTmpDirW());
+  wstring path = tmp + L"\\file" WLINE;
+  wstring link = tmp + L"\\link" WLINE;
+  EXPECT_TRUE(blaze_util::CreateDummyFile(path));
+  ASSERT_TRUE(CreateHardLinkW(link.c_str(), path.c_str(), nullptr));
+  // Like a JVM that uses its lib/modules, so without FILE_SHARE_DELETE.
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  ASSERT_NE(file, INVALID_HANDLE_VALUE);
+  HANDLE mapping =
+      CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+  ASSERT_NE(mapping, nullptr);
+  void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+  ASSERT_NE(view, nullptr);
+
+  int other_link = DeletePath(link.c_str(), nullptr);
+  int own_link = DeletePath(path.c_str(), nullptr);
+  UnmapViewOfFile(view);
+  CloseHandle(mapping);
+  CloseHandle(file);
+
+  EXPECT_EQ(other_link, DeletePathResult::kSuccess);
+  EXPECT_EQ(GetFileAttributesW(link.c_str()), INVALID_FILE_ATTRIBUTES);
+  EXPECT_EQ(own_link, DeletePathResult::kAccessDenied);
+  EXPECT_NE(GetFileAttributesW(path.c_str()), INVALID_FILE_ATTRIBUTES);
+}
+
 TEST_F(WindowsFileOperationsTest, TestCanDeleteExistingDirectory) {
   wstring tmp(kUncPrefix + GetTestTmpDirW());
   wstring path = tmp + L"\\dir" WLINE;
