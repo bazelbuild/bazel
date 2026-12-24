@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.server;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.server.InstallBaseGarbageCollector.DELETED_SUFFIX;
+import static com.google.devtools.build.lib.server.InstallBaseGarbageCollector.EXTRACTION_INFIX;
 import static com.google.devtools.build.lib.server.InstallBaseGarbageCollector.LOCK_SUFFIX;
 
 import com.google.devtools.build.lib.testutil.ExternalFileSystemLock;
@@ -33,7 +34,7 @@ import org.junit.runners.JUnit4;
 /** Tests for {@link InstallBaseGarbageCollector}. */
 @RunWith(JUnit4.class)
 public final class InstallBaseGarbageCollectorTest {
-  private static final String OWN_MD5 = "012345678901234567890123456789012";
+  private static final String OWN_MD5 = "01234567890123456789012345678901";
   private static final String OTHER_MD5 = "abcdefabcdefabcdefabcdefabcdefab";
 
   private Path rootDir;
@@ -102,6 +103,62 @@ public final class InstallBaseGarbageCollectorTest {
     setAge(incompleteDeletion, Duration.ofDays(2));
 
     run(Duration.ofDays(1));
+
+    assertDirectoryContents(OWN_MD5);
+  }
+
+  @Test
+  public void incompleteExtraction_notStale_notCollected() throws Exception {
+    Path tmp = createSubdirectory(OTHER_MD5 + EXTRACTION_INFIX + "a1b2c3");
+    setAge(tmp, Duration.ofDays(1));
+
+    run(Duration.ofDays(2));
+
+    assertDirectoryContents(OWN_MD5, OTHER_MD5 + EXTRACTION_INFIX + "a1b2c3");
+  }
+
+  @Test
+  public void incompleteExtraction_staleAndUnlocked_collected() throws Exception {
+    Path tmp = createSubdirectory(OTHER_MD5 + EXTRACTION_INFIX + "a1b2c3");
+    setAge(tmp, Duration.ofDays(3));
+
+    run(Duration.ofDays(2));
+
+    assertDirectoryContents(OWN_MD5);
+  }
+
+  @Test
+  public void incompleteExtraction_staleAndLocked_notCollected() throws Exception {
+    Path tmp = createSubdirectory(OTHER_MD5 + EXTRACTION_INFIX + "a1b2c3");
+    setAge(tmp, Duration.ofDays(3));
+
+    try (var lock = ExternalFileSystemLock.getShared(rootDir.getChild(OTHER_MD5 + LOCK_SUFFIX))) {
+      run(Duration.ofDays(2));
+    }
+
+    assertDirectoryContents(
+        OWN_MD5, OTHER_MD5 + EXTRACTION_INFIX + "a1b2c3", OTHER_MD5 + LOCK_SUFFIX);
+  }
+
+  @Test
+  public void incompleteExtraction_staleNextToItsInstallBase_collectedAndLockKept()
+      throws Exception {
+    Path otherInstallBase = createSubdirectory(OTHER_MD5);
+    setAge(otherInstallBase, Duration.ofDays(1));
+    Path tmp = createSubdirectory(OTHER_MD5 + EXTRACTION_INFIX + "a1b2c3");
+    setAge(tmp, Duration.ofDays(3));
+
+    run(Duration.ofDays(2));
+
+    assertDirectoryContents(OWN_MD5, OTHER_MD5, OTHER_MD5 + LOCK_SUFFIX);
+  }
+
+  @Test
+  public void incompleteExtraction_ofOwnInstallBase_staleCollected() throws Exception {
+    Path tmp = createSubdirectory(OWN_MD5 + EXTRACTION_INFIX + "a1b2c3");
+    setAge(tmp, Duration.ofDays(3));
+
+    run(Duration.ofDays(2));
 
     assertDirectoryContents(OWN_MD5);
   }

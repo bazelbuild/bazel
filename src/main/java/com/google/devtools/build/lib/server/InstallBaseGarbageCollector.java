@@ -38,6 +38,7 @@ import java.util.UUID;
 public final class InstallBaseGarbageCollector {
   @VisibleForTesting static final String LOCK_SUFFIX = ".lock";
   @VisibleForTesting static final String DELETED_SUFFIX = ".deleted";
+  @VisibleForTesting static final String EXTRACTION_INFIX = ".tmp.";
 
   private final Path root;
   private final Path ownInstallBase;
@@ -92,8 +93,51 @@ public final class InstallBaseGarbageCollector {
         // interrupted. Assume the latter and try again, otherwise it will never be deleted.
         // Concurrent attempts are fine because deleteTree treats not found as successful deletion.
         child.deleteTree();
+      } else if (isIncompleteExtraction(child)) {
+        collectIncompleteExtractionWhenStale(child);
       }
     }
+  }
+
+  /**
+   * Deletes a sibling temporary directory that a client was extracting an install base into.
+   *
+   * <p>A client killed during extraction leaves such a directory behind, and no later client reuses
+   * it. Clients extract while holding a shared lock on the install base they create, so holding the
+   * exclusive lock ensures that no extraction into the directory is in progress. Our own install
+   * base is already locked by this server and exists, so no client extracts it; the age check
+   * alone protects an extraction that started before ours finished.
+   */
+  private void collectIncompleteExtractionWhenStale(Path tmp) throws IOException {
+    String name = tmp.getBaseName();
+    Path installBase = root.getChild(name.substring(0, name.indexOf(EXTRACTION_INFIX)));
+    if (!isStale(tmp.statIfFound())) {
+      return;
+    }
+    if (installBase.equals(ownInstallBase)) {
+      tmp.deleteTree();
+      return;
+    }
+    Path lockPath = getLockPath(installBase);
+    try (FileSystemLock lock = FileSystemLock.tryGet(lockPath, LockMode.EXCLUSIVE)) {
+      tmp.deleteTree();
+      if (!installBase.exists()) {
+        // Don't leave behind the lock file we created for an install base that doesn't exist.
+        lockPath.delete();
+      }
+    } catch (LockAlreadyHeldException e) {
+      // A client is extracting this install base right now. Back off.
+    }
+  }
+
+  private boolean isStale(FileStatus status) throws IOException {
+    if (status == null) {
+      return false;
+    }
+    Duration age =
+        Duration.between(
+            Instant.ofEpochSecond(0, status.getLastModifiedTimeNanos()), Instant.now());
+    return age.compareTo(maxAge) >= 0;
   }
 
   private void collectWhenStale(Path installBase) throws IOException {
@@ -107,10 +151,7 @@ public final class InstallBaseGarbageCollector {
         // exclusive lock, but maybe the user or something else in the system did a cleanup.
         return;
       }
-      Duration age =
-          Duration.between(
-              Instant.ofEpochSecond(0, status.getLastModifiedTimeNanos()), Instant.now());
-      if (age.compareTo(maxAge) < 0) {
+      if (!isStale(status)) {
         // The install base was recently used. Back off.
         // If the install base belongs to an older binary that doesn't lock it before use, it's
         // possible to hit a tiny race condition between the older binary checking whether the
@@ -147,9 +188,18 @@ public final class InstallBaseGarbageCollector {
   }
 
   private static boolean isInstallBase(Path path) {
-    String name = path.getBaseName();
+    return isInstallMd5(path.getBaseName());
+  }
+
+  private static boolean isInstallMd5(String name) {
     return name.length() == 32
         && name.chars().allMatch(c -> (c >= 'a' && c <= 'f') || (c >= '0' && c <= '9'));
+  }
+
+  private static boolean isIncompleteExtraction(Path path) {
+    String name = path.getBaseName();
+    int infix = name.indexOf(EXTRACTION_INFIX);
+    return infix >= 0 && isInstallMd5(name.substring(0, infix));
   }
 
   private static boolean isIncompleteDeletion(Path path) {
