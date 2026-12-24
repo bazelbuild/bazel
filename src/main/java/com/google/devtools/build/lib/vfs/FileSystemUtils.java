@@ -378,6 +378,23 @@ public class FileSystemUtils {
     link.createSymbolicLink(target);
   }
 
+  /**
+   * Creates a symbolic link that is never a copy of its target.
+   *
+   * <p>Without native support for symlinks, {@link Path#createSymbolicLink(PathFragment)} copies an
+   * existing file. That is wrong if the link itself is the output: whether the target exists isn't
+   * tracked, and a copy isn't a symlink. Declaring the target to be a directory always results in a
+   * link (a junction on Windows).
+   *
+   * @param type the target file type, used only if symlinks are supported natively
+   */
+  @ThreadSafe
+  public static void createUnresolvedSymbolicLink(
+      Path link, PathFragment target, SymlinkTargetType type) throws IOException {
+    boolean nativeSymlinks = link.getFileSystem().supportsSymbolicLinksNatively(link.asFragment());
+    link.createSymbolicLink(target, nativeSymlinks ? type : SymlinkTargetType.DIRECTORY);
+  }
+
   public static ByteSource asByteSource(final Path path) {
     return new ByteSource() {
       @Override public InputStream openStream() throws IOException {
