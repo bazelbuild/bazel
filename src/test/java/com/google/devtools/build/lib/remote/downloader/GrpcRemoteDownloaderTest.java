@@ -51,6 +51,7 @@ import com.google.devtools.build.lib.remote.ChannelConnectionWithServerCapabilit
 import com.google.devtools.build.lib.remote.ReferenceCountedChannel;
 import com.google.devtools.build.lib.remote.RemoteRetrier;
 import com.google.devtools.build.lib.remote.RemoteRetrier.ExponentialBackoff;
+import com.google.devtools.build.lib.remote.Retrier;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteCacheClient;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
@@ -87,6 +88,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -147,11 +149,18 @@ public class GrpcRemoteDownloaderTest {
 
   private GrpcRemoteDownloader newDownloader(
       RemoteCacheClient cacheClient, Downloader httpDownloader) throws IOException {
-    final RemoteRetrier retrier =
+    return newDownloader(
+        cacheClient,
+        httpDownloader,
         TestUtils.newRemoteRetrier(
             () -> new ExponentialBackoff(remoteOptions),
             RemoteRetrier.EXPERIMENTAL_GRPC_RESULT_CLASSIFIER,
-            retryService);
+            retryService));
+  }
+
+  private GrpcRemoteDownloader newDownloader(
+      RemoteCacheClient cacheClient, Downloader httpDownloader, RemoteRetrier retrier)
+      throws IOException {
     final ReferenceCountedChannel channel =
         new ReferenceCountedChannel(
             new ChannelConnectionWithServerCapabilitiesFactory() {
@@ -307,6 +316,74 @@ public class GrpcRemoteDownloaderTest {
         .containsExactly(
             new FetchEvent(
                 "http://example.com/content.txt", FetchId.Downloader.GRPC, /* success= */ false));
+  }
+
+  @Test
+  public void testWrongBlobDigestFallsBackWithoutCountingFailure() throws Exception {
+    remoteOptions.setRemoteDownloaderLocalFallback(true);
+    final byte[] content = "example content".getBytes(UTF_8);
+    // The server answers with the empty blob instead of the requested one.
+    serviceRegistry.addService(
+        new FetchImplBase() {
+          @Override
+          public void fetchBlob(
+              FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+            responseObserver.onNext(
+                FetchBlobResponse.newBuilder()
+                    .setBlobDigest(DIGEST_UTIL.compute(new byte[0]))
+                    .build());
+            responseObserver.onCompleted();
+          }
+        });
+    Downloader fallbackDownloader = mock(Downloader.class);
+    doAnswer(
+            invocation -> {
+              Path output = invocation.getArgument(5);
+              FileSystemUtils.writeContent(output, content);
+              return null;
+            })
+        .when(fallbackDownloader)
+        .download(any(), any(), any(), any(), any(), any(), any(), any(), any(), eq("context"));
+    AtomicInteger failures = new AtomicInteger();
+    Retrier.CircuitBreaker circuitBreaker =
+        new Retrier.CircuitBreaker() {
+          @Override
+          public Retrier.CircuitBreaker.State state() {
+            return Retrier.CircuitBreaker.State.ACCEPT_CALLS;
+          }
+
+          @Override
+          public void recordFailure(Retrier.CircuitBreaker.State observedState) {
+            failures.incrementAndGet();
+          }
+
+          @Override
+          public void recordSuccess(Retrier.CircuitBreaker.State observedState) {}
+
+          @Override
+          public String failureDetails() {
+            return "";
+          }
+        };
+    RemoteRetrier retrier =
+        new RemoteRetrier(
+            () -> new ExponentialBackoff(remoteOptions),
+            RemoteRetrier.EXPERIMENTAL_GRPC_RESULT_CLASSIFIER,
+            retryService,
+            circuitBreaker);
+    final GrpcRemoteDownloader downloader =
+        newDownloader(new InMemoryCacheClient(), fallbackDownloader, retrier);
+
+    final byte[] downloaded =
+        downloadBlob(
+            downloader,
+            URI.create("http://example.com/content.txt"),
+            Optional.of(
+                Checksum.fromString(KeyType.SHA256, DIGEST_UTIL.compute(content).getHash())));
+
+    assertThat(downloaded).isEqualTo(content);
+    // A wrong answer from the downloader is not a remote cache failure.
+    assertThat(failures.get()).isEqualTo(0);
   }
 
   @Test
