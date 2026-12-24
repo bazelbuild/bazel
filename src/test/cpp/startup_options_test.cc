@@ -21,9 +21,9 @@
 
 #include "src/main/cpp/blaze_util_platform.h"
 #include "src/main/cpp/util/exit_code.h"
-#ifdef __linux
+#include "src/main/cpp/util/file.h"
 #include "src/main/cpp/util/file_platform.h"
-#endif  // __linux
+#include "src/main/cpp/util/path_platform.h"
 #include "src/main/cpp/workspace_layout.h"
 #include "src/test/cpp/test_util.h"
 #include "googletest/include/gtest/gtest.h"
@@ -245,6 +245,71 @@ TEST_F(StartupOptionsTest, ProcessArgsWithMultipleArgstest) {
             startup_options_->original_startup_options_[1].source);
   EXPECT_EQ("--nowrite_command_log",
             startup_options_->original_startup_options_[1].value);
+}
+
+class ServerAotCacheTest : public StartupOptionsTest {
+ protected:
+  void SetUp() override {
+    StartupOptionsTest::SetUp();
+    install_base_ = blaze_util::Path(blaze::GetPathEnv("TEST_TMPDIR"))
+                        .GetRelative("aot_install_base");
+    const blaze_util::Path java = install_base_.GetRelative("embedded_tools")
+                                      .GetRelative("jdk")
+                                      .GetRelative(GetJavaBinaryUnderJavabase());
+    ASSERT_TRUE(blaze_util::MakeDirectories(java.GetParent(), 0755));
+    ASSERT_TRUE(blaze_util::WriteFile("", java, 0755));
+    ASSERT_TRUE(blaze_util::WriteFile(
+        "", install_base_.GetRelative("server.aot"), 0644));
+  }
+
+  // Returns the JVM arguments added with these startup options.
+  std::vector<std::string> GetArguments(
+      const std::vector<std::string>& startup_args) {
+    ReinitStartupOptions();
+    startup_options_->install_base = install_base_;
+    std::vector<RcStartupFlag> flags;
+    for (const std::string& arg : startup_args) {
+      flags.push_back(RcStartupFlag("somewhere", arg));
+    }
+    std::string error;
+    EXPECT_EQ(blaze_exit_code::SUCCESS,
+              startup_options_->ProcessArgs(flags, &error))
+        << error;
+    std::vector<std::string> result;
+    startup_options_->AddServerAotCacheArgument(install_base_, &result);
+    return result;
+  }
+
+  blaze_util::Path install_base_;
+};
+
+TEST_F(ServerAotCacheTest, UsedWithTheEmbeddedJdk) {
+  const std::vector<std::string> expected = {
+      "-XX:AOTCache=" + install_base_.GetRelative("server.aot").AsJvmArgument()};
+  EXPECT_EQ(expected, GetArguments({}));
+  EXPECT_EQ(expected, GetArguments({"--host_jvm_args=-Xmx3g",
+                                    "--host_jvm_args=-XX:+UseParallelGC"}));
+}
+
+TEST_F(ServerAotCacheTest, NotUsedWhenNotInTheInstallBase) {
+  ASSERT_TRUE(blaze_util::UnlinkPath(install_base_.GetRelative("server.aot")));
+  EXPECT_TRUE(GetArguments({}).empty());
+}
+
+TEST_F(ServerAotCacheTest, NotUsedWithAnotherJdkOrClassPath) {
+  EXPECT_TRUE(GetArguments({"--server_javabase=" +
+                            install_base_.AsCommandLineArgument()})
+                  .empty());
+  EXPECT_TRUE(GetArguments({"--extra_classpath=/some.jar"}).empty());
+}
+
+TEST_F(ServerAotCacheTest, NotUsedWithConflictingJvmOptions) {
+  for (const std::string arg :
+       {"-XX:AOTCache=/other.aot", "-XX:AOTCacheOutput=/new.aot",
+        "-XX:AOTMode=record", "-Xshare:off", "-XX:SharedArchiveFile=/a.jsa",
+        "-XX:SharedClassListFile=/a.list", "-XX:DumpLoadedClassList=/a.list"}) {
+    EXPECT_TRUE(GetArguments({"--host_jvm_args=" + arg}).empty()) << arg;
+  }
 }
 
 }  // namespace blaze
