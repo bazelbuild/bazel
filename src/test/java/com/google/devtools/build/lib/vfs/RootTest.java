@@ -24,6 +24,7 @@ import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.skyframe.serialization.AutoRegistry;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecRegistry;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
+import com.google.devtools.build.lib.skyframe.serialization.SerializationException;
 import com.google.devtools.build.lib.skyframe.serialization.testutils.SerializationTester;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.util.Comparator;
@@ -166,5 +167,51 @@ public class RootTest {
         (Root) objectCodecs.deserialize(objectCodecs.serialize(fsAabsoluteRoot));
     assertThat(fsAabsoluteRootDeserialized).isNotSameInstanceAs(fsAabsoluteRoot);
     assertThat(fsAabsoluteRootDeserialized).isEqualTo(fsAabsoluteRoot);
+  }
+
+  @Test
+  public void testSerialization_likelyPopularRootsAbove127() throws Exception {
+    ImmutableList.Builder<Root> likelyRootsBuilder = ImmutableList.builder();
+    for (int i = 0; i < 255; i++) {
+      likelyRootsBuilder.add(Root.fromPath(fs.getPath("/root_" + i)));
+    }
+    ImmutableList<Root> likelyRoots = likelyRootsBuilder.build();
+
+    ImmutableClassToInstanceMap<Object> dependencies =
+        ImmutableClassToInstanceMap.of(
+            Root.RootCodecDependencies.class, new Root.RootCodecDependencies(likelyRoots));
+    ObjectCodecs objectCodecs = new ObjectCodecs(AutoRegistry.get(), dependencies);
+
+    for (int index : new int[] {0, 126, 127, 254}) {
+      Root expected = likelyRoots.get(index);
+      Root deserialized = (Root) objectCodecs.deserialize(objectCodecs.serialize(expected));
+      assertThat(deserialized).isSameInstanceAs(expected);
+    }
+  }
+
+  @Test
+  public void testSerialization_likelyPopularRootIndicatorOutOfBoundsThrowsSerializationException()
+      throws Exception {
+    Root root0 = Root.fromPath(fs.getPath("/root_0"));
+    Root root1 = Root.fromPath(fs.getPath("/root_1"));
+
+    ObjectCodecs writerCodecs =
+        new ObjectCodecs(
+            AutoRegistry.get(),
+            ImmutableClassToInstanceMap.of(
+                Root.RootCodecDependencies.class,
+                new Root.RootCodecDependencies(ImmutableList.of(root0, root1))));
+    ObjectCodecs readerCodecs =
+        new ObjectCodecs(
+            AutoRegistry.get(),
+            ImmutableClassToInstanceMap.of(
+                Root.RootCodecDependencies.class,
+                new Root.RootCodecDependencies(ImmutableList.of(root0))));
+
+    var serialized = writerCodecs.serialize(root1);
+    SerializationException exception =
+        assertThrows(SerializationException.class, () -> readerCodecs.deserialize(serialized));
+    assertThat(exception).hasMessageThat().contains("indicator 2");
+    assertThat(exception).hasMessageThat().contains("1 configured roots");
   }
 }
