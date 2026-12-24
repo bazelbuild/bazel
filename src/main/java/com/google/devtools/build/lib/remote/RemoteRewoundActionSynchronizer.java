@@ -228,7 +228,7 @@ public final class RemoteRewoundActionSynchronizer implements RewoundActionSynch
     }
     try (SilentCloseable c =
         Profiler.instance().profile(ProfilerTask.INFO, "action.prepareOutputsForRewinding")) {
-      prepareOutputsForRewinding(action);
+      prepareOutputsForDeletion(action);
     } catch (Throwable t) {
       writeLock.unlockWrite();
       throw t;
@@ -240,7 +240,8 @@ public final class RemoteRewoundActionSynchronizer implements RewoundActionSynch
    * Cancels all async tasks that operate on the action's outputs and resets any cached data about
    * their prefetching state.
    */
-  private void prepareOutputsForRewinding(Action action) throws InterruptedException {
+  @Override
+  public void prepareOutputsForDeletion(Action action) throws InterruptedException {
     ImmutableList<Cancellable> tasks = outputUploadTasks.remove(actionKeyFor(action));
     if (tasks != null) {
       // Request cancellation from every task before awaiting any one of them so that an
@@ -334,7 +335,7 @@ public final class RemoteRewoundActionSynchronizer implements RewoundActionSynch
   @CheckReturnValue
   public Runnable registerOutputUploadTask(ActionExecutionMetadata action, Cancellable task) {
     PathFragment key = actionKeyFor(action);
-    // merge is atomic with respect to the removal of the entry in prepareOutputsForRewinding.
+    // merge is atomic with respect to the removal of the entry in prepareOutputsForDeletion.
     outputUploadTasks.merge(
         key,
         ImmutableList.of(task),
