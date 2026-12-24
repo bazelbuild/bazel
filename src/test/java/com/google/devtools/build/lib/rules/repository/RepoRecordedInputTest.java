@@ -202,8 +202,8 @@ public class RepoRecordedInputTest extends BuildViewTestCase {
             parse("REPO:bar ").orElseThrow(),
             parse("FILE:@@bar//b.txt 4").orElseThrow(),
             parse("FILE:@@foo//dir DIR").orElseThrow(),
-            // Batch 4: Directory listings always start a new batch, but both @@foo and @@bar have
-            // already been requested.
+            // Batch 4: The directory listing is requested after all inputs up to the next new repo,
+            // since both @@foo and @@bar have already been requested.
             parse("DIRENTS:@@foo//dir 5").orElseThrow(),
             parse("FILE:@@foo//dir/c.txt 6").orElseThrow(),
             parse("FILE:@@bar//c.txt 7").orElseThrow(),
@@ -216,9 +216,58 @@ public class RepoRecordedInputTest extends BuildViewTestCase {
         .containsExactly(
             inputs.subList(0, 1),
             inputs.subList(1, 5),
-            inputs.subList(5, 9),
-            inputs.subList(9, 13),
+            ImmutableList.builder()
+                .addAll(inputs.subList(5, 9))
+                .addAll(inputs.subList(10, 13))
+                .build(),
+            inputs.subList(9, 10),
             inputs.subList(13, 15))
+        .inOrder();
+  }
+
+  @Test
+  public void testSplitIntoBatches_directoryListings() {
+    var files = ImmutableList.<RepoRecordedInput.WithValue>builder();
+    var listings = ImmutableList.<RepoRecordedInput.WithValue>builder();
+    var inputs = ImmutableList.<RepoRecordedInput.WithValue>builder();
+    String path = "dir";
+    for (int i = 0; i < 100; i++) {
+      var file = parse("FILE:@@//%s DIR".formatted(path)).orElseThrow();
+      var listing =
+          parse("%s:@@//%s %d".formatted(i % 2 == 0 ? "DIRENTS" : "DIRTREE", path, i))
+              .orElseThrow();
+      files.add(file);
+      listings.add(listing);
+      inputs.add(file, listing);
+      path += "/dir";
+    }
+
+    // No directory is listed before all of them are known to still be directories.
+    assertThat(splitIntoBatches(inputs.build()))
+        .containsExactly(files.build(), listings.build())
+        .inOrder();
+  }
+
+  @Test
+  public void testSplitIntoBatches_newRepoAfterDirectoryListing() {
+    var inputs =
+        ImmutableList.of(
+            parse("FILE:@@//dir DIR").orElseThrow(),
+            parse("DIRENTS:@@//dir 0").orElseThrow(),
+            // The listing may have determined that @@foo is needed.
+            parse("REPO:foo ").orElseThrow(),
+            parse("FILE:@@foo//dir DIR").orElseThrow(),
+            parse("DIRENTS:@@foo//dir 1").orElseThrow(),
+            // The current batch only consists of a listing.
+            parse("FILE:@@bar//a.txt 2").orElseThrow());
+
+    assertThat(splitIntoBatches(inputs))
+        .containsExactly(
+            inputs.subList(0, 1),
+            inputs.subList(1, 2),
+            inputs.subList(2, 4),
+            inputs.subList(4, 5),
+            inputs.subList(5, 6))
         .inOrder();
   }
 

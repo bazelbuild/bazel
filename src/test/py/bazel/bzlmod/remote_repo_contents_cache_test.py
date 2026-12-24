@@ -16,6 +16,7 @@
 # pylint: disable=g-bad-todo
 
 import os
+import shutil
 import tempfile
 from absl.testing import absltest
 from src.test.py.bazel.bzlmod import remote_repo_contents_cache_test_base
@@ -732,6 +733,115 @@ class RemoteRepoContentsCacheTest(
     self.assertFalse(os.path.exists(os.path.join(repo_dir, 'BUILD')))
     with open(self.Path('bazel-bin/data.txt')) as f:
       self.assertEqual(f.read().strip(), 'PE')
+
+  def setUpRepoListingDirectories(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  root = rctx.path(Label("//:BUILD.bazel")).dirname',
+            '  dirs = [',
+            '    root.get_child(name)',
+            '    for name in rctx.read(Label("//:dirs.txt")).splitlines()',
+            '  ]',
+            '  names = []',
+            '  for _ in range(1000):',
+            '    if not dirs:',
+            '      break',
+            '    for child in dirs.pop().readdir():',
+            '      names.append(child.basename)',
+            '      if child.is_dir:',
+            '        dirs.append(child)',
+            '  rctx.file("names.txt", " ".join(names))',
+            '  rctx.file("BUILD", "exports_files([\'names.txt\'])")',
+            '  print("JUST FETCHED: [%s]" % " ".join(names))',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+
+  def testRecordedInputs_requestsDoNotGrowWithDirectoryListings(self):
+    self.setUpRepoListingDirectories()
+    self.ScratchFile('dirs.txt', ['few', 'many'])
+    grpc_log = self.Path('grpc.log')
+
+    def count_lookups(few, many):
+      for name, depth in (('few', few), ('many', many)):
+        self.ScratchFile('/'.join([name] + ['d'] * depth + ['file.txt']))
+      self.RunBazel(['build', '@my_repo//:names.txt'])
+      self.RunBazel(['clean', '--expunge'])
+      _, _, stderr = self.RunBazel([
+          'build',
+          '@my_repo//:names.txt',
+          '--remote_grpc_log=' + grpc_log,
+      ])
+      self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+      self.RunBazel(['shutdown'])
+      with open(grpc_log, 'rb') as f:
+        return f.read().count(b'ActionCache/GetActionResult')
+
+    few_lookups = count_lookups(1, 1)
+    self.assertGreater(few_lookups, 0)
+    many_lookups = count_lookups(1, 41)
+    # 40 more directories are listed.
+    self.assertLess(many_lookups - few_lookups, 10)
+
+  def testRecordedInputs_listedDirectoryNoLongerExists(self):
+    self.setUpRepoListingDirectories()
+
+    def build():
+      _, _, stderr = self.RunBazel(['build', '@my_repo//:names.txt'])
+      return 'JUST FETCHED' in '\n'.join(stderr)
+
+    def names():
+      with open(os.path.join(self.RepoDir('my_repo'), 'names.txt')) as f:
+        return f.read().split()
+
+    index = 0
+    # Shutting down keeps the marker file, expunging only leaves the cache.
+    for restart in (['shutdown'], ['clean', '--expunge']):
+      for replacement in ('file', 'nothing', 'nothing, not listed'):
+        with self.subTest(restart=restart, replacement=replacement):
+          # Different directories, so that no other case is cached already.
+          index += 1
+          tree = 'tree%d' % index
+          self.ScratchFile('dirs.txt', [tree])
+          self.ScratchFile(tree + '/file.txt')
+          self.ScratchFile(tree + '/nested/deeper/file.txt')
+          self.assertTrue(build())
+          self.assertCountEqual(
+              names(), ['file.txt', 'nested', 'deeper', 'file.txt']
+          )
+          self.RunBazel(restart)
+
+          shutil.rmtree(self.Path(tree + '/nested'))
+          expected = ['file.txt']
+          if replacement == 'file':
+            self.ScratchFile(tree + '/nested')
+            expected = ['file.txt', 'nested']
+          elif replacement == 'nothing, not listed':
+            # An input that precedes all listings changes as well.
+            self.ScratchFile('other%d/other.txt' % index)
+            self.ScratchFile('dirs.txt', ['other%d' % index])
+            expected = ['other.txt']
+          self.assertTrue(build())
+          self.assertCountEqual(names(), expected)
+
+          # The original state is still cached.
+          if replacement == 'file':
+            os.remove(self.Path(tree + '/nested'))
+          self.ScratchFile('dirs.txt', [tree])
+          self.ScratchFile(tree + '/nested/deeper/file.txt')
+          self.RunBazel(['clean', '--expunge'])
+          self.assertFalse(build())
 
   def testNoThrashingBetweenWorkspaces(self):
     module_bazel_lines = [
