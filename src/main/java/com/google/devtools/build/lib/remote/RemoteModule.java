@@ -399,7 +399,10 @@ public final class RemoteModule extends BlazeModule {
     }
 
     var cacheAvailable = setup(env);
-    if (!cacheAvailable) {
+    // Discarding the in-memory repos scans the whole Skyframe graph, which can take many seconds if
+    // the machine is short of memory. That is wasted work if the server is about to exit. If it
+    // keeps running (--iff_heap_size_greater_than), the next command without a cache discards them.
+    if (!cacheAvailable && !"shutdown".equals(env.getCommandName())) {
       if (env.getDirectories().getOutputBase().getFileSystem()
           instanceof RemoteExternalOverlayFileSystem remoteFs) {
         remoteFs.notifyNoCacheAvailable(env.getSkyframeExecutor().getEvaluator());
