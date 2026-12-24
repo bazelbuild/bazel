@@ -544,6 +544,41 @@ message BuildStarted {
 
   // Information about the Java version used by the Blaze server.
   JavaVersionInfo java_version_info = 12;
+
+  // Set if this command could not use an already running server, so that a new
+  // one, without any in-memory state, was started for it. Not set in batch
+  // mode.
+  ServerStart server_start = 13;
+}
+
+// Why the Bazel client started a new server for a command.
+message ServerStart {
+  enum Reason {
+    UNKNOWN = 0;
+    // No server was running.
+    NO_DAEMON = 1;
+    // The running server was killed because it had a different version.
+    NEW_VERSION = 2;
+    // The running server was killed because it had different startup options.
+    NEW_OPTIONS = 3;
+    // The PID file of an earlier server exists, but its process does not.
+    PID_FILE_BUT_NO_SERVER = 4;
+    // The earlier server's process disappeared while the client tried to
+    // connect to it.
+    SERVER_VANISHED = 5;
+    // The earlier server's process was killed because it did not respond.
+    SERVER_UNRESPONSIVE = 6;
+    // The running server was killed because the workspace directory it was
+    // started in has since been moved or deleted.
+    WORKSPACE_DIRECTORY_CHANGED = 7;
+  }
+  Reason reason = 1;
+
+  // The names of the startup options that differ from those of the server that
+  // was killed, sorted and without leading dashes. Only set for NEW_OPTIONS,
+  // and empty if only JVM flags that Bazel chooses itself differ. Values are
+  // left out because they may contain secrets.
+  repeated string changed_startup_options = 2;
 }
 
 // Configuration related to the blaze workspace and output tree.
@@ -1753,6 +1788,31 @@ message BuildMetrics {
   }
 
   BzlMetrics bzl_metrics = 14;
+
+  // Describes why the analysis results of earlier commands were discarded.
+  message AnalysisCacheDiscard {
+    enum Reason {
+      UNKNOWN = 0;
+      // Build options differ from those of the previous build.
+      OPTIONS_CHANGED = 1;
+      // The previous build ran with --discard_analysis_cache.
+      DISCARDED_BY_PREVIOUS_BUILD = 2;
+      // Something other than a build option that affects the configuration
+      // changed.
+      OTHER_CONFIGURATION_CHANGE = 3;
+    }
+    Reason reason = 1;
+
+    // The names of all build options whose change caused the discard, sorted and
+    // without leading dashes. Starlark options are given by their label. Only
+    // set for OPTIONS_CHANGED. Values are left out because they may contain
+    // secrets.
+    repeated string changed_options = 2;
+  }
+
+  // Only set if the server discarded its analysis cache in this command. A new
+  // server has no cache to discard, see BuildStarted.server_start.
+  AnalysisCacheDiscard analysis_cache_discard = 15;
 }
 
 // Event providing additional statistics/logs after completion of the build.

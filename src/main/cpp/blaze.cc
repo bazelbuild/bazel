@@ -39,8 +39,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
 #include <chrono>  // NOLINT (gRPC requires this)
 #include <climits>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>  // NOLINT
@@ -79,6 +81,7 @@
 #include "src/main/cpp/util/port.h"
 #include "src/main/cpp/workspace_layout.h"
 #include "src/main/protobuf/command_server.grpc.pb.h"
+#include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
@@ -194,6 +197,8 @@ static const char *ReasonString(RestartReason reason) {
       return "server_vanished";
     case SERVER_UNRESPONSIVE:
       return "server_unresponsive";
+    case WORKSPACE_DIRECTORY_CHANGED:
+      return "workspace_directory_changed";
   }
 
   BAZEL_DIE(blaze_exit_code::INTERNAL_ERROR)
@@ -345,6 +350,11 @@ static void AddLoggingArgs(
   if (logging_info.restart_reason != NO_RESTART) {
     args->push_back(string("--restart_reason=") +
                     ReasonString(logging_info.restart_reason));
+  }
+  if (!logging_info.changed_startup_options.empty()) {
+    args->push_back(
+        absl::StrCat("--changed_startup_options=",
+                     absl::StrJoin(logging_info.changed_startup_options, ",")));
   }
   args->push_back(string("--binary_path=") + logging_info.binary_path);
 }
@@ -673,6 +683,49 @@ static bool AreStartupOptionsDifferent(
   return options_different || !old_args.empty() || !new_args.empty();
 }
 
+// Returns the startup options in the given server command line. They follow the
+// JVM arguments, which end with the server jar or the main class, and always
+// have the form --name or --name=value (see GetServerExeArgs).
+static std::multiset<string> GetStartupOptionArgs(
+    const vector<string>& server_args) {
+  std::multiset<string> result;
+  for (auto it = server_args.rbegin();
+       it != server_args.rend() && absl::StartsWith(*it, "--"); ++it) {
+    if (!IsVolatileArg(*it)) {
+      result.insert(*it);
+    }
+  }
+  return result;
+}
+
+// Returns the sorted names of the startup options that differ between the two
+// server command lines. Never returns their values, which may contain secrets.
+static vector<string> GetChangedStartupOptionNames(
+    const vector<string>& old_server_args,
+    const vector<string>& new_server_args) {
+  const std::multiset<string> old_options =
+      GetStartupOptionArgs(old_server_args);
+  const std::multiset<string> new_options =
+      GetStartupOptionArgs(new_server_args);
+  vector<string> different_args;
+  std::set_symmetric_difference(old_options.begin(), old_options.end(),
+                                new_options.begin(), new_options.end(),
+                                std::back_inserter(different_args));
+  std::set<string> names;
+  for (const string& arg : different_args) {
+    names.insert(arg.substr(2, arg.find('=') - 2));
+  }
+  vector<string> result;
+  for (const string& name : names) {
+    // A changed boolean option is --name on one side and --noname on the other.
+    if (absl::StartsWith(name, "no") && names.count(name.substr(2)) > 0) {
+      continue;
+    }
+    result.push_back(name);
+  }
+  return result;
+}
+
 // Kills the running Blaze server, if any, if the startup options do not match.
 // Returns true if the server has been killed.
 static bool KillRunningServerIfDifferentStartupOptions(
@@ -704,6 +757,8 @@ static bool KillRunningServerIfDifferentStartupOptions(
                                  &old_server_options,
                                  &new_server_options)) {
     logging_info->restart_reason = NEW_OPTIONS;
+    logging_info->changed_startup_options =
+        GetChangedStartupOptionNames(old_arguments, server_exe_args);
 
     string different_startup_options_message;
     absl::StrAppend(
@@ -810,6 +865,7 @@ static ATTRIBUTE_NORETURN void RunClientServerMode(
       if (is_shutdown) {
         exit(blaze_exit_code::SUCCESS);
       }
+      logging_info->SetRestartReasonIfNotSet(WORKSPACE_DIRECTORY_CHANGED);
     } else {
       break;
     }

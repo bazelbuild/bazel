@@ -584,6 +584,18 @@ public abstract class CommonCommandOptions extends OptionsBase {
   public abstract void setRestartReason(String value);
 
   @Option(
+      name = "changed_startup_options",
+      defaultValue = "",
+      converter = Converters.CommaSeparatedOptionListConverter.class,
+      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
+      effectTags = {OptionEffectTag.AFFECTS_OUTPUTS, OptionEffectTag.BAZEL_MONITORING},
+      metadataTags = {OptionMetadataTag.HIDDEN},
+      help =
+          "The names, without values, of the startup options whose change caused the server"
+              + " restart.")
+  public abstract List<String> getChangedStartupOptions();
+
+  @Option(
       name = "binary_path",
       defaultValue = "",
       documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,

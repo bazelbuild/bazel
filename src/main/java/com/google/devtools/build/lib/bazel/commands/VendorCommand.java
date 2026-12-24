@@ -145,7 +145,8 @@ public final class VendorCommand implements BlazeCommand {
                 env.getCommandStartTime(),
                 /* separateFinishedEvent= */ true,
                 /* showProgress= */ true,
-                env.getCommandId().toString()));
+                env.getCommandId().toString(),
+                env.getServerStart()));
 
     // IS_VENDOR_COMMAND & VENDOR_DIR is already injected in "BazelRepositoryModule", we just need
     // to update this value for the delegator function to recognize this call is from VendorCommand

@@ -1799,7 +1799,8 @@ public final class BuildEventStreamerTest extends BuildEventStreamerTestBase {
                 .setStartTimeMillis(10842L)
                 .build(),
             null,
-            "/tmp/build");
+            "/tmp/build",
+            /* serverStart= */ null);
     BuildCompleteEvent buildCompleteEvent =
         buildCompleteEvent(
             DetailedExitCode.of(
@@ -1839,7 +1840,8 @@ public final class BuildEventStreamerTest extends BuildEventStreamerTestBase {
                 .setStartTimeMillis(10842L)
                 .build(),
             null,
-            "/tmp/build");
+            "/tmp/build",
+            /* serverStart= */ null);
     BuildCompleteEvent buildCompleteEvent =
         buildCompleteEvent(
             DetailedExitCode.of(
