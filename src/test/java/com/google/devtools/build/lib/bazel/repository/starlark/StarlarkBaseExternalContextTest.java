@@ -21,11 +21,16 @@ import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.bazel.repository.decompressor.DecompressorValue;
 import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager;
@@ -39,6 +44,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
+import com.google.devtools.build.skyframe.WorkerSkyKeyComputeState;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
@@ -49,7 +55,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.annotation.Nullable;
 import net.starlark.java.annot.StarlarkMethod;
 import net.starlark.java.eval.Dict;
@@ -182,10 +188,14 @@ public class StarlarkBaseExternalContextTest {
 
   /** Creates a StarlarkContext with the given path. */
   private TestStarlarkBaseExternalContext setupStarlarkContext(Path testPath) {
+    return setupStarlarkContext(testPath, environment);
+  }
+
+  private TestStarlarkBaseExternalContext setupStarlarkContext(Path testPath, Environment env) {
     return new TestStarlarkBaseExternalContext(
         /* workingDirectory= */ testPath,
         /* directories= */ blazeDirectories,
-        /* env= */ environment,
+        /* env= */ env,
         /* repoEnv= */ null,
         /* nonstrictRepoEnv= */ null,
         /* downloadManager= */ downloadManager,
@@ -210,7 +220,7 @@ public class StarlarkBaseExternalContextTest {
     testPath.getRelative("output").createDirectory();
     try (StarlarkBaseExternalContext sbec = setupStarlarkContext(testPath)) {
       when(environment.getListener()).thenReturn(extendedEventHandler);
-      CompletableFuture<Path> testFuture = new CompletableFuture<>();
+      SettableFuture<Path> testFuture = SettableFuture.create();
 
       // Fake out the Future (which controls what debugPrint will print).
       when(downloadManager.startDownload(
@@ -249,13 +259,13 @@ public class StarlarkBaseExternalContextTest {
       assertThat(runningPrinter.toString()).contains("(state: RUNNING)");
 
       // Complete the future and check debugPrint shows the SUCCESS state.
-      testFuture.complete(fs.getPath("/test/output"));
+      testFuture.set(fs.getPath("/test/output"));
       Printer successPrinter = new Printer();
       starlarkPendingDownload.debugPrint(successPrinter, starlarkThread);
       assertThat(successPrinter.toString()).contains("(state: SUCCESS)");
 
       // Create a download that will fail.
-      CompletableFuture<Path> failingFuture = new CompletableFuture<>();
+      SettableFuture<Path> failingFuture = SettableFuture.create();
       when(downloadManager.startDownload(
               /* executorService= */ any(),
               /* originalUrls= */ any(),
@@ -283,7 +293,7 @@ public class StarlarkBaseExternalContextTest {
               /* block= */ false,
               /* thread= */ starlarkThread);
       StarlarkValue starlarkFailingDownload = (StarlarkValue) failingDownload;
-      failingFuture.completeExceptionally(new Throwable());
+      failingFuture.setException(new Throwable());
 
       // Check debugPrint shows FAILED.
       Printer failingPrinter = new Printer();
@@ -323,7 +333,7 @@ public class StarlarkBaseExternalContextTest {
             /* clientEnv= */ any(),
             /* context= */ any(),
             /* mayHardlink= */ anyBoolean()))
-        .thenReturn(new CompletableFuture<>());
+        .thenReturn(SettableFuture.create());
 
     try (StarlarkBaseExternalContext sbec = setupStarlarkContext(testPath)) {
       when(environment.getListener()).thenReturn(extendedEventHandler);
@@ -388,7 +398,7 @@ public class StarlarkBaseExternalContextTest {
             /* clientEnv= */ any(),
             /* context= */ any(),
             /* mayHardlink= */ anyBoolean()))
-        .thenReturn(new CompletableFuture<>());
+        .thenReturn(SettableFuture.create());
     try (StarlarkBaseExternalContext sbec = setupStarlarkContext(testPath)) {
       StructImpl struct =
           sbec.downloadAndExtract(
@@ -445,7 +455,7 @@ public class StarlarkBaseExternalContextTest {
             /* clientEnv= */ any(),
             /* context= */ any(),
             /* mayHardlink= */ anyBoolean()))
-        .thenReturn(new CompletableFuture<>());
+        .thenReturn(SettableFuture.create());
     try (StarlarkBaseExternalContext sbec = setupStarlarkContext(testPath)) {
       StructImpl struct =
           sbec.downloadAndExtract(
@@ -469,6 +479,121 @@ public class StarlarkBaseExternalContextTest {
       assertThat(struct.getValue("error", String.class))
           .isEqualTo("java.io.IOException: test exception");
     }
+  }
+
+  /** Calls a Starlark method that waits for a download. */
+  @FunctionalInterface
+  private interface WaitingCall {
+    Object call(StarlarkBaseExternalContext context) throws Exception;
+  }
+
+  /**
+   * Asserts that the given call lets go of the host Skyframe thread while the download is running,
+   * and completes once the download is done and the host SkyFunction has been restarted.
+   */
+  private void assertFreesHostThreadWhileDownloading(WaitingCall waitingCall) throws Exception {
+    Path testPath = new InMemoryFileSystem(DigestHashFunction.SHA256).getPath("/test");
+    testPath.getRelative("output").createDirectoryAndParents();
+    Path downloadedFile = testPath.getRelative("file.gz");
+    try (OutputStream o = downloadedFile.getOutputStream()) {
+      o.write(getEmptyTarGzBytes());
+    }
+    SettableFuture<Path> download = SettableFuture.create();
+    when(downloadManager.tryAcquireYieldPermit(download)).thenReturn(true);
+    when(downloadManager.startDownload(
+            /* executorService= */ any(),
+            /* originalUrls= */ any(),
+            /* headers= */ any(),
+            /* authHeaders= */ any(),
+            /* checksum= */ any(),
+            /* canonicalId= */ any(),
+            /* type= */ any(),
+            /* output= */ any(),
+            /* clientEnv= */ any(),
+            /* context= */ any(),
+            /* mayHardlink= */ anyBoolean()))
+        .thenReturn(download);
+    // Fails instead of blocking forever if the download isn't done.
+    when(downloadManager.finalizeDownload(any()))
+        .thenAnswer(
+            invocation -> Futures.getDone(invocation.<ListenableFuture<Path>>getArgument(0)));
+
+    Environment firstEnv = mock(Environment.class);
+    when(firstEnv.getListener()).thenReturn(extendedEventHandler);
+    AtomicReference<ListenableFuture<?>> externalDep = new AtomicReference<>();
+    when(firstEnv.valuesMissing()).thenAnswer(unused -> externalDep.get() != null);
+    doAnswer(invocation -> {
+          externalDep.set(invocation.getArgument(0));
+          return null;
+        })
+        .when(firstEnv)
+        .dependOnFuture(any());
+    Environment restartedEnv = mock(Environment.class);
+    when(restartedEnv.getListener()).thenReturn(extendedEventHandler);
+
+    try (var state = new WorkerSkyKeyComputeState<Object>()) {
+      WorkerSkyKeyComputeState.WorkerCallable<Object> worker =
+          workerEnv -> {
+            try (StarlarkBaseExternalContext context = setupStarlarkContext(testPath, workerEnv)) {
+              Object result = waitingCall.call(context);
+              context.markSuccessful();
+              return result;
+            }
+          };
+      assertThat(state.startOrContinueWork(firstEnv, "worker", worker)).isNull();
+      assertThat(externalDep.get()).isSameInstanceAs(download);
+
+      download.set(downloadedFile);
+      Object result = state.startOrContinueWork(restartedEnv, "worker", worker);
+      assertThat(((StructImpl) result).getValue("success", Boolean.class)).isTrue();
+    }
+  }
+
+  private Object download(StarlarkBaseExternalContext context, boolean block) throws Exception {
+    return context.download(
+        /* url= */ "http://example.com/file.gz",
+        /* output= */ "/test/output/file.gz",
+        /* sha256= */ SHA256_EMPTY_GZ_FILE,
+        /* executable= */ false,
+        /* allowFail= */ false,
+        /* canonicalId= */ "id",
+        /* authUnchecked= */ Dict.empty(),
+        /* headersUnchecked= */ Dict.empty(),
+        /* integrity= */ "",
+        /* block= */ block,
+        /* thread= */ starlarkThread);
+  }
+
+  @Test
+  public void download_freesHostThreadWhileDownloading() throws Exception {
+    assertFreesHostThreadWhileDownloading(context -> download(context, /* block= */ true));
+  }
+
+  @Test
+  public void download_asyncWait_freesHostThreadWhileDownloading() throws Exception {
+    assertFreesHostThreadWhileDownloading(
+        context -> callStarlarkMethod(download(context, /* block= */ false), "wait"));
+  }
+
+  @Test
+  public void downloadAndExtract_freesHostThreadWhileDownloading() throws Exception {
+    assertFreesHostThreadWhileDownloading(
+        context ->
+            context.downloadAndExtract(
+                /* url= */ "http://example.com/file.gz",
+                /* output= */ "/test/output",
+                /* sha256= */ SHA256_EMPTY_GZ_FILE,
+                /* type= */ "gz",
+                /* stripPrefix= */ "",
+                /* allowFail= */ false,
+                /* canonicalId= */ "id",
+                /* authUnchecked= */ Dict.empty(),
+                /* headersUnchecked= */ Dict.empty(),
+                /* integrity= */ "",
+                /* renameFiles= */ Dict.empty(),
+                /* oldStripPrefix= */ "",
+                /* stripComponentsI= */ StarlarkInt.of(0),
+                /* thread= */ starlarkThread));
   }
 
   @Test
@@ -496,7 +621,7 @@ public class StarlarkBaseExternalContextTest {
             /* clientEnv= */ any(),
             /* context= */ any(),
             /* mayHardlink= */ anyBoolean()))
-        .thenReturn(new CompletableFuture<>());
+        .thenReturn(SettableFuture.create());
 
     // All loopback variants should be allowed without checksum.
     String[] localhostUrls = {
@@ -612,7 +737,7 @@ public class StarlarkBaseExternalContextTest {
             /* clientEnv= */ any(),
             /* context= */ any(),
             /* mayHardlink= */ anyBoolean()))
-        .thenReturn(new CompletableFuture<>());
+        .thenReturn(SettableFuture.create());
 
     Dict<String, Dict<String, Object>> auth =
         Dict.<String, Dict<String, Object>>builder()

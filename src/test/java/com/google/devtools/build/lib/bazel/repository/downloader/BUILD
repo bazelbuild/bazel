@@ -33,6 +33,7 @@ java_library(
         "//third_party/java/auth_kit",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
+        "//third_party/java/guava:concurrent",
         "//third_party/java/guava:hash",
         "//third_party/java/guava:io",
         "//third_party/java/jsr305_annotations",
