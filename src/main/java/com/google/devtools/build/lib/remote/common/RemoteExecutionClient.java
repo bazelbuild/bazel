@@ -28,7 +28,7 @@ import java.io.OutputStream;
 public interface RemoteExecutionClient {
 
   /** Returns the cache capabilities of the remote execution server */
-  ServerCapabilities getServerCapabilities() throws IOException;
+  ServerCapabilities getServerCapabilities() throws IOException, InterruptedException;
 
   /** Execute an action remotely using Remote Execution API. */
   ExecuteResponse executeRemotely(

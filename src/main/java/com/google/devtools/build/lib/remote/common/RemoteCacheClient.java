@@ -50,7 +50,8 @@ public abstract class RemoteCacheClient implements MissingDigestsFinder {
 
   private final AsyncTaskCache.NoResult<Digest> casUploadCache = AsyncTaskCache.NoResult.create();
 
-  public abstract ServerCapabilities getServerCapabilities() throws IOException;
+  public abstract ServerCapabilities getServerCapabilities()
+      throws IOException, InterruptedException;
 
   public abstract ListenableFuture<ServerCapabilities> serverCapabilities();
 

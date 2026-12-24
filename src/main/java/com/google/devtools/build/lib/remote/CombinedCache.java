@@ -223,7 +223,7 @@ public class CombinedCache extends AbstractReferenceCounted {
     return digestUtil;
   }
 
-  public CacheCapabilities getRemoteCacheCapabilities() throws IOException {
+  public CacheCapabilities getRemoteCacheCapabilities() throws IOException, InterruptedException {
     return getRemoteServerCapabilities().getCacheCapabilities();
   }
 
@@ -234,7 +234,8 @@ public class CombinedCache extends AbstractReferenceCounted {
     return remoteCacheClient.getAuthority();
   }
 
-  public ServerCapabilities getRemoteServerCapabilities() throws IOException {
+  public ServerCapabilities getRemoteServerCapabilities()
+      throws IOException, InterruptedException {
     if (remoteCacheClient == null) {
       return ServerCapabilities.getDefaultInstance();
     }
@@ -359,7 +360,7 @@ public class CombinedCache extends AbstractReferenceCounted {
   }
 
   /** Returns whether the remote action cache supports updating action results. */
-  public boolean remoteActionCacheSupportsUpdate() {
+  public boolean remoteActionCacheSupportsUpdate() throws InterruptedException {
     try {
       return getRemoteCacheCapabilities().getActionCacheUpdateCapabilities().getUpdateEnabled();
     } catch (IOException ignored) {

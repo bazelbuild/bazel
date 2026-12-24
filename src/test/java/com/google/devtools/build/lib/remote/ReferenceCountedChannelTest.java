@@ -23,9 +23,11 @@ import static org.mockito.Mockito.when;
 
 import build.bazel.remote.execution.v2.ServerCapabilities;
 import build.bazel.semver.SemVer;
+import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.remote.ChannelConnectionWithServerCapabilitiesFactory.ChannelConnectionWithServerCapabilities;
 import io.grpc.ManagedChannel;
 import io.reactivex.rxjava3.core.Single;
+import java.util.concurrent.CountDownLatch;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -93,5 +95,81 @@ public class ReferenceCountedChannelTest {
 
     // Verify factory only created connection once for capabilities check
     verify(factory).create();
+  }
+
+  @Test
+  public void getServerCapabilities_interrupted_throwsInterruptedException() throws Exception {
+    var requested = new CountDownLatch(1);
+    ReferenceCountedChannel channel = createChannelWithUnresponsiveServer(requested);
+    var caller = new CapabilitiesCaller(channel);
+
+    caller.start();
+    requested.await();
+    caller.interrupt();
+
+    assertThat(caller.awaitException()).isInstanceOf(InterruptedException.class);
+  }
+
+  @Test
+  public void getServerCapabilities_interruptedWhileAnotherThreadAsks_throwsInterruptedException()
+      throws Exception {
+    var requested = new CountDownLatch(1);
+    ReferenceCountedChannel channel = createChannelWithUnresponsiveServer(requested);
+    var first = new CapabilitiesCaller(channel);
+    var second = new CapabilitiesCaller(channel);
+    first.start();
+    requested.await();
+
+    try {
+      second.start();
+      second.interrupt();
+
+      assertThat(second.awaitException()).isInstanceOf(InterruptedException.class);
+      assertThat(first.isAlive()).isTrue();
+    } finally {
+      first.interrupt();
+      var unused = first.awaitException();
+    }
+  }
+
+  /**
+   * Returns a channel to a server that never answers the request for its capabilities, and counts
+   * down {@code requested} when that request is made.
+   */
+  private static ReferenceCountedChannel createChannelWithUnresponsiveServer(
+      CountDownLatch requested) {
+    ChannelConnectionWithServerCapabilitiesFactory factory =
+        mock(ChannelConnectionWithServerCapabilitiesFactory.class);
+    when(factory.maxConcurrency()).thenReturn(100);
+    var connection =
+        new ChannelConnectionWithServerCapabilities(
+            mock(ManagedChannel.class),
+            Single.<ServerCapabilities>never().doOnSubscribe(_ -> requested.countDown()));
+    when(factory.create()).thenAnswer(_ -> Single.just(connection));
+    return new ReferenceCountedChannel(factory);
+  }
+
+  private static final class CapabilitiesCaller extends Thread {
+    private final ReferenceCountedChannel channel;
+    private final SettableFuture<Throwable> exception = SettableFuture.create();
+
+    CapabilitiesCaller(ReferenceCountedChannel channel) {
+      this.channel = channel;
+      setDaemon(true);
+    }
+
+    @Override
+    public void run() {
+      try {
+        var unused = channel.getServerCapabilities();
+        exception.setException(new AssertionError("the server didn't answer"));
+      } catch (Throwable t) {
+        exception.set(t);
+      }
+    }
+
+    Throwable awaitException() throws Exception {
+      return exception.get(30, SECONDS);
+    }
   }
 }
