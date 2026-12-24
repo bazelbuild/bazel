@@ -26,6 +26,9 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.hash.HashCode;
 import com.google.common.hash.HashFunction;
+import com.google.common.hash.Hasher;
+import com.google.common.io.ByteArrayDataOutput;
+import com.google.common.io.ByteStreams;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.server.ExecLock;
@@ -41,11 +44,14 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
+import com.google.devtools.build.lib.vfs.bazel.BazelHashFunctions;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -54,11 +60,15 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.GuardedBy;
@@ -92,7 +102,11 @@ import javax.annotation.concurrent.GuardedBy;
  *
  * <p>With {@code --experimental_repo_contents_cache_read_only}, the directories and files of a repo
  * are made read-only when it is moved into the cache. Such entries are kept in their own entry
- * directories, apart from writable ones.
+ * directories, apart from writable ones. Garbage collection then makes entries with identical
+ * read-only contents share one copy in {@link #SHARED_CONTENTS_DIR}, which their contents directory
+ * becomes a symlink to: a change to a .bzl file that a repo rule loads changes the predeclared
+ * inputs hash of its repos, even if it doesn't change what they contain. Leased entries keep their
+ * own contents until the lease ends. A shared copy is deleted once no entry links it.
  */
 public final class LocalRepoContentsCache {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
@@ -145,6 +159,28 @@ public final class LocalRepoContentsCache {
    */
   public static final String LAYOUT_DIR = "v2";
 
+  /**
+   * The directory, relative to {@link #LAYOUT_DIR}, of the contents that entries share, each named
+   * after the digest of what it contains, and the size file of each.
+   */
+  public static final String SHARED_CONTENTS_DIR = "_shared";
+
+  /**
+   * The suffix of the file next to a cache entry that remembers the digest of its read-only
+   * contents; see {@link #hashContents}.
+   */
+  private static final String CONTENTS_DIGEST_SUFFIX = ".contents_digest";
+
+  /**
+   * The suffix of the name that garbage collection gives to the contents directory of an entry
+   * while it replaces it with a symlink to identical shared contents.
+   */
+  private static final String UNSHARED_CONTENTS_SUFFIX = ".unshared";
+
+  /** The hash function that names shared contents: BLAKE3, unless this Bazel was built without. */
+  private static final DigestHashFunction CONTENTS_HASH =
+      BazelHashFunctions.BLAKE3 != null ? BazelHashFunctions.BLAKE3 : DigestHashFunction.SHA256;
+
   private static final String LEASE_LOCK_SUFFIX = ".lock";
   private static final String LEASE_ENTRIES_SUFFIX = ".entries";
 
@@ -185,6 +221,15 @@ public final class LocalRepoContentsCache {
    */
   private final Map<String, Path> entryOfRepo = new ConcurrentHashMap<>();
 
+  private boolean readOnlyRequested;
+
+  /**
+   * Whether read-only entries are used: they were requested and the cache's file system can make
+   * them read-only. Otherwise a change of the flag would only refetch repos into a second, equally
+   * writable entry.
+   */
+  private boolean readOnly;
+
   /**
    * Like {@link #entryOfRepo}, but for repos that link to an entry in the layout of older Bazel
    * versions, which has no leases.
@@ -199,15 +244,6 @@ public final class LocalRepoContentsCache {
   @GuardedBy("this")
   @Nullable
   private FileSystemLock oldLayoutLock;
-
-  private boolean readOnlyRequested;
-
-  /**
-   * Whether read-only entries are used: they were requested and the cache's file system can make
-   * them read-only. Otherwise a change of the flag would only refetch repos into a second, equally
-   * writable entry.
-   */
-  private boolean readOnly;
 
   /**
    * The contents directories this server failed to move to the trash, so that a failure that
@@ -564,7 +600,10 @@ public final class LocalRepoContentsCache {
   public synchronized boolean useEntry(CandidateRepo candidate) throws InterruptedException {
     Preconditions.checkState(root != null);
     try (var gcLock = FileSystemLock.get(root.getChild(LOCK_PATH), LockMode.SHARED)) {
-      if (!candidate.recordedInputsFile().exists()) {
+      // An entry without contents, or whose contents link shared contents that are gone, is left
+      // by a garbage collection that died while it made the entry share its contents. Garbage
+      // collection deletes it.
+      if (!candidate.recordedInputsFile().exists() || !candidate.contentsDir().isDirectory()) {
         return false;
       }
       addToLease(candidate.id());
@@ -643,9 +682,9 @@ public final class LocalRepoContentsCache {
     synchronized (this) {
       try (var gcLock = FileSystemLock.get(root.getChild(LOCK_PATH), LockMode.SHARED)) {
         // Garbage collection deletes entries while it holds the lock exclusively, so an entry
-        // that exists now stays until the lease ends.
-        if (!candidate.recordedInputsFile().exists()
-            || !contentsDir.isDirectory(Symlinks.NOFOLLOW)) {
+        // that exists now stays until the lease ends. Its contents may be a symlink to shared
+        // contents, which are kept while an entry links them.
+        if (!candidate.recordedInputsFile().exists() || !contentsDir.isDirectory()) {
           return LinkedEntry.UNUSABLE;
         }
         addToLease(candidate.id());
@@ -772,7 +811,7 @@ public final class LocalRepoContentsCache {
       }
       if (size >= 0) {
         try {
-          writeSize(newEntry, size);
+          writeSideFile(sizeFile(newEntry), Long.toString(size));
         } catch (IOException e) {
           // Garbage collection measures it.
           logger.atInfo().withCause(e).log("Could not write %s", sizeFile(newEntry));
@@ -805,20 +844,20 @@ public final class LocalRepoContentsCache {
   }
 
   /**
-   * Removes the owner's write permission from the directories and files of a new cache entry, so
-   * that writes through the symlink to it fail instead of changing it for every workspace. If that
-   * fails, restores the permissions it changed and reports a warning: the entry is still correct,
-   * just not protected.
+   * Removes every write permission from the directories and files of a new cache entry, so that
+   * writes through the symlink to it fail instead of changing it for every workspace, and so that
+   * garbage collection can share its contents with identical entries. If that fails, restores the
+   * permissions it changed and reports a warning: the entry is still correct, just not protected.
    */
   private static void makeReadOnly(Path contentsDir, String repoName, EventHandler eventHandler) {
-    var changed = new ArrayList<Path>();
+    var changed = new LinkedHashMap<Path, Integer>();
     try {
       makeTreeReadOnly(contentsDir, changed);
     } catch (IOException e) {
       int stillReadOnly = 0;
-      for (Path path : changed) {
+      for (var pathAndMode : changed.entrySet()) {
         try {
-          path.setWritable(true);
+          setUnixMode(pathAndMode.getKey(), pathAndMode.getValue());
         } catch (IOException restoreError) {
           stillReadOnly++;
         }
@@ -836,7 +875,7 @@ public final class LocalRepoContentsCache {
     }
   }
 
-  private static void makeTreeReadOnly(Path dir, List<Path> changed) throws IOException {
+  private static void makeTreeReadOnly(Path dir, Map<Path, Integer> changed) throws IOException {
     for (Dirent dirent : dir.readdir(Symlinks.NOFOLLOW)) {
       Path child = dir.getChild(dirent.getName());
       switch (dirent.getType()) {
@@ -849,7 +888,7 @@ public final class LocalRepoContentsCache {
     clearWritable(dir, /* isFile= */ false, changed);
   }
 
-  private static void clearWritable(Path path, boolean isFile, List<Path> changed)
+  private static void clearWritable(Path path, boolean isFile, Map<Path, Integer> changed)
       throws IOException {
     Map<String, Object> attributes =
         Files.readAttributes(
@@ -859,11 +898,23 @@ public final class LocalRepoContentsCache {
     int mode = (int) attributes.get("mode") & 07777;
     // A file with other links, such as one that --experimental_repository_cache_hardlinks linked
     // from the repository cache, shares its permissions with them.
-    if ((mode & 0200) == 0 || (isFile && (int) attributes.get("nlink") > 1)) {
+    if ((mode & 0222) == 0 || (isFile && (int) attributes.get("nlink") > 1)) {
       return;
     }
-    path.chmod(mode & ~0200);
-    changed.add(path);
+    setUnixMode(path, mode & ~0222);
+    changed.put(path, mode);
+  }
+
+  /**
+   * Sets all permissions of a path. {@link Path#chmod} sets only those of the owner on file systems
+   * without native support, such as {@link com.google.devtools.build.lib.vfs.JavaIoFileSystem}.
+   */
+  private static void setUnixMode(Path path, int mode) throws IOException {
+    Files.setAttribute(
+        path.getFileSystem().getNioPath(path.asFragment()),
+        "unix:mode",
+        mode,
+        LinkOption.NOFOLLOW_LINKS);
   }
 
   /**
@@ -955,7 +1006,7 @@ public final class LocalRepoContentsCache {
       return;
     }
     Path trashDir = ensureTrashDir();
-    if (!isOwnDirectory(trashDir)) {
+    if (!isOwnDirectory(trashDir) || !isOwnDirectory(sharedContentsDir())) {
       return;
     }
     boolean limited =
@@ -968,18 +1019,12 @@ public final class LocalRepoContentsCache {
     }
   }
 
-  /** Returns the current time of the cache's file system, which may differ from this host's. */
-  private Instant fileSystemNow() throws IOException {
-    root.createDirectoryAndParents();
-    root.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
-    return Instant.ofEpochSecond(0, root.getLastModifiedTimeNanos());
-  }
-
   private void runGc(Duration maxAge, long maxSize) throws InterruptedException, IOException {
+    root.createDirectoryAndParents();
     Instant now = fileSystemNow();
     Instant cutoff = maxAge.isZero() ? Instant.MIN : now.minus(maxAge);
     Path trashDir = ensureTrashDir();
-    if (!isOwnDirectory(trashDir)) {
+    if (!isOwnDirectory(trashDir) || !isOwnDirectory(sharedContentsDir())) {
       return;
     }
     var leases = new LeaseReader(root.getChild(LEASES_PATH));
@@ -1012,11 +1057,40 @@ public final class LocalRepoContentsCache {
         }
       }
     }
+    if (!leasesUnreadable) {
+      if (readOnly) {
+        shareIdenticalContents(leases, trashDir);
+      }
+      deleteUnusedSharedContents(leases, trashDir);
+    }
     if (maxSize > 0 && !leasesUnreadable) {
       collectLeastRecentlyUsed(maxSize, leases, trashDir);
     }
     deleteTrash(trashDir);
     collectOldLayout(cutoff);
+  }
+
+  /**
+   * Returns the current time of the file system of the cache, which may differ from that of this
+   * host, as the mtime of {@link #root} after touching it.
+   */
+  private Instant fileSystemNow() throws IOException {
+    root.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
+    return Instant.ofEpochSecond(0, root.getLastModifiedTimeNanos());
+  }
+
+  /**
+   * Returns the time to pass to {@link #deleteSharedContents} for a count of links that starts now.
+   * It is read under the cache-wide lock, which a garbage collection holds exclusively to update
+   * the mtime of shared contents and link them: either the count sees the link, or the mtime is at
+   * least this time.
+   */
+  private Instant linkCountStart() throws InterruptedException, IOException {
+    synchronized (this) {
+      try (var lock = FileSystemLock.get(root.getChild(LOCK_PATH), LockMode.SHARED)) {
+        return fileSystemNow();
+      }
+    }
   }
 
   /**
@@ -1058,8 +1132,11 @@ public final class LocalRepoContentsCache {
       if (leased.contains(candidate.id())) {
         continue;
       }
+      // An entry without contents is left by a garbage collection that died while it made the
+      // entry share its contents.
       if (Instant.ofEpochSecond(0, getLastModifiedTimeOrZero(recordedInputsFile)).isBefore(cutoff)
-          || duplicate) {
+          || duplicate
+          || !candidate.contentsDir().isDirectory()) {
         deleteEntry(candidate, trashDir);
       }
     }
@@ -1068,11 +1145,14 @@ public final class LocalRepoContentsCache {
   /** Deletes an entry. The caller must hold the cache-wide lock exclusively. */
   private void deleteEntry(CandidateRepo candidate, Path trashDir) throws IOException {
     candidate.recordedInputsFile().delete();
-    try {
-      sizeFile(candidate).delete();
-    } catch (IOException e) {
-      // The orphan pass deletes it later.
-      logger.atInfo().withCause(e).log("Could not delete %s", sizeFile(candidate));
+    for (Path file :
+        ImmutableList.of(sizeFile(candidate), contentsDigestFile(candidate.contentsDir()))) {
+      try {
+        file.delete();
+      } catch (IOException e) {
+        // The orphan pass deletes it later.
+        logger.atInfo().withCause(e).log("Could not delete %s", file);
+      }
     }
     try {
       moveToTrash(candidate.contentsDir(), trashDir);
@@ -1085,19 +1165,20 @@ public final class LocalRepoContentsCache {
   }
 
   /**
-   * Moves the contents directories of one predeclared inputs hash that have no recorded inputs file
-   * to the trash and deletes staged files and size files without an entry, except those of the
-   * entries in {@code leased}. They are left behind by a move into the cache that failed or whose
-   * server died, or by a garbage collection that couldn't move the contents to the trash: {@link
-   * #moveToCache} leases an entry before it creates anything. Only files and directories named like
-   * those {@link #moveToCache} creates are considered. The caller must hold the cache-wide lock
-   * exclusively.
+   * Moves the contents of one predeclared inputs hash that have no recorded inputs file to the
+   * trash and deletes staged files and size and contents digest files without an entry, except
+   * those of the entries in {@code leased}. They are left behind by a move into the cache that
+   * failed or whose server died, or by a garbage collection that couldn't move the contents to the
+   * trash: {@link #moveToCache} leases an entry before it creates anything. So is the own contents
+   * directory of an entry that {@link #linkSharedContents} set aside, if the server died before it
+   * moved that to the trash. Only files and directories named like those {@link #moveToCache} and
+   * garbage collection create are considered. The caller must hold the cache-wide lock exclusively.
    */
   private void deleteOrphans(Path entryDir, Set<String> leased, Path trashDir)
       throws InterruptedException, IOException {
     for (Dirent dirent : entryDir.readdir(Symlinks.NOFOLLOW)) {
       String name = dirent.getName();
-      // The name of a UUID directory has no extension, that of a file next to it has.
+      // The name of a contents directory has no extension, that of a file next to it has.
       int extension = name.indexOf('.');
       String uuid = extension < 0 ? name : name.substring(0, extension);
       if (!isContentsDirName(uuid) || leased.contains(entryDir.getBaseName() + "/" + uuid)) {
@@ -1108,14 +1189,20 @@ public final class LocalRepoContentsCache {
       }
       Path orphan = entryDir.getChild(name);
       boolean hasEntry = entryDir.getChild(uuid + RECORDED_INPUTS_SUFFIX).exists();
+      boolean sideFile = name.endsWith(SIZE_SUFFIX) || name.endsWith(CONTENTS_DIGEST_SUFFIX);
       if (dirent.getType() == Dirent.Type.FILE
-          && (name.endsWith(STAGED_SUFFIX) || (name.endsWith(SIZE_SUFFIX) && !hasEntry))) {
+          && (name.endsWith(STAGED_SUFFIX) || (sideFile && !hasEntry))) {
         try {
           orphan.delete();
         } catch (IOException e) {
           logger.atInfo().withCause(e).log("Could not delete %s", orphan);
         }
-      } else if (dirent.getType() == Dirent.Type.DIRECTORY && extension < 0 && !hasEntry) {
+      } else if ((dirent.getType() == Dirent.Type.DIRECTORY
+              && name.endsWith(UNSHARED_CONTENTS_SUFFIX))
+          || ((dirent.getType() == Dirent.Type.DIRECTORY
+                  || dirent.getType() == Dirent.Type.SYMLINK)
+              && extension < 0
+              && !hasEntry)) {
         try {
           moveToTrash(orphan, trashDir);
         } catch (FileNotFoundException e) {
@@ -1156,12 +1243,14 @@ public final class LocalRepoContentsCache {
   }
 
   /**
-   * Moves a contents directory to the trash. Moving a directory to another parent directory updates
-   * its ".." entry, which requires write permission on it on Unix, so make it writable first.
-   * Deleting the trash handles read-only directories below it.
+   * Moves contents to the trash. Moving a directory to another parent directory updates its ".."
+   * entry, which requires write permission on it on Unix, so make it writable first. Deleting the
+   * trash handles read-only directories below it.
    */
   private void moveToTrash(Path contentsDir, Path trashDir) throws IOException {
-    if (!contentsDir.isWritable()) {
+    // The contents of an entry that links shared contents are a symlink, whose target must stay
+    // read-only.
+    if (contentsDir.isDirectory(Symlinks.NOFOLLOW) && !contentsDir.isWritable()) {
       contentsDir.setWritable(true);
     }
     // Use a UUID to avoid clashes.
@@ -1453,13 +1542,643 @@ public final class LocalRepoContentsCache {
     }
   }
 
+  private Path sharedContentsDir() {
+    return root.getChild(SHARED_CONTENTS_DIR);
+  }
+
+  /** The symlink target of the contents directory of an entry that links shared contents. */
+  private static PathFragment sharedContentsTarget(String name) {
+    return PathFragment.create("..").getRelative(SHARED_CONTENTS_DIR).getRelative(name);
+  }
+
+  /** Returns the name of the shared contents that a contents directory links, or null. */
+  @Nullable
+  private static String sharedContentsName(Path contentsDir) {
+    PathFragment target;
+    try {
+      target = contentsDir.readSymbolicLink();
+    } catch (IOException e) {
+      // Not a symlink, or deleted meanwhile.
+      return null;
+    }
+    return target.equals(sharedContentsTarget(target.getBaseName())) ? target.getBaseName() : null;
+  }
+
+  /**
+   * An entry that owns its contents.
+   *
+   * @param key the {@link TreeMetadata#key} of the contents that were hashed
+   */
+  private record HashedEntry(CandidateRepo candidate, String key) {}
+
+  /** Shared contents that entries are about to link, the first of which may have to create them. */
+  private static final class SharedContents {
+    final String name;
+
+    /**
+     * The {@link TreeMetadata#key} of the contents whose digest is {@link #name}. Null while this
+     * garbage collection has neither hashed the shared contents nor moved those of an entry there.
+     */
+    @Nullable String key;
+
+    SharedContents(String name, @Nullable String key) {
+      this.name = name;
+      this.key = key;
+    }
+  }
+
+  /** An entry and the shared contents that are identical to its own. */
+  private record Sharing(HashedEntry entry, SharedContents shared) {}
+
+  /**
+   * Makes the read-only entries whose contents are identical to those of other entries or to shared
+   * contents share them. Only the entries whose contents have the size of others are hashed, and
+   * their files are read only once while they are unchanged. The fetch that creates an entry
+   * doesn't hash it, since it is the first of its kind more often than not.
+   *
+   * <p>The next command interrupts this, and hashing a large cache for the first time can take
+   * longer than a server is ever idle. So the entries of one size are linked before those of the
+   * next are hashed, starting with the largest, which free the most space.
+   */
+  private void shareIdenticalContents(LeaseReader leases, Path trashDir)
+      throws InterruptedException, IOException {
+    var entriesBySize = new TreeMap<Long, List<CandidateRepo>>(Comparator.reverseOrder());
+    for (Dirent dirent : root.readdir(Symlinks.NOFOLLOW)) {
+      if (dirent.getType() != Dirent.Type.DIRECTORY || dirent.getName().startsWith("_")) {
+        continue;
+      }
+      Collection<Path> files;
+      try {
+        files = root.getChild(dirent.getName()).getDirectoryEntries();
+      } catch (FileNotFoundException e) {
+        continue;
+      }
+      for (Path file : files) {
+        if (!file.getBaseName().endsWith(RECORDED_INPUTS_SUFFIX)) {
+          continue;
+        }
+        if (Thread.interrupted()) {
+          throw new InterruptedException();
+        }
+        var candidate = CandidateRepo.fromRecordedInputsFile(file);
+        try {
+          // Writable contents can't be shared, so they aren't measured.
+          if (candidate.contentsDir().isDirectory(Symlinks.NOFOLLOW)
+              && ((int) unixAttributes(candidate.contentsDir()).get("mode") & 0222) == 0) {
+            entriesBySize
+                .computeIfAbsent(getSize(candidate), size -> new ArrayList<>())
+                .add(candidate);
+          }
+        } catch (IOException e) {
+          // Deleted by another garbage collection meanwhile.
+        }
+      }
+    }
+    var sharedSizes = new HashSet<Long>();
+    if (!entriesBySize.isEmpty() && sharedContentsDir().isDirectory(Symlinks.NOFOLLOW)) {
+      for (Dirent dirent : sharedContentsDir().readdir(Symlinks.NOFOLLOW)) {
+        if (dirent.getType() == Dirent.Type.DIRECTORY) {
+          try {
+            sharedSizes.add(getSharedSize(dirent.getName()));
+          } catch (IOException e) {
+            // Deleted by another garbage collection meanwhile.
+          }
+        }
+      }
+    }
+    for (var sameSize : entriesBySize.entrySet()) {
+      if (sameSize.getValue().size() < 2 && !sharedSizes.contains(sameSize.getKey())) {
+        continue;
+      }
+      forEachUnderGcLock(
+          sharingsAmong(sameSize.getValue()),
+          leases,
+          (sharing, leased) -> {
+            // A running command, or a program that `bazel run` started, may read the contents,
+            // which would move away.
+            if (!leased.contains(sharing.entry().candidate().id())) {
+              linkSharedContents(sharing.entry(), sharing.shared(), trashDir);
+            }
+          });
+    }
+  }
+
+  /**
+   * Hashes entries whose contents have the same size, and returns those that are identical to
+   * another one or to shared contents.
+   */
+  private List<Sharing> sharingsAmong(List<CandidateRepo> candidates)
+      throws InterruptedException, IOException {
+    var entriesByDigest = new HashMap<String, List<HashedEntry>>();
+    for (CandidateRepo candidate : candidates) {
+      try {
+        HashedContents hashed =
+            hashContents(candidate.contentsDir(), candidate.recordedInputsFile());
+        if (hashed != null) {
+          entriesByDigest
+              .computeIfAbsent(hashed.digest(), digest -> new ArrayList<>())
+              .add(new HashedEntry(candidate, hashed.key()));
+        }
+      } catch (IOException e) {
+        logger.atInfo().withCause(e).log(
+            "Could not hash the repo contents cache entry %s; it keeps its own contents",
+            candidate.contentsDir());
+      }
+    }
+    var sharings = new ArrayList<Sharing>();
+    for (var identical : entriesByDigest.entrySet()) {
+      String name = identical.getKey();
+      String key = null;
+      if (sharedContentsDir().getChild(name).isDirectory(Symlinks.NOFOLLOW)) {
+        key = keyIfUnchanged(name);
+        if (key == null) {
+          continue;
+        }
+      } else if (identical.getValue().size() < 2) {
+        continue;
+      }
+      var shared = new SharedContents(name, key);
+      for (HashedEntry entry : identical.getValue()) {
+        sharings.add(new Sharing(entry, shared));
+      }
+    }
+    return sharings;
+  }
+
+  /**
+   * Returns the {@link TreeMetadata#key} of shared contents, or null if they aren't read-only or no
+   * longer what they are named after, because a user or a process running as root wrote to them.
+   * Entries that link them already keep them, but no others may get the change.
+   */
+  @Nullable
+  private String keyIfUnchanged(String name) throws InterruptedException {
+    Path shared = sharedContentsDir().getChild(name);
+    try {
+      HashedContents hashed = hashContents(shared, shared);
+      if (hashed != null && hashed.digest().equals(name)) {
+        return hashed.key();
+      }
+      logger.atWarning().log("Not sharing the changed repo contents %s with more entries", shared);
+    } catch (IOException e) {
+      logger.atInfo().withCause(e).log("Could not hash the shared repo contents %s", shared);
+    }
+    return null;
+  }
+
+  /** A step of garbage collection that the cache-wide lock must be held exclusively for. */
+  @FunctionalInterface
+  private interface LockedStep<T> {
+    void run(T item, Set<String> leased) throws InterruptedException, IOException;
+  }
+
+  /**
+   * Runs {@code step} for each of {@code items} while holding the cache-wide lock exclusively. As
+   * in {@link #runGc}, the lock is released after each item.
+   */
+  private <T> void forEachUnderGcLock(List<T> items, LeaseReader leases, LockedStep<T> step)
+      throws InterruptedException, IOException {
+    for (T item : items) {
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      synchronized (this) {
+        try (var lock = FileSystemLock.get(root.getChild(LOCK_PATH), LockMode.EXCLUSIVE)) {
+          step.run(item, leases.read());
+        } catch (UnreadableLeaseException e) {
+          logger.atWarning().withCause(e).log(
+              "Not changing shared repo contents, since a lease can't be read");
+          return;
+        }
+      }
+    }
+  }
+
+  /**
+   * Replaces the contents directory of an entry with a symlink to the shared contents, after moving
+   * the directory there if they aren't there yet, or else aside and then to the trash. If that
+   * fails, as when the shared contents belong to another user, the entry keeps its own contents. A
+   * server that dies in between leaves an entry without contents, which lookups skip and
+   * {@link #collect} deletes; or its own contents set aside, which {@link #deleteOrphanedContents}
+   * deletes; or shared contents that no entry links, which {@link #deleteUnusedSharedContents}
+   * deletes.
+   *
+   * <p>Does nothing if the entry or the shared contents changed since they were hashed. That can be
+   * long ago, since all entries of one size are hashed before the first of them is linked. A write
+   * after this comparison goes unnoticed.
+   *
+   * <p>The caller must hold the cache-wide lock exclusively. Then no other server links or deletes
+   * shared contents, or leases this entry, meanwhile.
+   */
+  private void linkSharedContents(HashedEntry entry, SharedContents sharedContents, Path trashDir)
+      throws InterruptedException {
+    CandidateRepo candidate = entry.candidate();
+    Path contentsDir = candidate.contentsDir();
+    Path shared = sharedContentsDir().getChild(sharedContents.name);
+    boolean create;
+    Path ownContents;
+    try {
+      // Another garbage collection may have deleted the entry or shared its contents since it was
+      // hashed.
+      if (!candidate.recordedInputsFile().exists() || !contentsDir.isDirectory(Symlinks.NOFOLLOW)) {
+        return;
+      }
+      if (!hasKey(contentsDir, entry.key())) {
+        return;
+      }
+      sharedContentsDir().createDirectoryAndParents();
+      create = !shared.exists(Symlinks.NOFOLLOW);
+      // If another server moved contents there since this one looked, the next garbage collection
+      // hashes and links them.
+      if (!create && (sharedContents.key == null || !hasKey(shared, sharedContents.key))) {
+        return;
+      }
+      ownContents =
+          create
+              ? shared
+              : contentsDir.replaceName(contentsDir.getBaseName() + UNSHARED_CONTENTS_SUFFIX);
+      moveReadOnlyDirectory(contentsDir, ownContents);
+      if (create) {
+        sharedContents.key = entry.key();
+      }
+    } catch (IOException e) {
+      logger.atWarning().withCause(e).log(
+          "Could not share the contents of the repo contents cache entry %s; it keeps its own",
+          contentsDir);
+      return;
+    }
+    try {
+      // Tells a garbage collection that counted the links to the shared contents before this one
+      // that they are used; see deleteSharedContents.
+      shared.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
+      contentsDir.createSymbolicLink(sharedContentsTarget(sharedContents.name));
+    } catch (IOException e) {
+      try {
+        if (contentsDir.isSymbolicLink()) {
+          contentsDir.delete();
+        }
+        moveReadOnlyDirectory(ownContents, contentsDir);
+      } catch (IOException restoreFailure) {
+        // Lookups skip the entry, and the next garbage collection deletes it.
+        e.addSuppressed(restoreFailure);
+      }
+      logger.atWarning().withCause(e).log(
+          "Could not share the contents of the repo contents cache entry %s; it keeps its own",
+          contentsDir);
+      return;
+    }
+    try {
+      // The size of the contents now counts once, as that of the shared contents.
+      moveOrDelete(sizeFile(candidate), sharedSizeFile(sharedContents.name), create);
+      moveOrDelete(contentsDigestFile(contentsDir), contentsDigestFile(shared), create);
+      if (!create) {
+        moveToTrash(ownContents, trashDir);
+      }
+    } catch (IOException e) {
+      // The orphan pass deletes what is left.
+      logger.atInfo().withCause(e).log("Could not clean up after sharing %s", contentsDir);
+    }
+  }
+
+  private static void moveOrDelete(Path file, Path target, boolean move) throws IOException {
+    if (move && file.exists()) {
+      file.renameTo(target);
+    } else {
+      file.delete();
+    }
+  }
+
+  /**
+   * Renames a read-only directory, which on Unix needs write permission on it to update its ".."
+   * entry, and leaves it read-only wherever it is afterwards.
+   */
+  private static void moveReadOnlyDirectory(Path dir, Path target) throws IOException {
+    dir.setWritable(true);
+    boolean moved = false;
+    try {
+      dir.renameTo(target);
+      moved = true;
+    } finally {
+      (moved ? target : dir).setWritable(false);
+    }
+  }
+
+  /**
+   * Moves the shared contents that no entry links to the trash, with their size and digest files,
+   * and deletes those files of shared contents that are gone and staged ones. The links are counted
+   * without the cache-wide lock, so shared contents that a garbage collection linked since the
+   * count started are kept: linking updates their mtime.
+   */
+  private void deleteUnusedSharedContents(LeaseReader leases, Path trashDir)
+      throws InterruptedException, IOException {
+    if (!sharedContentsDir().isDirectory(Symlinks.NOFOLLOW)) {
+      return;
+    }
+    Collection<Dirent> dirents = sharedContentsDir().readdir(Symlinks.NOFOLLOW);
+    if (dirents.isEmpty()) {
+      return;
+    }
+    Instant countStart = linkCountStart();
+    Map<String, Integer> links = countSharedContentsLinks();
+    var unused = new LinkedHashSet<String>();
+    for (Dirent dirent : dirents) {
+      String name = dirent.getName();
+      if (dirent.getType() == Dirent.Type.FILE && name.endsWith(STAGED_SUFFIX)) {
+        // Such a file is only staged under the lock, so this one's server died.
+        unused.add(name);
+        continue;
+      }
+      if (dirent.getType() == Dirent.Type.FILE
+          && (name.endsWith(SIZE_SUFFIX) || name.endsWith(CONTENTS_DIGEST_SUFFIX))) {
+        name = name.substring(0, name.lastIndexOf('.'));
+      } else if (dirent.getType() != Dirent.Type.DIRECTORY) {
+        continue;
+      }
+      if (!links.containsKey(name)) {
+        unused.add(name);
+      }
+    }
+    forEachUnderGcLock(
+        ImmutableList.copyOf(unused),
+        leases,
+        (name, leased) -> {
+          try {
+            deleteSharedContents(name, countStart, trashDir);
+          } catch (IOException e) {
+            logMoveFailure(sharedContentsDir().getChild(name), e);
+          }
+        });
+  }
+
+  /** Counts the entries that link each shared contents, including those without recorded inputs. */
+  private Map<String, Integer> countSharedContentsLinks() throws InterruptedException, IOException {
+    var links = new HashMap<String, Integer>();
+    for (Dirent dirent : root.readdir(Symlinks.NOFOLLOW)) {
+      if (dirent.getType() != Dirent.Type.DIRECTORY || dirent.getName().startsWith("_")) {
+        continue;
+      }
+      Path entryDir = root.getChild(dirent.getName());
+      Collection<Dirent> entries;
+      try {
+        entries = entryDir.readdir(Symlinks.NOFOLLOW);
+      } catch (FileNotFoundException e) {
+        continue;
+      }
+      for (Dirent entry : entries) {
+        if (Thread.interrupted()) {
+          throw new InterruptedException();
+        }
+        if (entry.getType() == Dirent.Type.SYMLINK) {
+          String shared = sharedContentsName(entryDir.getChild(entry.getName()));
+          if (shared != null) {
+            links.merge(shared, 1, Integer::sum);
+          }
+        }
+      }
+    }
+    return links;
+  }
+
+  /**
+   * Moves shared contents to the trash and deletes their size and digest files, unless a garbage
+   * collection linked them after {@code countStart}, when the caller started to count their links
+   * and found none. The caller must hold the cache-wide lock exclusively.
+   *
+   * @return whether the shared contents were there and are deleted
+   */
+  private boolean deleteSharedContents(String name, Instant countStart, Path trashDir)
+      throws IOException {
+    Path shared = sharedContentsDir().getChild(name);
+    FileStatus status = shared.statIfFound(Symlinks.NOFOLLOW);
+    if (status != null) {
+      if (!Instant.ofEpochSecond(0, status.getLastModifiedTimeNanos()).isBefore(countStart)) {
+        return false;
+      }
+      moveToTrash(shared, trashDir);
+    }
+    sharedSizeFile(name).delete();
+    contentsDigestFile(shared).delete();
+    return status != null;
+  }
+
+  /**
+   * The digest of the contents of an entry or of shared contents, and the {@link TreeMetadata#key}
+   * that they had before their files were read.
+   */
+  private record HashedContents(String digest, String key) {}
+
+  /**
+   * Returns the digest of the read-only contents of an entry or of shared contents, which are named
+   * after it: of the names, types, permissions other than write permissions, file contents and
+   * symlink targets below and including {@code contentsDir}. Returns null if a write to the tree
+   * could change it, through a write permission of anyone, which {@link #makeReadOnly} removes, or
+   * a file with other links, as from {@code --experimental_repository_cache_hardlinks}, or if it
+   * holds anything but directories, files and symlinks, such as a named pipe. All of that is
+   * checked before any file is read.
+   *
+   * <p>The digest is remembered in a file next to the contents while {@code mustExist} exists,
+   * along with the key, and the files are only read again once that changed.
+   */
+  @Nullable
+  private HashedContents hashContents(Path contentsDir, Path mustExist)
+      throws InterruptedException, IOException {
+    TreeMetadata tree = readTreeMetadata(contentsDir);
+    if (tree == null) {
+      return null;
+    }
+    Path digestFile = contentsDigestFile(contentsDir);
+    int digestLength = CONTENTS_HASH.getHashFunction().bits() / 4;
+    try {
+      List<String> lines =
+          new String(FileSystemUtils.readContent(digestFile), ISO_8859_1).lines().toList();
+      if (lines.size() == 2
+          && lines.get(0).equals(tree.key())
+          && lines.get(1).length() == digestLength) {
+        return new HashedContents(lines.get(1), tree.key());
+      }
+    } catch (FileNotFoundException e) {
+      // Not hashed yet.
+    }
+    Hasher hasher =
+        CONTENTS_HASH.getHashFunction().newHasher().putBytes(tree.metadata().asBytes());
+    byte[] buffer = new byte[1 << 16];
+    for (Path file : tree.files()) {
+      try (InputStream in = file.getInputStream()) {
+        for (int read; (read = in.read(buffer)) != -1; ) {
+          if (Thread.interrupted()) {
+            throw new InterruptedException();
+          }
+          hasher.putBytes(buffer, 0, read);
+        }
+      }
+    }
+    String digest = hasher.hash().toString();
+    // As with size files, garbage collection deletes this file with the contents while it holds the
+    // cache-wide lock exclusively.
+    synchronized (this) {
+      try (var lock = FileSystemLock.get(root.getChild(LOCK_PATH), LockMode.SHARED)) {
+        if (mustExist.exists()) {
+          writeSideFile(digestFile, tree.key() + "\n" + digest);
+        }
+      } catch (IOException e) {
+        logger.atInfo().withCause(e).log("Could not write %s", digestFile);
+      }
+    }
+    return new HashedContents(digest, tree.key());
+  }
+
+  private static Path contentsDigestFile(Path contentsDir) {
+    return contentsDir.replaceName(contentsDir.getBaseName() + CONTENTS_DIGEST_SUFFIX);
+  }
+
+  /**
+   * The metadata of a tree that can be shared.
+   *
+   * @param metadata the digest of everything but the contents of the files
+   * @param key differs after any change to the tree, but not after moving it. Any change to a file
+   *     or directory sets its ctime to the current time, and no process can set it back.
+   * @param files the files whose contents follow in the digest, in that order
+   */
+  private record TreeMetadata(HashCode metadata, String key, List<Path> files) {}
+
+  /**
+   * Reads the metadata of a tree, but no file contents. Returns null if the tree can't be shared;
+   * see {@link #hashContents}.
+   */
+  @Nullable
+  private static TreeMetadata readTreeMetadata(Path contentsDir)
+      throws InterruptedException, IOException {
+    var tree = new DigestedTree(contentsDir);
+    if (!addTreeToDigest(contentsDir, tree)) {
+      return null;
+    }
+    HashCode metadata = tree.metadata.hash();
+    return new TreeMetadata(metadata, metadata + " " + tree.changeTimes.hash(), tree.files);
+  }
+
+  /** Returns whether a tree can be shared and still has the {@link TreeMetadata#key} it had. */
+  private static boolean hasKey(Path contentsDir, String key)
+      throws InterruptedException, IOException {
+    TreeMetadata tree = readTreeMetadata(contentsDir);
+    return tree != null && tree.key().equals(key);
+  }
+
+  /** What {@link #addTreeToDigest} found below a tree so far. */
+  private static final class DigestedTree {
+    final Path root;
+
+    /** Hashes everything but the contents of {@link #files}. */
+    final Hasher metadata = CONTENTS_HASH.getHashFunction().newHasher();
+
+    /**
+     * Hashes the ctimes of all files and directories below {@link #root}, whose own ctime changes
+     * when it is moved. The newest one isn't enough: a change that sets an older one goes unnoticed
+     * then, as after the clock was set back, or if a directory replaces another.
+     */
+    final Hasher changeTimes = CONTENTS_HASH.getHashFunction().newHasher();
+
+    /** The files whose contents follow in the digest, in that order. */
+    final List<Path> files = new ArrayList<>();
+
+    DigestedTree(Path root) {
+      this.root = root;
+    }
+  }
+
+  /**
+   * Adds the names, types, permissions, file sizes and symlink targets below and including {@code
+   * dir} to the digest, and the files whose contents follow to {@link DigestedTree#files}.
+   *
+   * @return false if the tree can't be shared; see {@link #hashContents}
+   */
+  private static boolean addTreeToDigest(Path dir, DigestedTree tree)
+      throws InterruptedException, IOException {
+    if (Thread.interrupted()) {
+      throw new InterruptedException();
+    }
+    Map<String, Object> dirAttributes = unixAttributes(dir);
+    int dirMode = (int) dirAttributes.get("mode");
+    if ((dirMode & 0222) != 0) {
+      return false;
+    }
+    if (!dir.equals(tree.root)) {
+      tree.changeTimes.putLong(changeTimeNanos(dirAttributes));
+    }
+    var metadata = ByteStreams.newDataOutput();
+    metadata.writeShort(dirMode & 07555);
+    var dirents = new ArrayList<>(dir.readdir(Symlinks.NOFOLLOW));
+    dirents.sort(null);
+    metadata.writeInt(dirents.size());
+    var subdirs = new ArrayList<Path>();
+    for (Dirent dirent : dirents) {
+      Path child = dir.getChild(dirent.getName());
+      writeString(metadata, dirent.getName());
+      switch (dirent.getType()) {
+        case DIRECTORY -> {
+          metadata.writeByte('d');
+          subdirs.add(child);
+        }
+        case FILE -> {
+          Map<String, Object> attributes = unixAttributes(child);
+          int mode = (int) attributes.get("mode");
+          if ((mode & 0222) != 0 || (int) attributes.get("nlink") > 1) {
+            return false;
+          }
+          tree.changeTimes.putLong(changeTimeNanos(attributes));
+          metadata.writeByte('f');
+          metadata.writeShort(mode & 07555);
+          metadata.writeLong((long) attributes.get("size"));
+          tree.files.add(child);
+        }
+        case SYMLINK -> {
+          metadata.writeByte('l');
+          writeString(metadata, child.readSymbolicLink().getPathString());
+        }
+        case UNKNOWN -> {
+          return false;
+        }
+      }
+    }
+    tree.metadata.putBytes(metadata.toByteArray());
+    for (Path subdir : subdirs) {
+      if (!addTreeToDigest(subdir, tree)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static long changeTimeNanos(Map<String, Object> attributes) {
+    return ((FileTime) attributes.get("ctime")).to(TimeUnit.NANOSECONDS);
+  }
+
+  private static Map<String, Object> unixAttributes(Path path) throws IOException {
+    return Files.readAttributes(
+        path.getFileSystem().getNioPath(path.asFragment()),
+        "unix:mode,nlink,size,ctime",
+        LinkOption.NOFOLLOW_LINKS);
+  }
+
+  /** Writes a string of Bazel's internal encoding, whose chars are the bytes of a name on disk. */
+  private static void writeString(ByteArrayDataOutput out, String string) {
+    out.writeInt(string.length());
+    out.write(string.getBytes(ISO_8859_1));
+  }
+
+  /**
+   * An entry measured for {@link #collectLeastRecentlyUsed}. The size of one that links shared
+   * contents leaves them out, since they count once for all entries that link them.
+   */
   private record SizedEntry(
-      CandidateRepo candidate, long mtimeNanos, long size, boolean oldLayout) {}
+      CandidateRepo candidate,
+      long mtimeNanos,
+      long size,
+      @Nullable String sharedContents,
+      boolean oldLayout) {}
 
   /**
    * Moves the least recently used entries to the trash until the cache is at most {@code maxSize}
    * bytes. Entries leased by running commands are kept, and so are entries used since they were
-   * measured.
+   * measured. Shared contents count once, and are deleted with the last entry that links them.
    *
    * <p>The entries that older Bazel versions keep next to {@link #LAYOUT_DIR} count too. As in
    * {@link #collectOldLayout}, they are only deleted while no command holds the old lock.
@@ -1469,10 +2188,29 @@ public final class LocalRepoContentsCache {
    */
   private boolean collectLeastRecentlyUsed(long maxSize, LeaseReader leases, Path trashDir)
       throws InterruptedException, IOException {
+    Instant countStart = linkCountStart();
     var entries = new ArrayList<SizedEntry>();
     addSizedEntries(root, /* oldLayout= */ false, entries);
     addSizedEntries(path, /* oldLayout= */ true, entries);
     long total = entries.stream().mapToLong(SizedEntry::size).sum();
+    var sharedLinks = new HashMap<String, Integer>();
+    for (SizedEntry entry : entries) {
+      if (entry.sharedContents() != null) {
+        sharedLinks.merge(entry.sharedContents(), 1, Integer::sum);
+      }
+    }
+    var sharedSizes = new HashMap<String, Long>();
+    for (String shared : sharedLinks.keySet()) {
+      long size;
+      try {
+        size = getSharedSize(shared);
+      } catch (IOException e) {
+        // Deleted by another garbage collection, so the entries that link them get deleted too.
+        size = 0;
+      }
+      sharedSizes.put(shared, size);
+      total += size;
+    }
     entries.sort(comparingLong(SizedEntry::mtimeNanos));
     // What the entries of the old layout that weren't deleted add to the total.
     long oldLayoutTotal =
@@ -1513,10 +2251,17 @@ public final class LocalRepoContentsCache {
             }
           }
           try (var heldOldLock = oldLock) {
-            long freed = deleteIfUnleasedAndUnused(entry, leased, leases, trashDir);
-            total -= freed;
-            if (entry.oldLayout()) {
-              oldLayoutTotal -= freed;
+            if (deleteIfUnleasedAndUnused(entry, leased, leases, trashDir)) {
+              total -= entry.size();
+              if (entry.oldLayout()) {
+                oldLayoutTotal -= entry.size();
+              }
+              String shared = entry.sharedContents();
+              if (shared != null
+                  && sharedLinks.merge(shared, -1, Integer::sum) == 0
+                  && deleteSharedContents(shared, countStart, trashDir)) {
+                total -= sharedSizes.get(shared);
+              }
             }
           }
         } catch (UnreadableLeaseException e) {
@@ -1553,9 +2298,10 @@ public final class LocalRepoContentsCache {
         }
         var candidate = CandidateRepo.fromRecordedInputsFile(file);
         long mtimeNanos = getLastModifiedTimeOrZero(file);
+        String shared = sharedContentsName(candidate.contentsDir());
         try {
-          entries.add(
-              new SizedEntry(candidate, mtimeNanos, getSize(candidate), oldLayout));
+          long size = shared == null ? getSize(candidate) : 0;
+          entries.add(new SizedEntry(candidate, mtimeNanos, size, shared, oldLayout));
         } catch (IOException e) {
           // Deleted by another garbage collection while measuring it.
         }
@@ -1567,26 +2313,26 @@ public final class LocalRepoContentsCache {
    * Deletes an entry that no lease lists and that wasn't used since it was measured. The caller
    * must hold the cache-wide lock exclusively.
    *
-   * @return by how much the size of the cache went down
+   * @return whether the entry is gone, so that its size no longer counts
    */
-  private long deleteIfUnleasedAndUnused(
+  private boolean deleteIfUnleasedAndUnused(
       SizedEntry entry, Set<String> leased, LeaseReader leases, Path trashDir) throws IOException {
     var candidate = entry.candidate();
     if (leased.contains(candidate.id())) {
-      return 0;
+      return false;
     }
     FileStatus status = candidate.recordedInputsFile().statIfFound();
     if (status == null) {
-      // Another garbage collection deleted it, so its size no longer counts.
-      return entry.size();
+      // Deleted by another garbage collection.
+      return true;
     }
     if (status.getLastModifiedTimeNanos() != entry.mtimeNanos()) {
       // Used since it was measured.
-      return 0;
+      return false;
     }
     deleteEntry(candidate, trashDir);
     deleteIfUnused(candidate.contentsDir().getParentDirectory(), leases.leasedHashes());
-    return entry.size();
+    return true;
   }
 
   private static Path sizeFile(CandidateRepo candidate) {
@@ -1597,41 +2343,58 @@ public final class LocalRepoContentsCache {
    * Returns the size of an entry from its size file. An entry without one, such as one an older
    * version of this cache created, is measured once and the size file written.
    */
-  private long getSize(CandidateRepo candidate)
+  private long getSize(CandidateRepo candidate) throws InterruptedException, IOException {
+    return getStoredSize(
+        candidate.contentsDir(), sizeFile(candidate), candidate.recordedInputsFile());
+  }
+
+  /** Returns the size of shared contents, as {@link #getSize} does for an entry. */
+  private long getSharedSize(String name) throws InterruptedException, IOException {
+    Path shared = sharedContentsDir().getChild(name);
+    return getStoredSize(shared, sharedSizeFile(name), shared);
+  }
+
+  private Path sharedSizeFile(String name) {
+    return sharedContentsDir().getChild(name + SIZE_SUFFIX);
+  }
+
+  /**
+   * Returns the size of the files below {@code dir} from {@code sizeFile}, or measures it and
+   * writes {@code sizeFile}. Garbage collection deletes the size file with what it measures while
+   * it holds the cache-wide lock exclusively, so writing it under the lock shared, only while
+   * {@code mustExist} exists, leaves no size file behind.
+   */
+  private long getStoredSize(Path dir, Path sizeFile, Path mustExist)
       throws InterruptedException, IOException {
     try {
-      return Long.parseLong(
-          new String(FileSystemUtils.readContent(sizeFile(candidate)), ISO_8859_1).trim());
+      return Long.parseLong(new String(FileSystemUtils.readContent(sizeFile), ISO_8859_1).trim());
     } catch (IOException | NumberFormatException e) {
       // Not written yet.
     }
-    long size = treeSize(candidate.contentsDir());
-    // Garbage collection deletes the size file with its entry while it holds the cache-wide lock
-    // exclusively, so writing it under the lock shared, only while the entry exists, leaves no size
-    // file behind.
+    long size = treeSize(dir);
     synchronized (this) {
       try (var lock = FileSystemLock.get(root.getChild(LOCK_PATH), LockMode.SHARED)) {
-        if (candidate.recordedInputsFile().exists()) {
-          writeSize(candidate, size);
+        if (mustExist.exists(Symlinks.NOFOLLOW)) {
+          writeSideFile(sizeFile, Long.toString(size));
         }
       } catch (IOException e) {
-        logger.atInfo().withCause(e).log("Could not write %s", sizeFile(candidate));
+        logger.atInfo().withCause(e).log("Could not write %s", sizeFile);
       }
     }
     return size;
   }
 
   /**
-   * Writes the size file of an entry. Readers don't hold the cache-wide lock, so the file is
-   * staged next to it and then renamed into place. The caller must hold that lock shared or have
-   * leased the entry, so that garbage collection doesn't delete the staged file meanwhile. Servers
-   * that measure the same entry at the same time write the same content.
+   * Writes a file next to an entry or shared contents. Readers don't hold the cache-wide lock, so
+   * the file is staged next to it and then renamed into place. The caller must hold that lock
+   * shared or have leased the entry, so that garbage collection doesn't delete the staged file
+   * meanwhile. Servers that write the same file at the same time write the same content.
    */
-  private static void writeSize(CandidateRepo candidate, long size) throws IOException {
-    Path staged = stagedFile(sizeFile(candidate));
-    FileSystemUtils.writeContentAsLatin1(staged, Long.toString(size));
+  private static void writeSideFile(Path file, String content) throws IOException {
+    Path staged = stagedFile(file);
+    FileSystemUtils.writeContentAsLatin1(staged, content);
     try {
-      staged.renameTo(sizeFile(candidate));
+      staged.renameTo(file);
     } catch (IOException e) {
       try {
         staged.delete();

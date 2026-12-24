@@ -1525,6 +1525,63 @@ class RepoContentsCacheTest(test_base.TestBase):
     with open(os.path.join(workspace, 'bazel-bin/out.txt'), 'r') as f:
       self.assertEqual(f.read(), 'hello world5\n')
 
+  def testReposWithIdenticalContentsShareThem(self):
+    if self.IsWindows():
+      self.skipTest('the flag has no effect on Windows')
+    if os.geteuid() == 0:
+      self.skipTest('root can write to read-only files')
+    with open(self._test_bazelrc, 'at') as f:
+      f.write('common --experimental_repo_contents_cache_read_only\n')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    repo_bzl = [
+        'def _repo_impl(rctx):',
+        '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+        '  rctx.file("sub/data", "data")',
+        '  return rctx.repo_metadata(reproducible=True)',
+        'repo = repository_rule(_repo_impl)',
+    ]
+    self.ScratchFile('repo.bzl', repo_bzl)
+    self.RunBazel(['build', '@my_repo//:haha'])
+
+    # An edit to the .bzl file that doesn't change what the repo contains
+    # fetches it again into a new entry, which the idle garbage collection
+    # makes share the contents with the first one.
+    self.ScratchFile('repo.bzl', repo_bzl + ['# edited'])
+    self.RunBazel(['build', '@my_repo//:haha'])
+    self.RunBazel(
+        ['build', '--repo_contents_cache_gc_idle_delay=1ms', '@my_repo//:haha']
+    )
+
+    # The cache also holds entries of other repos, so count only those whose
+    # contents resolve to the same directory as my_repo.
+    entries_dir = os.path.join(self.repo_contents_cache, 'v2')
+    shared_dir = os.path.realpath(os.path.join(entries_dir, '_shared'))
+    # The server shares them while it is idle, which nothing tells the test. Only
+    # the timeout of the test limits how long that may take.
+    while True:
+      contents_dir = os.path.realpath(self.repoDir('my_repo'))
+      linked = [
+          entry
+          for l1 in os.listdir(entries_dir)
+          if not l1.startswith('_')
+          and os.path.isdir(os.path.join(entries_dir, l1))
+          for entry in os.listdir(os.path.join(entries_dir, l1))
+          if os.path.realpath(os.path.join(entries_dir, l1, entry))
+          == contents_dir
+      ]
+      if len(linked) == 2 and os.path.dirname(contents_dir) == shared_dir:
+        with open(os.path.join(self.repoDir('my_repo'), 'sub/data')) as f:
+          self.assertEqual(f.read(), 'data')
+        return
+      time.sleep(0.1)
+
   def testCachedRepoIsReadOnly(self):
     if self.IsWindows():
       self.skipTest('the flag has no effect on Windows')
@@ -1569,12 +1626,12 @@ class RepoContentsCacheTest(test_base.TestBase):
     self.runBazelAndWaitForGc([
         'build',
         '--repo_contents_cache_gc_max_age=1ms',
-        '--repo_contents_cache_gc_idle_delay=1ms',
+        '--repo_contents_cache_gc_idle_delay=1s',
         '@my_repo//:haha',
     ])
     self.assertFalse(self.hasCacheEntry())
     self.assertFalse(os.path.exists(contents_dir))
-    trash_dir = os.path.join(self.repo_contents_cache, '_trash')
+    trash_dir = os.path.join(self.repo_contents_cache, 'v2', '_trash')
     self.assertEmpty(os.listdir(trash_dir))
 
   def testReadOnlyAndWritableEntriesAreSeparate(self):
