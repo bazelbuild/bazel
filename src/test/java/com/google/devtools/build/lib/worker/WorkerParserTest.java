@@ -24,6 +24,7 @@ import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.Spawn;
@@ -32,6 +33,7 @@ import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.local.LocalEnvProvider;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.common.options.Options;
 import com.google.devtools.common.options.OptionsParser;
@@ -334,6 +336,28 @@ public class WorkerParserTest {
     return WorkerTestUtils.createSpawn(
         ImmutableList.of("--foo", "@bar"),
         WorkerTestUtils.execRequirementsBuilder(mnemonic).buildOrThrow());
+  }
+
+  @Test
+  public void createWorkerKey_differsByToolPathsButNotByToolDigests() {
+    WorkerKey ruff =
+        WorkerTestUtils.createWorkerKeyWithFiles(
+            fs, "Lint", ImmutableSortedMap.of(PathFragment.create("bin/ruff"), new byte[] {1}));
+    WorkerKey rebuiltRuff =
+        WorkerTestUtils.createWorkerKeyWithFiles(
+            fs, "Lint", ImmutableSortedMap.of(PathFragment.create("bin/ruff"), new byte[] {2}));
+    WorkerKey erlc =
+        WorkerTestUtils.createWorkerKeyWithFiles(
+            fs, "Lint", ImmutableSortedMap.of(PathFragment.create("bin/erlc"), new byte[] {1}));
+
+    // Same args, so only the tool paths can tell these keys apart.
+    assertThat(erlc.getArgs()).isEqualTo(ruff.getArgs());
+    assertThat(erlc).isNotEqualTo(ruff);
+    // A rebuilt tool keeps its key; WorkerFactory.validateWorker replaces the stale worker.
+    assertThat(rebuiltRuff).isEqualTo(ruff);
+    assertThat(rebuiltRuff.hashCode()).isEqualTo(ruff.hashCode());
+    assertThat(rebuiltRuff.getWorkerFilesCombinedHash())
+        .isNotEqualTo(ruff.getWorkerFilesCombinedHash());
   }
 
   @Test

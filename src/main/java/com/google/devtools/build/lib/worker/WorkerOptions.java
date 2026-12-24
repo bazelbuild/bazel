@@ -120,8 +120,9 @@ public abstract class WorkerOptions extends OptionsBase {
           "How many instances of each kind of persistent worker may be "
               + "launched if you use the 'worker' strategy. May be specified as [name=value] to "
               + "give a different value per mnemonic. The limit is based on worker keys, which are "
-              + "differentiated based on mnemonic, but also on startup flags and environment, so "
-              + "there can in some cases be more workers per mnemonic than this flag specifies. "
+              + "differentiated based on mnemonic, but also on startup flags, environment and the "
+              + "paths of the tool files, so there can in some cases be more workers per mnemonic "
+              + "than this flag specifies. "
               + "Takes "
               + ResourceConverter.FLAG_SYNTAX
               + ". 'auto' calculates a reasonable default based on machine capacity. "
@@ -142,9 +143,9 @@ public abstract class WorkerOptions extends OptionsBase {
           "How many WorkRequests a multiplex worker process may receive in parallel if you use the"
               + " 'worker' strategy with --worker_multiplex. May be specified as "
               + "[name=value] to give a different value per mnemonic. The limit is based on worker "
-              + "keys, which are differentiated based on mnemonic, but also on startup flags and "
-              + "environment, so there can in some cases be more workers per mnemonic than this "
-              + "flag specifies. Takes "
+              + "keys, which are differentiated based on mnemonic, but also on startup flags, "
+              + "environment and the paths of the tool files, so there can in some cases be more "
+              + "workers per mnemonic than this flag specifies. Takes "
               + ResourceConverter.FLAG_SYNTAX
               + ". 'auto' calculates a reasonable default based on machine capacity. "
               + "\"=value\" sets a default for unspecified mnemonics.",

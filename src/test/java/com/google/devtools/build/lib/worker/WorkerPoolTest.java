@@ -18,19 +18,24 @@ import static com.google.devtools.build.lib.worker.WorkerTestUtils.createWorkerK
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.testutil.TestThread;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import com.google.devtools.common.options.Options;
@@ -143,6 +148,62 @@ public class WorkerPoolTest {
     assertThat(worker2.getWorkerId()).isEqualTo(3);
     verify(factoryMock, times(2)).create(workerKey1);
     verify(factoryMock).create(workerKey2);
+  }
+
+  private static WorkerKey createWorkerKeyForTool(String toolPath, int digest) {
+    return WorkerTestUtils.createWorkerKeyWithFiles(
+        fileSystem,
+        "mnem",
+        ImmutableSortedMap.of(PathFragment.create(toolPath), new byte[] {(byte) digest}));
+  }
+
+  @Test
+  public void testBorrow_sameArgsDifferentToolsKeepTheirOwnWorkers() throws Exception {
+    // Use the real check, which rejects a worker whose files differ from the key's.
+    doCallRealMethod().when(factoryMock).validateWorker(any(), any());
+    WorkerKey ruff = createWorkerKeyForTool("bin/ruff", 1);
+    WorkerKey erlc = createWorkerKeyForTool("bin/erlc", 1);
+
+    Worker ruffWorker = workerPool.borrowWorker(ruff);
+    workerPool.returnWorker(ruff, ruffWorker);
+    Worker erlcWorker = workerPool.borrowWorker(erlc);
+    workerPool.returnWorker(erlc, erlcWorker);
+    for (int i = 0; i < 3; i++) {
+      Worker worker = workerPool.borrowWorker(ruff);
+      assertThat(worker).isSameInstanceAs(ruffWorker);
+      workerPool.returnWorker(ruff, worker);
+      worker = workerPool.borrowWorker(erlc);
+      assertThat(worker).isSameInstanceAs(erlcWorker);
+      workerPool.returnWorker(erlc, worker);
+    }
+
+    verify(factoryMock).create(ruff);
+    verify(factoryMock).create(erlc);
+    verify(factoryMock, never()).destroyWorker(any(), any());
+  }
+
+  @Test
+  public void testBorrow_changedToolReplacesOnlyItsOwnWorker() throws Exception {
+    doCallRealMethod().when(factoryMock).validateWorker(any(), any());
+    WorkerKey ruff = createWorkerKeyForTool("bin/ruff", 1);
+    WorkerKey erlc = createWorkerKeyForTool("bin/erlc", 1);
+    WorkerKey rebuiltRuff = createWorkerKeyForTool("bin/ruff", 2);
+
+    Worker ruffWorker = workerPool.borrowWorker(ruff);
+    workerPool.returnWorker(ruff, ruffWorker);
+    Worker erlcWorker = workerPool.borrowWorker(erlc);
+    workerPool.returnWorker(erlc, erlcWorker);
+    Worker rebuiltRuffWorker = workerPool.borrowWorker(rebuiltRuff);
+    workerPool.returnWorker(rebuiltRuff, rebuiltRuffWorker);
+
+    // The stale ruff worker is destroyed and replaced, not kept idle in a pool of its own.
+    assertThat(rebuiltRuffWorker).isNotSameInstanceAs(ruffWorker);
+    verify(factoryMock).destroyWorker(any(), same(ruffWorker));
+    assertThat(workerPool.getIdleWorkers())
+        .containsExactly(rebuiltRuffWorker.getWorkerId(), erlcWorker.getWorkerId());
+    // The erlc worker is untouched.
+    verify(factoryMock, never()).destroyWorker(any(), same(erlcWorker));
+    assertThat(workerPool.borrowWorker(erlc)).isSameInstanceAs(erlcWorker);
   }
 
   @Test
