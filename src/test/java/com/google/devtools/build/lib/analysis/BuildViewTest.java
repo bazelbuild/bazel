@@ -1627,8 +1627,7 @@ public class BuildViewTest extends BuildViewTestBase {
             OutputGroupInfo.determineOutputGroups(
                 outputGroups,
                 /* extraDefaultOutputGroups= */ ImmutableList.of(),
-                OutputGroupInfo.ValidationMode.OFF,
-                /* shouldRunTests= */ false),
+                OutputGroupInfo.ValidationMode.OFF),
             failOnUnknownOutputGroups,
             /* forRunCommand= */ false);
     return update(context, ImmutableList.copyOf(aspects), targets);

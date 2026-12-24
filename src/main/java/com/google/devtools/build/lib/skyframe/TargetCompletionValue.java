@@ -17,6 +17,7 @@ import com.google.auto.value.AutoValue;
 import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.TopLevelArtifactContext;
+import com.google.devtools.build.lib.analysis.TopLevelArtifactHelper;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.SerializationConstant;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyValue;
@@ -55,11 +56,23 @@ public class TargetCompletionValue implements SkyValue {
         TopLevelArtifactContext topLevelArtifactContext,
         boolean willTest) {
       return new AutoValue_TargetCompletionValue_TargetCompletionKey(
-          topLevelArtifactContext, actionLookupKey, willTest);
+          actionLookupKey, topLevelArtifactContext, willTest);
     }
 
     @Override
     public abstract ConfiguredTargetKey actionLookupKey();
+
+    /** The context of the command, shared by all keys to save memory. */
+    abstract TopLevelArtifactContext commandContext();
+
+    abstract boolean willTest();
+
+    @Override
+    public final TopLevelArtifactContext topLevelArtifactContext() {
+      return willTest()
+          ? TopLevelArtifactHelper.contextForTestedTarget(commandContext())
+          : commandContext();
+    }
 
     @Override
     public final SkyFunctionName functionName() {
@@ -70,7 +83,5 @@ public class TargetCompletionValue implements SkyValue {
     public final boolean valueIsShareable() {
       return false;
     }
-
-    abstract boolean willTest();
   }
 }

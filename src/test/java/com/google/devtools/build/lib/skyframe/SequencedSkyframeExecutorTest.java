@@ -2291,8 +2291,7 @@ public final class SequencedSkyframeExecutorTest extends BuildViewTestCase {
                           OutputGroupInfo.determineOutputGroups(
                               /* outputGroups= */ ImmutableList.of(),
                               /* extraDefaultOutputGroups= */ ImmutableList.of(),
-                              OutputGroupInfo.ValidationMode.OUTPUT_GROUP,
-                              /* shouldRunTests= */ false),
+                              OutputGroupInfo.ValidationMode.OUTPUT_GROUP),
                           /* failOnUnknownOutputGroups= */ false,
                           /* forRunCommand= */ false),
                       OutputChecker.TRUST_LOCAL_ONLY));

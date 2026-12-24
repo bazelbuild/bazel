@@ -1067,7 +1067,8 @@ public final class RemoteModule extends BlazeModule {
   @Override
   public void afterSingleTestAnalysis(BuildRequest request, ConfiguredTarget configuredTarget) {
     if (remoteOutputChecker != null) {
-      remoteOutputChecker.afterTestAnalyzedEvent(configuredTarget);
+      remoteOutputChecker.afterTestAnalyzedEvent(
+          configuredTarget, request::getTopLevelArtifactContext);
     }
   }
 

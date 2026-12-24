@@ -223,8 +223,7 @@ public abstract class OutputGroupInfo extends StructImpl
   public static ImmutableSortedSet<String> determineOutputGroups(
       List<String> outputGroups,
       List<String> extraDefaultOutputGroups,
-      ValidationMode validationMode,
-      boolean shouldRunTests) {
+      ValidationMode validationMode) {
     Set<String> defaultOutputGroups =
         extraDefaultOutputGroups.isEmpty()
             ? DEFAULT_GROUPS
@@ -232,15 +231,12 @@ public abstract class OutputGroupInfo extends StructImpl
                 .addAll(DEFAULT_GROUPS)
                 .addAll(extraDefaultOutputGroups)
                 .build();
-    return determineOutputGroups(defaultOutputGroups, outputGroups, validationMode, shouldRunTests);
+    return determineOutputGroups(defaultOutputGroups, outputGroups, validationMode);
   }
 
   @VisibleForTesting
   static ImmutableSortedSet<String> determineOutputGroups(
-      Set<String> defaultOutputGroups,
-      List<String> outputGroups,
-      ValidationMode validationMode,
-      boolean shouldRunTests) {
+      Set<String> defaultOutputGroups, List<String> outputGroups, ValidationMode validationMode) {
 
     Set<String> current = new HashSet<>();
 
@@ -276,13 +272,6 @@ public abstract class OutputGroupInfo extends StructImpl
       case OFF -> {
         // fall out
       }
-    }
-
-    // The `test` command ultimately requests artifacts from the `default` output group in order to
-    // execute the tests, so we should ensure these artifacts are requested by the targets for
-    // proper failure reporting.
-    if (shouldRunTests) {
-      current.add(DEFAULT);
     }
 
     return ImmutableSortedSet.copyOf(current);

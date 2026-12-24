@@ -98,6 +98,7 @@ import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.TargetAndConfiguration;
 import com.google.devtools.build.lib.analysis.TargetConfiguredEvent;
 import com.google.devtools.build.lib.analysis.TopLevelArtifactContext;
+import com.google.devtools.build.lib.analysis.TopLevelArtifactHelper;
 import com.google.devtools.build.lib.analysis.TransitiveDependencyState;
 import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.WorkspaceStatusAction;
@@ -2811,19 +2812,28 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
    * predicate are known to be transitively error-free from action conflicts or other analysis
    * failures. {@link #resetActionConflictsStoredInSkyframe} must be called after this to free
    * memory coming from this call.
+   *
+   * @param testedKeys the subset of {@code keys} whose tests the command runs
    */
   TopLevelActionConflictReport filterActionConflictsForConfiguredTargetsAndAspects(
       ExtendedEventHandler eventHandler,
       Iterable<ActionLookupKey> keys,
+      ImmutableSet<ActionLookupKey> testedKeys,
       ImmutableMap<ActionAnalysisMetadata, ActionConflictException> actionConflicts,
       TopLevelArtifactContext topLevelArtifactContext)
       throws InterruptedException {
     checkActive();
     ACTION_CONFLICTS.set(injectable(), actionConflicts);
+    TopLevelArtifactContext testedContext =
+        TopLevelArtifactHelper.contextForTestedTarget(topLevelArtifactContext);
+    Function<ActionLookupKey, TopLevelActionLookupConflictFindingFunction.Key> conflictFindingKey =
+        key ->
+            TopLevelActionLookupConflictFindingFunction.Key.create(
+                key, testedKeys.contains(key) ? testedContext : topLevelArtifactContext);
     // This work is CPU-bound, so use the number of available processors.
     EvaluationResult<ActionLookupConflictFindingValue> result =
         evaluate(
-            TopLevelActionLookupConflictFindingFunction.keys(keys, topLevelArtifactContext),
+            Iterables.transform(keys, conflictFindingKey::apply),
             /* keepGoing= */ true,
             /* numThreads= */ Runtime.getRuntime().availableProcessors(),
             eventHandler);
@@ -2833,7 +2843,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     // of action conflict is rare.
     memoizingEvaluator.delete(
         SkyFunctionName.functionIs(SkyFunctions.TOP_LEVEL_ACTION_LOOKUP_CONFLICT_FINDING));
-    return new TopLevelActionConflictReport(result, topLevelArtifactContext);
+    return new TopLevelActionConflictReport(result, conflictFindingKey);
   }
 
   /**
@@ -2844,19 +2854,19 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   static final class TopLevelActionConflictReport {
 
     public final EvaluationResult<ActionLookupConflictFindingValue> result;
-    private final TopLevelArtifactContext topLevelArtifactContext;
+    private final Function<ActionLookupKey, TopLevelActionLookupConflictFindingFunction.Key>
+        conflictFindingKey;
 
-    TopLevelActionConflictReport(
+    private TopLevelActionConflictReport(
         EvaluationResult<ActionLookupConflictFindingValue> result,
-        TopLevelArtifactContext topLevelArtifactContext) {
+        Function<ActionLookupKey, TopLevelActionLookupConflictFindingFunction.Key>
+            conflictFindingKey) {
       this.result = result;
-      this.topLevelArtifactContext = topLevelArtifactContext;
+      this.conflictFindingKey = conflictFindingKey;
     }
 
     boolean isErrorFree(ActionLookupKey k) {
-      return result.get(
-              TopLevelActionLookupConflictFindingFunction.Key.create(k, topLevelArtifactContext))
-          != null;
+      return result.get(conflictFindingKey.apply(k)) != null;
     }
 
     /**
@@ -2864,9 +2874,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
      * given key {@link #isErrorFree is error-free}.
      */
     Optional<ActionConflictException> getConflictException(ActionLookupKey k) {
-      ErrorInfo errorInfo =
-          result.getError(
-              TopLevelActionLookupConflictFindingFunction.Key.create(k, topLevelArtifactContext));
+      ErrorInfo errorInfo = result.getError(conflictFindingKey.apply(k));
       Exception e = errorInfo.getException();
       return Optional.ofNullable(
           e instanceof ActionConflictException ? (ActionConflictException) e : null);
