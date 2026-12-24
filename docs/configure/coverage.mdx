@@ -62,6 +62,10 @@ Coverage reports are also produced if tests fail, though note that
 this does not extend to the failed tests - only passing tests are
 reported.
 
+To run a test without collecting coverage from it, add `no-coverage` to its
+[`tags`](/reference/be/common-definitions#common.tags). One command can then run
+all tests, those with and those without coverage.
+
 ### Viewing coverage
 
 The coverage report is only output in the non-human-readable `lcov`

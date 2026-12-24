@@ -46,6 +46,8 @@ import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -961,6 +963,93 @@ public class TestActionBuilderTest extends BuildViewTestCase {
       assertThat(testAction.getExecutionInfo())
           .containsKey(ExecutionRequirements.SUPPORTS_HEURISTIC_PATH_MAPPING);
     }
+  }
+
+  private void writeNoCoverageTests() throws Exception {
+    scratch.file(
+        "some_test.bzl",
+        """
+        def _some_test_impl(ctx):
+            script = ctx.actions.declare_file(ctx.attr.name + ".sh")
+            ctx.actions.write(script, "shell script goes here", is_executable = True)
+            return [DefaultInfo(executable = script)]
+
+        some_test = rule(
+            implementation = _some_test_impl,
+            test = True,
+        )
+        """);
+    scratch.file(
+        "BUILD",
+        """
+        load(":some_test.bzl", "some_test")
+        some_test(name = "untagged")
+        some_test(name = "tagged", tags = ["no-coverage"])
+        """);
+  }
+
+  private TestRunnerAction getOnlyTestAction(String label) throws Exception {
+    return (TestRunnerAction)
+        getGeneratingAction(Iterables.getOnlyElement(getTestStatusArtifacts(label)));
+  }
+
+  private static ImmutableMap<String, String> getEnvironment(TestRunnerAction action) {
+    Map<String, String> env = new HashMap<>();
+    action.setupEnvVariables(env);
+    return ImmutableMap.copyOf(env);
+  }
+
+  @Test
+  public void testNoCoverageTag_collectsNoCoverage() throws Exception {
+    writeNoCoverageTests();
+    useConfiguration("--collect_code_coverage");
+
+    TestRunnerAction untagged = getOnlyTestAction("//:untagged");
+    assertThat(untagged.isCoverageMode()).isTrue();
+    assertThat(untagged.getOutputs()).contains(untagged.getCoverageData());
+    assertThat(getEnvironment(untagged)).containsKey("COVERAGE_DIR");
+    assertThat(getCoverageArtifacts("//:untagged")).containsExactly(untagged.getCoverageData());
+
+    TestRunnerAction tagged = getOnlyTestAction("//:tagged");
+    assertThat(tagged.isCoverageMode()).isFalse();
+    assertThat(tagged.getCoverageData()).isNull();
+    assertThat(tagged.getCoverageManifest()).isNull();
+    assertThat(getEnvironment(tagged)).doesNotContainKey("COVERAGE_DIR");
+    assertThat(getCoverageArtifacts("//:tagged")).isEmpty();
+  }
+
+  @Test
+  public void testNoCoverageTag_sameActionAsWithoutCoverage() throws Exception {
+    writeNoCoverageTests();
+    TestRunnerAction tagged = getOnlyTestAction("//:tagged");
+    TestRunnerAction untagged = getOnlyTestAction("//:untagged");
+
+    initializeSkyframeExecutor();
+
+    useConfiguration("--collect_code_coverage");
+    TestRunnerAction taggedWithCoverage = getOnlyTestAction("//:tagged");
+    TestRunnerAction untaggedWithCoverage = getOnlyTestAction("//:untagged");
+
+    assertThat(getExecPaths(taggedWithCoverage.getInputs().toList()))
+        .containsExactlyElementsIn(getExecPaths(tagged.getInputs().toList()));
+    assertThat(getExecPaths(taggedWithCoverage.getOutputs()))
+        .containsExactlyElementsIn(getExecPaths(tagged.getOutputs()));
+    assertThat(getEnvironment(taggedWithCoverage)).isEqualTo(getEnvironment(tagged));
+    assertThat(taggedWithCoverage.getKey(actionKeyContext, /* inputMetadataProvider= */ null))
+        .isEqualTo(tagged.getKey(actionKeyContext, /* inputMetadataProvider= */ null));
+    assertThat(untaggedWithCoverage.getKey(actionKeyContext, /* inputMetadataProvider= */ null))
+        .isNotEqualTo(untagged.getKey(actionKeyContext, /* inputMetadataProvider= */ null));
+  }
+
+  private ImmutableList<Artifact> getCoverageArtifacts(String label) throws Exception {
+    return getConfiguredTarget(label)
+        .getProvider(TestProvider.class)
+        .getTestParams()
+        .getCoverageArtifacts();
+  }
+
+  private static ImmutableList<String> getExecPaths(Collection<Artifact> artifacts) {
+    return artifacts.stream().map(Artifact::getExecPathString).collect(toImmutableList());
   }
 
   private ImmutableList<Artifact.DerivedArtifact> getTestStatusArtifacts(String label)
