@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -277,5 +278,85 @@ public class TokenBucketTest {
 
     observer.assertError(
         e -> e instanceof IllegalStateException && e.getMessage().contains("closed"));
+  }
+
+  @Test
+  public void offer_isTakenOnlyWithoutFreeToken() {
+    TokenBucket<Integer> bucket = new TokenBucket<>(ImmutableList.of(0, 1));
+    AtomicInteger taken = new AtomicInteger();
+    TokenBucket<Integer>.Lease lease = bucket.lease(bucket.tryAcquireToken());
+    lease.offer(taken::incrementAndGet);
+
+    bucket.acquireToken().test().assertValue(1);
+    assertThat(taken.get()).isEqualTo(0);
+    bucket.acquireToken().test().assertValue(0);
+    assertThat(taken.get()).isEqualTo(1);
+
+    // The token has a new holder, so the old one can't return it anymore.
+    lease.end();
+    assertThat(bucket.size()).isEqualTo(0);
+    bucket.acquireToken().test().assertEmpty();
+  }
+
+  @Test
+  public void offer_whileAcquisitionsWait_oneGetsToken() {
+    TokenBucket<Integer> bucket = new TokenBucket<>(ImmutableList.of(0, 1));
+    AtomicInteger taken = new AtomicInteger();
+    TokenBucket<Integer>.Lease lease0 = bucket.lease(bucket.tryAcquireToken());
+    TokenBucket<Integer>.Lease lease1 = bucket.lease(bucket.tryAcquireToken());
+    TestObserver<Integer> observer = bucket.acquireToken().test();
+    observer.assertEmpty();
+
+    lease0.offer(taken::incrementAndGet);
+    observer.assertValue(0).assertComplete();
+    assertThat(taken.get()).isEqualTo(1);
+
+    // Nobody waits anymore.
+    lease1.offer(taken::incrementAndGet);
+    assertThat(taken.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void offer_whileAnotherOfferIsTaken_isNotTakenForSameAcquisition() {
+    TokenBucket<Integer> bucket = new TokenBucket<>(ImmutableList.of(0, 1));
+    AtomicInteger taken = new AtomicInteger();
+    TokenBucket<Integer>.Lease lease0 = bucket.lease(bucket.tryAcquireToken());
+    TokenBucket<Integer>.Lease lease1 = bucket.lease(bucket.tryAcquireToken());
+    TestObserver<Integer> observer = bucket.acquireToken().test();
+
+    lease0.offer(() -> lease1.offer(taken::incrementAndGet));
+
+    observer.assertValue(0).assertComplete();
+    assertThat(taken.get()).isEqualTo(0);
+    bucket.acquireToken().test().assertValue(1);
+    assertThat(taken.get()).isEqualTo(1);
+  }
+
+  @Test
+  public void offer_afterWaitingAcquisitionWasDisposed_isNotTaken() {
+    TokenBucket<Integer> bucket = new TokenBucket<>(ImmutableList.of(0));
+    AtomicInteger taken = new AtomicInteger();
+    TokenBucket<Integer>.Lease lease = bucket.lease(bucket.tryAcquireToken());
+    bucket.acquireToken().test().dispose();
+
+    lease.offer(taken::incrementAndGet);
+
+    assertThat(taken.get()).isEqualTo(0);
+  }
+
+  @Test
+  public void end_afterOffer_returnsTokenOnce() {
+    TokenBucket<Integer> bucket = new TokenBucket<>(ImmutableList.of(0));
+    AtomicInteger taken = new AtomicInteger();
+    TokenBucket<Integer>.Lease lease = bucket.lease(bucket.tryAcquireToken());
+    lease.offer(taken::incrementAndGet);
+
+    lease.end();
+    lease.end();
+
+    assertThat(bucket.size()).isEqualTo(1);
+    bucket.acquireToken().test().assertValue(0);
+    bucket.acquireToken().test().assertEmpty();
+    assertThat(taken.get()).isEqualTo(0);
   }
 }
