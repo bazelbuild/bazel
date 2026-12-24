@@ -17,6 +17,7 @@ import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.shell.JavaSubprocessFactory;
 import com.google.devtools.build.lib.shell.SubprocessBuilder;
+import com.google.devtools.build.lib.shell.WindowsSubprocessFactory;
 import java.io.IOException;
 import org.junit.Before;
 
@@ -37,5 +38,7 @@ public abstract class SandboxedSpawnRunnerTestCase extends BuildIntegrationTestC
   @Before
   public final void setupEnvironmentForRealExecution() {
     SubprocessBuilder.setDefaultSubprocessFactory(JavaSubprocessFactory.INSTANCE);
+    // JavaSubprocessFactory refuses to start processes on Windows.
+    WindowsSubprocessFactory.maybeInstallWindowsSubprocessFactory();
   }
 }
