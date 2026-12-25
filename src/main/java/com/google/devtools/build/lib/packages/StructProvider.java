@@ -18,6 +18,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.starlarkbuildapi.core.StructApi;
 import java.util.Map;
 import net.starlark.java.eval.Dict;
+import net.starlark.java.eval.Starlark;
 import net.starlark.java.syntax.StarlarkType;
 import net.starlark.java.syntax.TypeConstructor;
 import net.starlark.java.syntax.Types;
@@ -55,6 +56,79 @@ public final class StructProvider extends BuiltinProvider<StarlarkInfo>
   public StarlarkInfo create(Map<String, Object> fields, String errorMessageFormatForUnknownField) {
     return StarlarkInfoWithMessage.createWithCustomMessage(
         this, fields, errorMessageFormatForUnknownField);
+  }
+
+  /** Maps declaration order to the value slots in a sorted StarlarkInfoNoSchema table. */
+  public static final class FieldLayout {
+    private final ImmutableList<String> order;
+    private final Object[] emptyTable;
+    private final int[] slots;
+
+    public FieldLayout(ImmutableList<String> order) {
+      this.order = order;
+      ImmutableList<String> sorted = ImmutableList.sortedCopyOf(order);
+      this.emptyTable = sorted.toArray(new Object[2 * order.size()]);
+      this.slots = new int[order.size()];
+      for (int i = 0; i < order.size(); i++) {
+        if (i > 0 && sorted.get(i).equals(sorted.get(i - 1))) {
+          throw new IllegalArgumentException("duplicate struct field");
+        }
+        slots[i] = order.size() + java.util.Collections.binarySearch(sorted, order.get(i));
+      }
+    }
+
+    public Fields newFields() {
+      return new Fields(this);
+    }
+  }
+
+  /** Collects attribute values for a fixed rule layout or a dynamic set of aspect attributes. */
+  public static final class Fields {
+    private static final Object[] EMPTY = new Object[0];
+    private final FieldLayout layout;
+    private final Map<String, Object> dynamic;
+    private final Object[] table;
+    private int index;
+
+    public Fields(int expected) {
+      this.dynamic = java.util.HashMap.newHashMap(expected);
+      this.layout = null;
+      this.table = null;
+    }
+
+    private Fields(FieldLayout layout) {
+      this.dynamic = null;
+      this.layout = layout;
+      this.table = layout.slots.length == 0 ? EMPTY : layout.emptyTable.clone();
+    }
+
+    public boolean hasDynamicField(String key) {
+      return dynamic.containsKey(key);
+    }
+
+    public void put(String key, Object value) {
+      if (dynamic != null) {
+        dynamic.put(key, value);
+      } else {
+        if (index >= layout.slots.length || !layout.order.get(index).equals(key)) {
+          throw new IllegalStateException("out-of-order struct field " + key);
+        }
+        table[layout.slots[index]] = Starlark.checkValid(value);
+        index++;
+      }
+    }
+
+    public StarlarkInfo build(String error) {
+      if (dynamic != null) {
+        return STRUCT.create(dynamic, error);
+      }
+      if (index != layout.slots.length) {
+        throw new IllegalStateException("missing struct fields");
+      }
+      // No further successful put is possible, even if the builder was retained.
+      return new StarlarkInfoWithMessage(
+          STRUCT, table, java.util.Objects.requireNonNull(error));
+    }
   }
 
   @Override
