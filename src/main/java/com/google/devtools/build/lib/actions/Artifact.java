@@ -215,13 +215,13 @@ public abstract sealed class Artifact
   // A full PathFragment, or the root-relative String supplied to ArtifactFactory. Only
   // uncached derived artifacts use the latter. Conflict checks can work directly with that
   // name. Once a caller requests the full PathFragment, we keep it and release the name.
-  private volatile Object path;
+  private volatile Object execPath;
 
   private static final VarHandle PATH;
 
   static {
     try {
-      PATH = MethodHandles.lookup().findVarHandle(Artifact.class, "path", Object.class);
+      PATH = MethodHandles.lookup().findVarHandle(Artifact.class, "execPath", Object.class);
     } catch (ReflectiveOperationException e) {
       throw new ExceptionInInitializerError(e);
     }
@@ -231,7 +231,7 @@ public abstract sealed class Artifact
     Preconditions.checkNotNull(root);
     this.execPathHash = execPathHash;
     this.root = root;
-    this.path = path;
+    this.execPath = path;
   }
 
   @Override
@@ -359,7 +359,7 @@ public abstract sealed class Artifact
 
     @Override
     public final PathFragment getRootRelativePath() {
-      Object current = super.path;
+      Object current = super.execPath;
       return current instanceof String relative
           ? PathFragment.createAlreadyNormalized(relative)
           : ((PathFragment) current).relativeTo(getRoot().getExecPath());
@@ -573,7 +573,7 @@ public abstract sealed class Artifact
   }
 
   final ExecPathKey execPathKey() {
-    Object current = path;
+    Object current = execPath;
     // A single construction site lets the JIT eliminate short-lived lookup keys.
     String prefix;
     String name;
@@ -593,11 +593,11 @@ public abstract sealed class Artifact
   }
 
   final boolean hasAbsoluteExecPath() {
-    return path instanceof PathFragment p && p.isAbsolute();
+    return execPath instanceof PathFragment p && p.isAbsolute();
   }
 
   private PathFragment pathTail() {
-    Object current = path;
+    Object current = execPath;
     return current instanceof String relative
         ? PathFragment.createAlreadyNormalized(relative)
         : (PathFragment) current;
@@ -605,7 +605,7 @@ public abstract sealed class Artifact
 
   @Override
   public final PathFragment getExecPath() {
-    Object current = path;
+    Object current = execPath;
     if (current instanceof PathFragment full) {
       return full;
     }
