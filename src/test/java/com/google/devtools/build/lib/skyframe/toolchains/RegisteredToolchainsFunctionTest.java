@@ -22,11 +22,13 @@ import static com.google.devtools.build.skyframe.EvaluationResultSubjectFactory.
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.testing.EqualsTester;
+import com.google.common.truth.ThrowableSubject;
 import com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo;
 import com.google.devtools.build.lib.analysis.platform.ToolchainTypeInfo;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.rules.platform.ToolchainTestCase;
+import com.google.devtools.build.lib.skyframe.util.SkyframeExecutorTestUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -40,11 +42,378 @@ import org.junit.runners.JUnit4;
 public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
   @Test
+  public void missingToolchainTypeReportsErrorWithKeepGoing() throws Exception {
+    scratch.file("extra/BUILD", "toolchain(name = 'bad', toolchain = ':impl')");
+    reporter.removeHandler(failFastHandler);
+    useConfiguration("--extra_toolchains=//extra:bad");
+    SkyKey key =
+        RegisteredToolchainsValue.key(
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
+
+    EvaluationResult<RegisteredToolchainsValue> result = requestToolchainsWithKeepGoing(key);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent("missing value for mandatory attribute 'toolchain_type'");
+  }
+
+  private EvaluationResult<RegisteredToolchainsValue> requestToolchainsWithKeepGoing(SkyKey key)
+      throws Exception {
+    try {
+      getSkyframeExecutor().getSkyframeBuildView().enableAnalysis(true);
+      return SkyframeExecutorTestUtils.evaluate(
+          getSkyframeExecutor(), key, /* keepGoing= */ true, reporter);
+    } finally {
+      getSkyframeExecutor().getSkyframeBuildView().enableAnalysis(false);
+    }
+  }
+
+  @Test
+  public void onlyRequestedTypeIsConfigured() throws Exception {
+    scratch.file(
+        "types/BUILD",
+        "toolchain_type(name = 'other_type', visibility = ['//visibility:public'])");
+    scratch.file(
+        "extra/BUILD",
+        """
+        toolchain(
+            name = "other_toolchain",
+            toolchain_type = "//types:other_type",
+            toolchain = ":other_impl",
+        )
+        """);
+    useConfiguration("--extra_toolchains=//extra:other_toolchain");
+    SkyKey key =
+        RegisteredToolchainsValue.key(
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
+    EvaluationResult<RegisteredToolchainsValue> result = requestToolchainsFromSkyframe(key);
+    assertThatEvaluationResult(result).hasNoError();
+    assertToolchainLabels(result.get(key))
+        .contains(Label.parseCanonicalUnchecked("//toolchain:toolchain_1_impl"));
+    assertThat(getKnownConfigurations("//extra:other_toolchain")).isEmpty();
+
+    SkyKey otherKey =
+        RegisteredToolchainsValue.key(
+            targetConfigKey,
+            Label.parseCanonicalUnchecked("//types:other_type"),
+            /* debug= */ false,
+            /* restrictToModule= */ null);
+    result = requestToolchainsFromSkyframe(otherKey);
+    assertThatEvaluationResult(result).hasNoError();
+    assertToolchainLabels(result.get(otherKey))
+        .containsExactly(Label.parseCanonicalUnchecked("//extra:other_impl"));
+    assertThat(getKnownConfigurations("//extra:other_toolchain")).isNotEmpty();
+  }
+
+  @Test
+  public void onlyRequestedTypeIsConfigured_typeAlias() throws Exception {
+    scratch.file(
+        "types/BUILD",
+        """
+        package(default_visibility = ["//visibility:public"])
+        toolchain_type(name = "other_type")
+        alias(name = "inner_alias", actual = ":other_type")
+        """);
+    scratch.file(
+        "extra/BUILD",
+        """
+        alias(name = "outer_alias", actual = "//types:inner_alias")
+        alias(name = "requested_alias", actual = "//toolchain:test_toolchain")
+        toolchain(
+            name = "other_toolchain",
+            toolchain_type = ":outer_alias",
+            toolchain = ":other_impl",
+        )
+        toolchain(
+            name = "requested_toolchain",
+            toolchain_type = ":requested_alias",
+            toolchain = ":requested_impl",
+        )
+        """);
+    useConfiguration("--extra_toolchains=//extra:other_toolchain,//extra:requested_toolchain");
+    SkyKey key =
+        RegisteredToolchainsValue.key(
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
+    EvaluationResult<RegisteredToolchainsValue> result = requestToolchainsFromSkyframe(key);
+    assertThatEvaluationResult(result).hasNoError();
+    assertToolchainLabels(result.get(key))
+        .contains(Label.parseCanonicalUnchecked("//extra:requested_impl"));
+    assertThat(getKnownConfigurations("//extra:other_toolchain")).isEmpty();
+
+    SkyKey otherKey =
+        RegisteredToolchainsValue.key(
+            targetConfigKey,
+            Label.parseCanonicalUnchecked("//types:other_type"),
+            /* debug= */ false,
+            /* restrictToModule= */ null);
+    result = requestToolchainsFromSkyframe(otherKey);
+    assertThatEvaluationResult(result).hasNoError();
+    assertToolchainLabels(result.get(otherKey))
+        .containsExactly(Label.parseCanonicalUnchecked("//extra:other_impl"));
+  }
+
+  @Test
+  public void typeAliasCycleReportsError() throws Exception {
+    scratch.file(
+        "extra/BUILD",
+        """
+        alias(name = "first", actual = ":second")
+        alias(name = "second", actual = ":first")
+        toolchain(
+            name = "extra_toolchain",
+            toolchain_type = ":first",
+            toolchain = ":impl",
+        )
+        """);
+    reporter.removeHandler(failFastHandler);
+    useConfiguration("--extra_toolchains=//extra:extra_toolchain");
+    SkyKey key =
+        RegisteredToolchainsValue.key(
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
+
+    EvaluationResult<RegisteredToolchainsValue> result = requestToolchainsFromSkyframe(key);
+
+    assertThat(result.hasError()).isTrue();
+    assertThat(result.getError(key).getCycleInfo()).isNotEmpty();
+  }
+
+  @Test
+  public void typeAliasToMissingTargetReportsToolchain() throws Exception {
+    scratch.file("types/BUILD");
+    SkyKey key = keyWithTypeAliasTo("//types:missing");
+
+    EvaluationResult<RegisteredToolchainsValue> result = requestToolchainsFromSkyframe(key);
+
+    assertThatEvaluationResult(result)
+        .hasErrorEntryForKeyThat(key)
+        .hasExceptionThat()
+        .hasMessageThat()
+        .contains("invalid registered toolchain '//extra:extra_toolchain'");
+    assertContainsEvent("no such target '//types:missing'");
+    assertContainsEvent("referenced by '//extra:type_alias'");
+  }
+
+  @Test
+  public void typeAliasToMissingPackageReportsToolchain() throws Exception {
+    SkyKey key = keyWithTypeAliasTo("//missing:type");
+
+    assertReportsMissingPackageOfToolchain(requestToolchainsFromSkyframe(key), key);
+  }
+
+  @Test
+  public void typeAliasToMissingPackageReportsToolchainWithKeepGoing() throws Exception {
+    SkyKey key = keyWithTypeAliasTo("//missing:type");
+
+    assertReportsMissingPackageOfToolchain(requestToolchainsWithKeepGoing(key), key);
+  }
+
+  private SkyKey keyWithTypeAliasTo(String actual) throws Exception {
+    scratch.file(
+        "extra/BUILD",
+        """
+        alias(name = "type_alias", actual = "%s")
+        toolchain(
+            name = "extra_toolchain",
+            toolchain_type = ":type_alias",
+            toolchain = ":impl",
+        )
+        """
+            .formatted(actual));
+    reporter.removeHandler(failFastHandler);
+    useConfiguration("--extra_toolchains=//extra:extra_toolchain");
+    return RegisteredToolchainsValue.key(
+        targetConfigKey,
+        testToolchainTypeLabel,
+        /* debug= */ false,
+        /* restrictToModule= */ null);
+  }
+
+  private static void assertReportsMissingPackageOfToolchain(
+      EvaluationResult<RegisteredToolchainsValue> result, SkyKey key) {
+    ThrowableSubject exception =
+        assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).hasExceptionThat();
+    exception.hasMessageThat().contains("invalid registered toolchain '//extra:extra_toolchain'");
+    exception.hasMessageThat().contains("no such package 'missing'");
+  }
+
+  @Test
+  public void editedTypeAliasIsFollowedAgain() throws Exception {
+    scratch.file(
+        "types/BUILD",
+        """
+        package(default_visibility = ["//visibility:public"])
+        toolchain_type(name = "other_type")
+        alias(name = "inner_alias", actual = ":other_type")
+        """);
+    scratch.file(
+        "extra/BUILD",
+        """
+        alias(name = "outer_alias", actual = "//types:inner_alias")
+        toolchain(
+            name = "extra_toolchain",
+            toolchain_type = ":outer_alias",
+            toolchain = ":extra_impl",
+        )
+        """);
+    useConfiguration("--extra_toolchains=//extra:extra_toolchain");
+    SkyKey key =
+        RegisteredToolchainsValue.key(
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
+    Label extraImpl = Label.parseCanonicalUnchecked("//extra:extra_impl");
+    EvaluationResult<RegisteredToolchainsValue> result = requestToolchainsFromSkyframe(key);
+    assertThatEvaluationResult(result).hasNoError();
+    assertToolchainLabels(result.get(key)).doesNotContain(extraImpl);
+
+    // Keep the configurations so that the key stays the same.
+    scratch.overwriteFile(
+        "types/BUILD",
+        """
+        package(default_visibility = ["//visibility:public"])
+        toolchain_type(name = "other_type")
+        alias(name = "inner_alias", actual = "//toolchain:test_toolchain")
+        """);
+    invalidatePackages(/* alsoConfigs= */ false);
+
+    result = requestToolchainsFromSkyframe(key);
+    assertThatEvaluationResult(result).hasNoError();
+    assertToolchainLabels(result.get(key)).contains(extraImpl);
+
+    scratch.overwriteFile(
+        "types/BUILD",
+        """
+        package(default_visibility = ["//visibility:public"])
+        toolchain_type(name = "other_type")
+        alias(name = "inner_alias", actual = ":other_type")
+        """);
+    invalidatePackages(/* alsoConfigs= */ false);
+
+    result = requestToolchainsFromSkyframe(key);
+    assertThatEvaluationResult(result).hasNoError();
+    assertToolchainLabels(result.get(key)).doesNotContain(extraImpl);
+  }
+
+  @Test
+  public void typeAliasChainEndingInSelectIsPreserved() throws Exception {
+    scratch.file(
+        "types/BUILD",
+        """
+        package(default_visibility = ["//visibility:public"])
+        toolchain_type(name = "other_type")
+        config_setting(name = "optimized", values = {"compilation_mode": "opt"})
+        alias(
+            name = "inner_alias",
+            actual = select({
+                ":optimized": "//toolchain:test_toolchain",
+                "//conditions:default": ":other_type",
+            }),
+        )
+        """);
+    scratch.file(
+        "extra/BUILD",
+        """
+        alias(name = "outer_alias", actual = "//types:inner_alias")
+        toolchain(
+            name = "extra_toolchain",
+            toolchain_type = ":outer_alias",
+            toolchain = ":extra_impl",
+        )
+        """);
+    Label extraImpl = Label.parseCanonicalUnchecked("//extra:extra_impl");
+
+    useConfiguration("--extra_toolchains=//extra:extra_toolchain", "-c", "opt");
+    SkyKey key =
+        RegisteredToolchainsValue.key(
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
+    EvaluationResult<RegisteredToolchainsValue> result = requestToolchainsFromSkyframe(key);
+    assertThatEvaluationResult(result).hasNoError();
+    assertToolchainLabels(result.get(key)).contains(extraImpl);
+
+    useConfiguration("--extra_toolchains=//extra:extra_toolchain", "-c", "fastbuild");
+    key =
+        RegisteredToolchainsValue.key(
+            targetConfigKey,
+            Label.parseCanonicalUnchecked("//types:other_type"),
+            /* debug= */ false,
+            /* restrictToModule= */ null);
+    result = requestToolchainsFromSkyframe(key);
+    assertThatEvaluationResult(result).hasNoError();
+    assertToolchainLabels(result.get(key)).contains(extraImpl);
+  }
+
+  @Test
+  public void configurableTypeAliasIsPreserved() throws Exception {
+    scratch.file(
+        "extra/BUILD",
+        """
+        toolchain_type(name = "other_type")
+        config_setting(name = "optimized", values = {"compilation_mode": "opt"})
+        alias(
+            name = "type_alias",
+            actual = select({
+                ":optimized": "//toolchain:test_toolchain",
+                "//conditions:default": ":other_type",
+            }),
+        )
+        toolchain(
+            name = "extra_toolchain",
+            toolchain_type = ":type_alias",
+            toolchain = select({
+                ":optimized": ":optimized_impl",
+                "//conditions:default": ":default_impl",
+            }),
+        )
+        """);
+    useConfiguration("--extra_toolchains=//extra:extra_toolchain", "-c", "opt");
+    SkyKey key =
+        RegisteredToolchainsValue.key(
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
+    EvaluationResult<RegisteredToolchainsValue> result = requestToolchainsFromSkyframe(key);
+    assertThatEvaluationResult(result).hasNoError();
+    assertToolchainLabels(result.get(key))
+        .contains(Label.parseCanonicalUnchecked("//extra:optimized_impl"));
+
+    useConfiguration("--extra_toolchains=//extra:extra_toolchain", "-c", "fastbuild");
+    key =
+        RegisteredToolchainsValue.key(
+            targetConfigKey,
+            Label.parseCanonicalUnchecked("//extra:other_type"),
+            /* debug= */ false,
+            /* restrictToModule= */ null);
+    result = requestToolchainsFromSkyframe(key);
+    assertThatEvaluationResult(result).hasNoError();
+    assertToolchainLabels(result.get(key))
+        .contains(Label.parseCanonicalUnchecked("//extra:default_impl"));
+  }
+
+  @Test
   public void testRegisteredToolchains() throws Exception {
     // Request the toolchains.
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -117,7 +486,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -172,7 +544,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -197,7 +572,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
     // Request the toolchains.
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result)
@@ -235,7 +613,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
     // Request the toolchains.
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result)
@@ -274,7 +655,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
     // Request the toolchains.
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result)
@@ -314,7 +698,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -350,7 +737,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -404,7 +794,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -452,7 +845,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -467,7 +863,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     result = requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
     assertToolchainLabels(result.get(toolchainsKey))
@@ -483,7 +882,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -595,7 +997,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            Label.parseCanonicalUnchecked("@@toolchain_def+//:test_toolchain"),
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     if (result.hasError()) {
@@ -671,7 +1076,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, createModuleKey("bbb", "1.0"));
+            targetConfigKey,
+            Label.parseCanonicalUnchecked("@@bbb+//:type"),
+            /* debug= */ false,
+            createModuleKey("bbb", "1.0"));
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -723,7 +1131,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -777,7 +1188,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ true, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ true,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -816,7 +1230,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -870,7 +1287,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
@@ -964,7 +1384,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
     useConfiguration("--enforce_transitive_configs_for_config_feature_flag");
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result)
@@ -1044,7 +1467,10 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     SkyKey toolchainsKey =
         RegisteredToolchainsValue.key(
-            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+            targetConfigKey,
+            testToolchainTypeLabel,
+            /* debug= */ false,
+            /* restrictToModule= */ null);
     EvaluationResult<RegisteredToolchainsValue> result =
         requestToolchainsFromSkyframe(toolchainsKey);
     assertThatEvaluationResult(result).hasNoError();
