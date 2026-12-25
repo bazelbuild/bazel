@@ -59,6 +59,7 @@ import com.google.devtools.common.options.OptionMetadataTag;
 import com.google.devtools.common.options.OptionPriority.PriorityCategory;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsParser;
+import com.google.devtools.common.options.OptionsParser.RawArgumentConsumer;
 import com.google.devtools.common.options.OptionsParsingException;
 import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.devtools.common.options.UnrecognizedOptionException;
@@ -107,6 +108,11 @@ public final class BlazeOptionHandler {
 
   private static final ImmutableSet<String> BUILD_COMMAND_ANCESTORS =
       ImmutableSet.of("build", COMMON_PSEUDO_COMMAND, ALWAYS_PSEUDO_COMMAND);
+
+  // Backend selection and authentication do not describe the build configuration. Keep their
+  // options out of query's configuration digest, without changing option parsing or execution.
+  private static final ImmutableSet<String> QUERY_RC_BACKEND_OPTIONS =
+      ImmutableSet.of("remote_cache", "remote_executor", "remote_downloader", "credential_helper");
 
   // Marks an event to indicate a parsing error.
   static final String BAD_OPTION_TAG = "invalidOption";
@@ -163,6 +169,10 @@ public final class BlazeOptionHandler {
   @Nullable
   byte[] finishQueryRcOptionsDigest() {
     return queryRcOptions == null ? null : queryRcOptions.digestAndReset();
+  }
+
+  static boolean includeInQueryRcDigest(@Nullable OptionDefinition definition) {
+    return definition == null || !QUERY_RC_BACKEND_OPTIONS.contains(definition.getOptionName());
   }
 
   public List<String> getRcfileNotes() {
@@ -232,13 +242,17 @@ public final class BlazeOptionHandler {
       EventHandler eventHandler, ListMultimap<String, RcChunkOfArgs> commandToRcArgs)
       throws OptionsParsingException {
     for (String commandToParse : getCommandNamesToParse(commandAnnotation)) {
+      boolean isCommon = commandToParse.equals(COMMON_PSEUDO_COMMAND);
       // Get all args defined for this command (or "common"), grouped by rc chunk.
       for (RcChunkOfArgs rcArgs : commandToRcArgs.get(commandToParse)) {
-        if (queryRcOptions != null && !rcArgs.getRcFile().equals("client")) {
-          for (String arg : rcArgs.getArgs()) {
-            queryRcOptions.addString(commandToParse).addString(arg);
-          }
-        }
+        RawArgumentConsumer digestConsumer =
+            queryRcOptions != null && !rcArgs.getRcFile().equals("client")
+                ? (arg, definition) -> {
+                  if (includeInQueryRcDigest(definition)) {
+                    queryRcOptions.addString(commandToParse).addString(arg);
+                  }
+                }
+                : null;
         if (!rcArgs.getArgs().isEmpty()) {
           String inherited = commandToParse.equals(commandAnnotation.name()) ? "" : "Inherited ";
           String source =
@@ -252,35 +266,26 @@ public final class BlazeOptionHandler {
                   "%s:\n  %s'%s' options: %s",
                   source, inherited, commandToParse, Joiner.on(' ').join(rcArgs.getArgs())));
         }
-        if (commandToParse.equals(COMMON_PSEUDO_COMMAND)) {
-          // Pass in options data for all commands supported by the runtime so that options that
-          // apply to some but not the current command can be ignored.
-          //
-          // Important note: The consistency checks performed by
-          // OptionsParser#getFallbackOptionsData ensure that there aren't any two options across
-          // all commands that have the same name but parse differently (e.g. because one accepts
-          // a value and the other doesn't). This means that the options available on a command
-          // limit the options available on other commands even without command inheritance. This
-          // restriction is necessary to ensure that the options specified on the "common"
-          // pseudo command can be parsed unambiguously.
-          ImmutableList<String> ignoredArgs =
-              optionsParser.parseWithSourceFunction(
-                  PriorityCategory.RC_FILE,
-                  o -> rcArgs.getRcFile(),
-                  rcArgs.getArgs(),
-                  OptionsParser.getFallbackOptionsData(allOptionsClasses));
-          if (!ignoredArgs.isEmpty()) {
-            // Append richer information to the note.
-            int index = rcfileNotes.size() - 1;
-            String note = rcfileNotes.get(index);
-            note +=
-                String.format(
-                    "\n  Ignored as unsupported by '%s': %s",
-                    commandAnnotation.name(), Joiner.on(' ').join(ignoredArgs));
-            rcfileNotes.set(index, note);
-          }
-        } else {
-          optionsParser.parse(PriorityCategory.RC_FILE, rcArgs.getRcFile(), rcArgs.getArgs());
+        // For common options, pass in options data for all commands so flags supported by some
+        // other command can be parsed and ignored. getFallbackOptionsData checks that flags shared
+        // by multiple commands parse unambiguously, including whether they consume a value. Their
+        // raw tokens still contribute to the query digest unless explicitly excluded above.
+        ImmutableList<String> ignoredArgs =
+            optionsParser.parseWithSourceFunction(
+                PriorityCategory.RC_FILE,
+                o -> rcArgs.getRcFile(),
+                rcArgs.getArgs(),
+                isCommon ? OptionsParser.getFallbackOptionsData(allOptionsClasses) : null,
+                digestConsumer);
+        if (isCommon && !ignoredArgs.isEmpty()) {
+          // Append richer information to the note.
+          int index = rcfileNotes.size() - 1;
+          String note = rcfileNotes.get(index);
+          note +=
+              String.format(
+                  "\n  Ignored as unsupported by '%s': %s",
+                  commandAnnotation.name(), Joiner.on(' ').join(ignoredArgs));
+          rcfileNotes.set(index, note);
         }
       }
     }

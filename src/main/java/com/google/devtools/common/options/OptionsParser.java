@@ -588,11 +588,36 @@ public class OptionsParser implements OptionsParsingResult {
       List<String> args,
       @Nullable OpaqueOptionsData fallbackData)
       throws OptionsParsingException {
+    return parseWithSourceFunction(priority, sourceFunction, args, fallbackData, null);
+  }
+
+  /**
+   * Observes the original tokens consumed by a parse, including values supplied as separate tokens,
+   * options recognized only by the fallback parser, and residue (with a null definition). Implicit
+   * requirements and expansions of native options are not visited.
+   */
+  @FunctionalInterface
+  public interface RawArgumentConsumer {
+    void accept(String arg, @Nullable OptionDefinition definition);
+  }
+
+  /** Like {@link #parseWithSourceFunction} but also visits the original argument tokens. */
+  @CanIgnoreReturnValue
+  public ImmutableList<String> parseWithSourceFunction(
+      OptionPriority.PriorityCategory priority,
+      Function<OptionDefinition, String> sourceFunction,
+      List<String> args,
+      @Nullable OpaqueOptionsData fallbackData,
+      @Nullable RawArgumentConsumer rawArgumentConsumer)
+      throws OptionsParsingException {
     Preconditions.checkNotNull(priority);
     Preconditions.checkArgument(priority != OptionPriority.PriorityCategory.DEFAULT);
     OptionsParserImplResult optionsParserImplResult =
         impl.parse(
-            priority, sourceFunction, ArgAndFallbackData.wrapWithFallbackData(args, fallbackData));
+            priority,
+            sourceFunction,
+            ArgAndFallbackData.wrapWithFallbackData(args, fallbackData),
+            rawArgumentConsumer);
     addResidueFromResult(optionsParserImplResult);
     aliases.putAll(optionsParserImplResult.aliases);
     return optionsParserImplResult.ignoredArgs;
@@ -616,6 +641,17 @@ public class OptionsParser implements OptionsParsingResult {
   public ImmutableList<String> parseArgsAsExpansionOfOption(
       ParsedOptionDescription optionToExpand, String source, List<ArgAndFallbackData> args)
       throws OptionsParsingException {
+    return parseArgsAsExpansionOfOption(optionToExpand, source, args, null);
+  }
+
+  /** Like {@link #parseArgsAsExpansionOfOption} but also visits the original argument tokens. */
+  @CanIgnoreReturnValue
+  public ImmutableList<String> parseArgsAsExpansionOfOption(
+      ParsedOptionDescription optionToExpand,
+      String source,
+      List<ArgAndFallbackData> args,
+      @Nullable RawArgumentConsumer rawArgumentConsumer)
+      throws OptionsParsingException {
     Preconditions.checkNotNull(
         optionToExpand, "Option for expansion not specified for arglist %s", args);
     Preconditions.checkArgument(
@@ -624,7 +660,7 @@ public class OptionsParser implements OptionsParsingResult {
         "Priority cannot be default, which was specified for arglist %s",
         args);
     OptionsParserImplResult optionsParserImplResult =
-        impl.parseArgsAsExpansionOfOption(optionToExpand, o -> source, args);
+        impl.parseArgsAsExpansionOfOption(optionToExpand, o -> source, args, rawArgumentConsumer);
     addResidueFromResult(optionsParserImplResult);
     return optionsParserImplResult.ignoredArgs;
   }

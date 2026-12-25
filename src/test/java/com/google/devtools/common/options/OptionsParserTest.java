@@ -398,6 +398,53 @@ public final class OptionsParserTest {
   }
 
   @Test
+  public void rawArgumentConsumerVisitsOriginalTokensWithCanonicalDefinitions() throws Exception {
+    OptionsParser parser =
+        OptionsParser.builder()
+            .optionsClasses(ExampleFoo.class, OldNameExample.class, ExpansionOptions.class)
+            .allowResidue(true)
+            .build();
+    OpaqueOptionsData fallbackData =
+        OptionsParser.getFallbackOptionsData(ImmutableList.of(ExampleBaz.class));
+    List<String> visited = new ArrayList<>();
+    parser.parseWithSourceFunction(
+        PriorityCategory.RC_FILE,
+        o -> ".bazelrc",
+        ImmutableList.of(
+            "--foo",
+            "--old_name=literal",
+            "--old_name",
+            "actual",
+            "--baz",
+            "--foo=ignored",
+            "--expands",
+            "residue",
+            "--",
+            "--old_name=also-residue"),
+        fallbackData,
+        (arg, definition) ->
+            visited.add((definition == null ? "residue" : definition.getOptionName()) + ":" + arg));
+
+    assertThat(visited)
+        .containsExactly(
+            "foo:--foo",
+            "foo:--old_name=literal",
+            "new_name:--old_name",
+            "new_name:actual",
+            "baz:--baz",
+            "baz:--foo=ignored",
+            "expands:--expands",
+            "residue:residue",
+            "residue:--",
+            "residue:--old_name=also-residue")
+        .inOrder();
+    assertThat(parser.getOptions(ExampleFoo.class).getFoo()).isEqualTo("--old_name=literal");
+    assertThat(parser.getOptions(OldNameExample.class).getFlag()).isEqualTo("actual");
+    assertThat(parser.getOptions(ExpansionOptions.class).getUnderlying())
+        .isEqualTo("from_expansion");
+  }
+
+  @Test
   public void parseArgsAsExpansionOfOptionThrowsExceptionIfResidueIsNotAllowed() throws Exception {
     OptionsParser parser =
         OptionsParser.builder().optionsClasses(ExpansionOptions.class).allowResidue(false).build();

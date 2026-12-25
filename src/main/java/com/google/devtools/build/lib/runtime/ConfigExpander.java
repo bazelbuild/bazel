@@ -103,6 +103,7 @@ final class ConfigExpander {
       throws OptionsParsingException {
     // Tracks whether the expansion of an option added to the values accumulated by the parser.
     Map<ParsedOptionDescription, Boolean> expansionAccumulatedValues = new HashMap<>();
+    var digest = queryRcOptions == null ? null : new ConfigExpansionDigest(queryRcOptions);
 
     OptionValueDescription configValueDescription =
         optionsParser.getOptionValueDescription("config");
@@ -124,13 +125,16 @@ final class ConfigExpander {
                 configValueToExpand,
                 rcFileNotesConsumer,
                 fallbackData);
-        addToQueryRcDigest(queryRcOptions, expansion);
         int unparsedArgs = countUnparsedArgs(optionsParser);
         var ignoredArgs =
             optionsParser.parseArgsAsExpansionOfOption(
                 configInstance,
                 String.format("expanded from --config=%s", configValueToExpand),
-                expansion);
+                expansion,
+                digest);
+        if (digest != null) {
+          digest.finishExpansion();
+        }
         expansionAccumulatedValues.put(
             configInstance, countUnparsedArgs(optionsParser) > unparsedArgs);
         if (!ignoredArgs.isEmpty()) {
@@ -156,19 +160,13 @@ final class ConfigExpander {
               fallbackData);
       ParsedOptionDescription optionToExpand =
           Iterables.getOnlyElement(enablePlatformSpecificConfigDescription.getCanonicalInstances());
-      if (queryRcOptions != null) {
-        // The parser applies this expansion at the priority of --enable_platform_specific_config.
-        long precedingConfigs =
-            expansionAccumulatedValues.keySet().stream()
-                .filter(config -> config.getPriority().compareTo(optionToExpand.getPriority()) < 0)
-                .count();
-        queryRcOptions.addString("platform-config").addLong(precedingConfigs);
-        addToQueryRcDigest(queryRcOptions, expansion);
-      }
       int unparsedArgs = countUnparsedArgs(optionsParser);
       var ignoredArgs =
           optionsParser.parseArgsAsExpansionOfOption(
-              optionToExpand, "enabled by --enable_platform_specific_config", expansion);
+              optionToExpand, "enabled by --enable_platform_specific_config", expansion, digest);
+      if (digest != null) {
+        digest.finishPlatformExpansion(optionToExpand, expansionAccumulatedValues.keySet());
+      }
       expansionAccumulatedValues.put(
           optionToExpand, countUnparsedArgs(optionsParser) > unparsedArgs);
       if (!ignoredArgs.isEmpty()) {
@@ -225,13 +223,42 @@ final class ConfigExpander {
     }
   }
 
-  private static void addToQueryRcDigest(
-      @Nullable Fingerprint digest, List<ArgAndFallbackData> expansion) {
-    if (digest != null) {
-      digest.addString("config").addInt(expansion.size());
-      for (var arg : expansion) {
-        digest.addString(arg.arg);
+  private static final class ConfigExpansionDigest implements OptionsParser.RawArgumentConsumer {
+    private final Fingerprint digest;
+    private final List<String> args = new ArrayList<>();
+
+    ConfigExpansionDigest(Fingerprint digest) {
+      this.digest = digest;
+    }
+
+    @Override
+    public void accept(String arg, @Nullable OptionDefinition definition) {
+      if (BlazeOptionHandler.includeInQueryRcDigest(definition)) {
+        args.add(arg);
       }
+    }
+
+    void finishExpansion() {
+      digest.addString("config").addInt(args.size());
+      for (String arg : args) {
+        digest.addString(arg);
+      }
+      args.clear();
+    }
+
+    void finishPlatformExpansion(
+        ParsedOptionDescription enablePlatformConfig, Set<ParsedOptionDescription> configs) {
+      if (args.isEmpty()) {
+        // Adding a platform section containing only backend flags leaves the digest unchanged.
+        return;
+      }
+      long precedingConfigs =
+          configs.stream()
+              .filter(
+                  config -> config.getPriority().compareTo(enablePlatformConfig.getPriority()) < 0)
+              .count();
+      digest.addString("platform-config").addLong(precedingConfigs);
+      finishExpansion();
     }
   }
 

@@ -415,6 +415,13 @@ EOF
       || fail "Expected success"
   expect_log "flag value: custom_value"
   expect_not_log "No repository visible as '@sub'"
+
+  echo 'build --myflag=rc_value' > alias.rc
+  bazel --bazelrc="$PWD/alias.rc" build --announce_rc @bar//:reader >& "$TEST_log" \
+      || fail "Expected the module flag alias to resolve in alias.rc"
+  expect_log "'build' options: --myflag=rc_value"
+  expect_not_log "Ignored as unsupported.*--myflag"
+  expect_log "flag value: rc_value"
 }
 
 run_suite "${PRODUCT_NAME} starlark configurations tests"

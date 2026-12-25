@@ -1706,6 +1706,78 @@ EOF
   fi
 }
 
+function test_generate_hashes_build_configuration_ignores_backend_flags() {
+  mkdir -p hash_config
+  echo 'filegroup(name = "target")' > hash_config/BUILD
+  # Valid helper paths, scoped to domains that are never used by the query.
+  printf '#!/bin/sh\nexit 1\n' > helper
+  chmod +x helper
+
+  local platform
+  cat > hash_config.rc <<'EOF'
+common --color=no
+common:ci --config=backend
+common:backend --define=mode=before
+query:ci --order_output=auto
+EOF
+  cp hash_config.rc baseline.rc
+
+  # Clear the endpoints on the command line so these tests need no remote services. The query
+  # digest is computed from the rc tokens and active config expansions, not these overrides.
+  local -a query=(--bazelrc="$PWD/hash_config.rc" query --experimental_generate_hashes
+    --config=ci --enable_platform_specific_config --remote_cache= --remote_executor=
+    --remote_downloader= //hash_config:target)
+  bazel "${query[@]}" > before 2> "$TEST_log" || fail "Baseline query failed"
+  grep 'Query build configuration digest:' "$TEST_log" > before.digest
+  test -s before.digest || fail "Missing configuration digest"
+
+  for platform in linux macos windows freebsd openbsd; do
+    echo "common:$platform" >> hash_config.rc
+  done
+  bazel "${query[@]}" > empty 2> "$TEST_log" || fail "Query with empty platform section failed"
+  grep 'Query build configuration digest:' "$TEST_log" > empty.digest
+  diff before.digest empty.digest || fail "Empty platform section changed the configuration digest"
+  diff before empty || fail "Empty platform section changed target hashes"
+  cp baseline.rc hash_config.rc
+
+  cat >> hash_config.rc <<'EOF'
+common --remote_cache=grpc://localhost:12345
+common --remote_executor grpc://localhost:12345
+common:backend --experimental_remote_downloader grpc://localhost:12345
+common:backend --credential_helper example.invalid=%workspace%/helper
+common:backend --experimental_credential_helper=other.invalid=%workspace%/helper
+EOF
+  for platform in linux macos windows freebsd openbsd; do
+    echo "common:$platform --remote_http_cache=grpc://localhost:12345" >> hash_config.rc
+  done
+  bazel "${query[@]}" > after 2> "$TEST_log" || fail "Query with backend flags failed"
+  grep 'Query build configuration digest:' "$TEST_log" > after.digest
+  diff before.digest after.digest || fail "Backend flags changed the configuration digest"
+  diff before after || fail "Backend flags changed target hashes"
+
+  # Other options, even those with similar names or values resembling an excluded option,
+  # still contribute to the configuration digest.
+  echo 'common:backend --remote_cache_async=false' >> hash_config.rc
+  bazel "${query[@]}" > changed 2> "$TEST_log" || fail "Query with changed control failed"
+  if cmp -s before changed; then
+    fail "A non-excluded remote option did not change the hash"
+  fi
+  echo 'common:backend --remote_default_exec_properties=worker=changed' >> hash_config.rc
+  bazel "${query[@]}" > changed-properties 2> "$TEST_log" || fail "Query with exec properties failed"
+  if cmp -s changed changed-properties; then
+    fail "Changed execution properties did not change the hash"
+  fi
+  cp baseline.rc hash_config.rc
+  echo 'common:backend --define --remote_cache=as-a-value' >> hash_config.rc
+  bazel "${query[@]}" > changed 2> "$TEST_log" || fail "Query with flag-like value failed"
+  cp baseline.rc hash_config.rc
+  echo 'common:backend --define --remote_cache=different-value' >> hash_config.rc
+  bazel "${query[@]}" > changed-again 2> "$TEST_log" || fail "Query with changed value failed"
+  if cmp -s changed changed-again; then
+    fail "A different value of a non-excluded option did not change the hash"
+  fi
+}
+
 function test_generate_hashes_build_configuration_rc_import() {
   mkdir -p hash_config
   echo 'filegroup(name = "target")' > hash_config/BUILD
