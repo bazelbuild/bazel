@@ -625,11 +625,13 @@ public final class RecursiveFilesystemTraversalValue implements SkyValue {
     if (!(obj instanceof RecursiveFilesystemTraversalValue o)) {
       return false;
     }
-    return resolvedRoot.equals(o.resolvedRoot) && resolvedPaths.equals(o.resolvedPaths);
+    // Shallow equality may miss equal sets, which only costs change pruning. Deep equality would
+    // flatten the transitive files of every re-evaluated ancestor directory.
+    return resolvedRoot.equals(o.resolvedRoot) && resolvedPaths.shallowEquals(o.resolvedPaths);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hashCode(resolvedRoot, resolvedPaths);
+    return 31 * resolvedRoot.hashCode() + resolvedPaths.shallowHashCode();
   }
 }
