@@ -401,21 +401,13 @@ public class ProjectFunction implements SkyFunction {
     return defaultProjectDirectories;
   }
 
-  private static boolean isDefaultValue(Object v) {
-    if (((v instanceof StarlarkList<?> asList) && asList.isEmpty())) {
-      return true;
-    }
-
-    if (v == Starlark.NONE) {
-      return true;
-    }
-
-    return false;
+  private static boolean isDefaultValue(@Nullable Object v) {
+    return v == null || v == Starlark.NONE || (v instanceof StarlarkList<?> list && list.isEmpty());
   }
 
   private static EnforcementPolicy parseEnforcementPolicy(
       Object enforcementPolicyRaw, Label projectFile) throws ProjectFunctionException {
-    if (enforcementPolicyRaw == null || isDefaultValue(enforcementPolicyRaw)) {
+    if (isDefaultValue(enforcementPolicyRaw)) {
       // Default if unspecified.
       return EnforcementPolicy.WARN;
     }
@@ -511,14 +503,14 @@ public class ProjectFunction implements SkyFunction {
   }
 
   /**
-   * Checks that {@code rawValue} is an instance of {@code clazz}. If so, returns it cast to that
-   * type. Else if its an empty {@link StarlarkList} and {@code defaultValue} is not null, returns
-   * {@code defaultValue}. Else throws a {@link ProjectFunctionException}.
+   * Returns {@code rawValue} if it has the expected type. If the field is unspecified and has a
+   * default, returns {@code defaultValue}. Otherwise throws a {@link ProjectFunctionException}.
    *
-   * <p>Note that all unspecified protolark settings default to an empty {@code StarlarkList}.
+   * <p>A struct can omit a field entirely. Protolark represents unspecified fields with an empty
+   * list or {@code None}.
    */
   private static <T> T checkAndCast(
-      Object rawValue, Class<T> clazz, @Nullable Object defaultValue, String errorMessage)
+      @Nullable Object rawValue, Class<T> clazz, @Nullable Object defaultValue, String errorMessage)
       throws ProjectFunctionException {
     if (clazz.isInstance(rawValue)) {
       return clazz.cast(rawValue);
@@ -528,6 +520,8 @@ public class ProjectFunction implements SkyFunction {
     }
     throw new ProjectFunctionException(
         new TypecheckFailureException(
-            String.format("%s, got %s", errorMessage, rawValue.getClass())));
+            rawValue == null
+                ? errorMessage + ", but the field is missing"
+                : errorMessage + ", got " + rawValue.getClass()));
   }
 }
