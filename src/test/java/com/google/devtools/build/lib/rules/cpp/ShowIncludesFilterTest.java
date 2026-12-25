@@ -17,6 +17,8 @@ package com.google.devtools.build.lib.rules.cpp;
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.ByteArrayOutputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
@@ -105,6 +107,20 @@ public class ShowIncludesFilterTest {
     assertThat(output.toString()).isEmpty();
     assertThat(showIncludesFilter.getDependencies()).contains("foo\\bar\\bar.h");
     assertThat(showIncludesFilter.sawPotentialUnsupportedShowIncludesLine()).isFalse();
+  }
+
+  @Test
+  public void testDependenciesUseExecOsPathSemantics() throws IOException {
+    filterOutputStream.write(
+        getBytes(
+            "Note: including file: C:\\system\\foo\\bar.h\n"
+                + "Note: including file: pkg\\include\\baz.h\n"));
+
+    PathFragment absolute = PathFragment.createForOs("C:/system/foo/bar.h", OS.WINDOWS);
+    assertThat(absolute.isAbsolute()).isTrue();
+    assertThat(showIncludesFilter.getDependencies(OS.WINDOWS))
+        .containsExactly(absolute, PathFragment.create("pkg/include/baz.h"))
+        .inOrder();
   }
 
   @Test
