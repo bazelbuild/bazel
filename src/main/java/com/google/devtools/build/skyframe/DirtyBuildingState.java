@@ -202,6 +202,13 @@ public abstract class DirtyBuildingState {
     }
   }
 
+  // Equivalent to repeated signalDep calls while REBUILDING. Child versions
+  // are ignored in this state because we have already decided to rebuild.
+  final void signalDonePrefix(int count) {
+    checkState(count > 0 && isEvaluating() && state == LifecycleState.REBUILDING, this);
+    signaledDeps += count;
+  }
+
   final void addExternalDep() {
     checkState(isEvaluating());
     externalDeps++;
