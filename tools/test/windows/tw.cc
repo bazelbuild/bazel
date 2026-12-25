@@ -454,7 +454,109 @@ bool GetCwd(Path* result) {
   }
 }
 
-bool ChdirToRunfiles(const Path& abs_exec_root, const Path& abs_test_srcdir) {
+void ConfigurePathShortener(const Path& exec_root, const Path& abs_srcdir,
+                            bazel::windows::JunctionShortener* path_shortener) {
+  if (path_shortener == nullptr) {
+    return;
+  }
+  const std::wstring& er = exec_root.Get();
+  std::wstring junction_base;
+  // In Bazel's `<output_base>\execroot\<ws>` layout, place temporary junctions
+  // under `<output_base>\_j` on the same volume, outside `execroot`.
+  size_t er_sep = er.find_last_of(L'\\');
+  if (er_sep != std::wstring::npos && er_sep > 3) {
+    size_t parent_sep = er.find_last_of(L'\\', er_sep - 1);
+    if (parent_sep != std::wstring::npos && parent_sep >= 2 &&
+        er_sep - (parent_sep + 1) == 8 &&
+        _wcsnicmp(er.c_str() + parent_sep + 1, L"execroot", 8) == 0) {
+      std::wstring ob = er.substr(0, parent_sep);
+      if (ob.size() == 2 && ob[1] == L':') {
+        ob.push_back(L'\\');
+      }
+      junction_base = (ob.back() == L'\\' ? ob : ob + L"\\") + L"_j";
+    }
+  }
+
+  std::vector<std::wstring> anchors;
+  const std::wstring& sd = abs_srcdir.Get();
+  // Tier 1: `<exec_root>\bazel-out\<cfg>\bin` (preserves sibling packages in
+  // `bin\`, such as `rules_js` `node_modules` and `BAZEL_BINDIR` `%~dp0..\..`).
+  const std::wstring bo_prefix = er + L"\\bazel-out\\";
+  if (sd.size() > bo_prefix.size() &&
+      _wcsnicmp(sd.c_str(), bo_prefix.c_str(), bo_prefix.size()) == 0) {
+    size_t cfg_end = sd.find(L'\\', bo_prefix.size());
+    if (cfg_end != std::wstring::npos && sd.size() >= cfg_end + 4 &&
+        _wcsnicmp(sd.c_str() + cfg_end, L"\\bin", 4) == 0 &&
+        (sd.size() == cfg_end + 4 || sd[cfg_end + 4] == L'\\')) {
+      anchors.push_back(sd.substr(0, cfg_end + 4));
+    }
+  }
+  // Tier 2: `bin\<pkg>` (parent of `TEST_SRCDIR`).
+  size_t sd_parent_sep = sd.find_last_of(L'\\');
+  if (sd_parent_sep != std::wstring::npos && sd_parent_sep > er.size()) {
+    std::wstring pkg_dir = sd.substr(0, sd_parent_sep);
+    if (anchors.empty() || anchors.back() != pkg_dir) {
+      anchors.push_back(std::move(pkg_dir));
+    }
+  }
+
+  path_shortener->Configure(junction_base, anchors);
+}
+
+void MaybeShortenDirPath(bazel::windows::JunctionShortener* path_shortener,
+                         size_t max_len, Path* path) {
+  if (path->Get().empty()) {
+    return;
+  }
+  std::wstring shortened;
+  if (path_shortener != nullptr &&
+      path_shortener->RewriteIfMapped(path->Get(), &shortened, max_len)) {
+    (void)path->Set(shortened);
+    return;
+  }
+  if (path->Get().size() < max_len) {
+    return;
+  }
+  if (bazel::windows::AsShortPath(path->Get(), &shortened).empty() &&
+      shortened.size() < max_len) {
+    (void)path->Set(shortened);
+    return;
+  }
+  if (path_shortener != nullptr &&
+      path_shortener->ShortenDirectory(path->Get(), &shortened, max_len)
+          .empty()) {
+    (void)path->Set(shortened);
+  }
+}
+
+void MaybeShortenFilePath(bazel::windows::JunctionShortener* path_shortener,
+                          size_t max_len, Path* path) {
+  if (path->Get().empty()) {
+    return;
+  }
+  std::wstring shortened;
+  if (path_shortener != nullptr &&
+      path_shortener->RewriteIfMapped(path->Get(), &shortened, max_len)) {
+    (void)path->Set(shortened);
+    return;
+  }
+  if (path->Get().size() < max_len) {
+    return;
+  }
+  if (bazel::windows::AsShortPath(path->Get(), &shortened).empty() &&
+      shortened.size() < max_len) {
+    (void)path->Set(shortened);
+    return;
+  }
+  if (path_shortener != nullptr &&
+      path_shortener->ShortenFilePath(path->Get(), &shortened, max_len)
+          .empty()) {
+    (void)path->Set(shortened);
+  }
+}
+
+bool ChdirToRunfiles(const Path& abs_exec_root, const Path& abs_test_srcdir,
+                     bazel::windows::JunctionShortener* path_shortener) {
   Path dir = abs_test_srcdir;
   std::wstring preserve_cwd;
   if (!GetEnv(L"RUNTEST_PRESERVE_CWD", &preserve_cwd)) {
@@ -493,7 +595,15 @@ bool ChdirToRunfiles(const Path& abs_exec_root, const Path& abs_test_srcdir) {
           L"execution strategy, or build with runfile manifests.");
       return false;
     }
-    if (!SetCurrentDirectoryW(dir.Get().c_str())) {
+    // Shorten before SetCurrentDirectoryW when chdir'ing into runfiles:
+    // tw.exe has longPathAware=true so SetCurrentDirectoryW can succeed past
+    // MAX_PATH, whereas CreateProcessW for the test subprocess rejects working
+    // directories >= MAX_PATH - 2. Leave cwd untouched under
+    // RUNTEST_PRESERVE_CWD unless exec_root itself exceeds MAX_PATH - 4.
+    if (preserve_cwd.empty() || dir.Get().size() >= MAX_PATH - 4) {
+      MaybeShortenDirPath(path_shortener, MAX_PATH - 4, &dir);
+    }
+    if (!SetCurrentDirectoryW(AddUncPrefixMaybe(dir).c_str())) {
       DWORD err = GetLastError();
       LogErrorWithArgAndValue(__LINE__, "Could not chdir", dir.Get(), err);
       return false;
@@ -547,9 +657,20 @@ bool ExportAbsolutePathEnv(const wchar_t* envvar, const Path& cwd,
 }
 
 // Set TEST_SRCDIR as required by the Bazel Test Encyclopedia.
-bool ExportSrcPath(const Path& cwd, Path* result) {
+bool ExportSrcPath(const Path& cwd,
+                   bazel::windows::JunctionShortener* path_shortener,
+                   Path* result) {
   if (!ExportAbsolutePathEnv(L"TEST_SRCDIR", cwd, result)) {
     LogError(__LINE__, "Failed to export TEST_SRCDIR");
+    return false;
+  }
+  ConfigurePathShortener(cwd, *result, path_shortener);
+  // Shorten overlong TEST_SRCDIR so child runfiles libraries (such as
+  // rules_cc Runfiles::CreateForTest) that probe "<dir>/MANIFEST" via narrow
+  // MAX_PATH APIs succeed, and ChdirToRunfiles stays below MAX_PATH.
+  size_t prev_len = result->Get().size();
+  MaybeShortenDirPath(path_shortener, MAX_PATH - 20, result);
+  if (result->Get().size() != prev_len && !SetPathEnv(L"TEST_SRCDIR", *result)) {
     return false;
   }
   return true;
@@ -587,12 +708,14 @@ bool ExportHome(const Path& cwd) {
 }
 
 bool ExportRunfiles(const Path& cwd, const Path& test_srcdir,
+                    bazel::windows::JunctionShortener* path_shortener,
                     const std::wstring& env_prefix) {
   Path runfiles_dir;
   if (!GetPathEnv(L"RUNFILES_DIR", &runfiles_dir)) {
     return false;
   }
   runfiles_dir.Absolutize(cwd);
+  MaybeShortenDirPath(path_shortener, MAX_PATH - 20, &runfiles_dir);
   if (!UnsetEnv(L"RUNFILES_DIR") ||
       !SetPathEnv(env_prefix + L"RUNFILES_DIR", runfiles_dir)) {
     return false;
@@ -607,6 +730,8 @@ bool ExportRunfiles(const Path& cwd, const Path& test_srcdir,
   }
   java_rf.Absolutize(cwd);
   py_rf.Absolutize(cwd);
+  MaybeShortenDirPath(path_shortener, MAX_PATH - 20, &java_rf);
+  MaybeShortenDirPath(path_shortener, MAX_PATH - 20, &py_rf);
   if (!UnsetEnv(L"JAVA_RUNFILES") || !UnsetEnv(L"PYTHON_RUNFILES") ||
       !SetPathEnv(env_prefix + L"JAVA_RUNFILES", java_rf) ||
       !SetPathEnv(env_prefix + L"PYTHON_RUNFILES", py_rf)) {
@@ -621,11 +746,27 @@ bool ExportRunfiles(const Path& cwd, const Path& test_srcdir,
   if (mf_only_value == 1) {
     // If RUNFILES_MANIFEST_ONLY is set to 1 then test programs should use the
     // manifest file to find their runfiles.
-    Path runfiles_mf;
-    if (!runfiles_mf.Set(test_srcdir.Get() + L"\\MANIFEST") ||
-        (IsReadableFile(runfiles_mf) &&
-         !SetPathEnv(env_prefix + L"RUNFILES_MANIFEST_FILE", runfiles_mf))) {
+    Path existing_mf;
+    if (!GetPathEnv(L"RUNFILES_MANIFEST_FILE", &existing_mf)) {
       return false;
+    }
+    if (!env_prefix.empty() && !UnsetEnv(L"RUNFILES_MANIFEST_FILE")) {
+      return false;
+    }
+    Path runfiles_mf;
+    if (!runfiles_mf.Set(test_srcdir.Get() + L"\\MANIFEST")) {
+      return false;
+    }
+    if (IsReadableFile(runfiles_mf)) {
+      if (!SetPathEnv(env_prefix + L"RUNFILES_MANIFEST_FILE", runfiles_mf)) {
+        return false;
+      }
+    } else if (!existing_mf.Get().empty()) {
+      existing_mf.Absolutize(cwd);
+      MaybeShortenFilePath(path_shortener, MAX_PATH - 4, &existing_mf);
+      if (!SetPathEnv(env_prefix + L"RUNFILES_MANIFEST_FILE", existing_mf)) {
+        return false;
+      }
     }
   }
 
@@ -1174,17 +1315,48 @@ inline void ComputeRunfilePath(const std::wstring& test_workspace,
 }
 
 bool FindTestBinary(const Path& argv0, const Path& cwd, std::wstring test_path,
-                    const Path& abs_test_srcdir, Path* result) {
+                    const Path& abs_test_srcdir,
+                    bazel::windows::JunctionShortener* path_shortener,
+                    Path* result) {
   if (!blaze_util::IsAbsolute(test_path)) {
+    std::wstring effective_argv0 = argv0.Get();
+    if (path_shortener != nullptr) {
+      Path abs_argv0 = argv0;
+      (void)abs_argv0.Absolutize(cwd);
+      // rules_cc::Runfiles::Create probes "<argv0>.runfiles/MANIFEST" and
+      // "<argv0>.runfiles_manifest" via narrow ANSI file APIs (MAX_PATH).
+      MaybeShortenFilePath(path_shortener, MAX_PATH - 20, &abs_argv0);
+      effective_argv0 = abs_argv0.Get();
+    }
+
     std::string argv0_acp;
-    if (!WcsToAcp(argv0.Get(), &argv0_acp)) {
-      LogErrorWithArg(__LINE__, "Failed to convert path", argv0.Get());
+    if (!WcsToAcp(effective_argv0, &argv0_acp)) {
+      LogErrorWithArg(__LINE__, "Failed to convert path", effective_argv0);
       return false;
+    }
+
+    // Also shorten RUNFILES_DIR / RUNFILES_MANIFEST_FILE for Runfiles::Create
+    // when they approach MAX_PATH.
+    std::string mf_acp, dir_acp;
+    Path rf_dir_path;
+    if (GetPathEnv(L"RUNFILES_DIR", &rf_dir_path) &&
+        !rf_dir_path.Get().empty()) {
+      rf_dir_path.Absolutize(cwd);
+      MaybeShortenDirPath(path_shortener, MAX_PATH - 20, &rf_dir_path);
+      (void)WcsToAcp(AsMixedPath(rf_dir_path.Get()), &dir_acp);
+    }
+    Path rf_mf_path;
+    if (GetPathEnv(L"RUNFILES_MANIFEST_FILE", &rf_mf_path) &&
+        !rf_mf_path.Get().empty()) {
+      rf_mf_path.Absolutize(cwd);
+      MaybeShortenFilePath(path_shortener, MAX_PATH - 4, &rf_mf_path);
+      (void)WcsToAcp(AsMixedPath(rf_mf_path.Get()), &mf_acp);
     }
 
     std::string error;
     std::unique_ptr<rules_cc::cc::runfiles::Runfiles> runfiles(
-        rules_cc::cc::runfiles::Runfiles::Create(argv0_acp, &error));
+        rules_cc::cc::runfiles::Runfiles::Create(argv0_acp, mf_acp, dir_acp,
+                                                 &error));
     if (runfiles == nullptr) {
       LogError(__LINE__, "Failed to load runfiles");
       return false;
@@ -1240,6 +1412,18 @@ bool FindTestBinary(const Path& argv0, const Path& cwd, std::wstring test_path,
   }
 
   (void)result->Absolutize(cwd);
+  // Batch files cannot use `\\?\` in cmd.exe and Bazel batch launchers probe
+  // `%~f0.runfiles\MANIFEST` (+18 chars). For native `.exe` binaries, reuse an
+  // existing junction if mapped below MAX_PATH; otherwise WaitableProcess uses
+  // `\\?\` natively.
+  if (bazel::windows::IsBatchFile(result->Get())) {
+    MaybeShortenFilePath(path_shortener, MAX_PATH - 20, result);
+  } else if (path_shortener != nullptr) {
+    std::wstring mapped;
+    if (path_shortener->RewriteIfMapped(result->Get(), &mapped)) {
+      (void)result->Set(mapped);
+    }
+  }
   return true;
 }
 
@@ -1414,7 +1598,9 @@ bool CreateUndeclaredOutputsAnnotations(const Path& undecl_annot_dir,
 }
 
 bool ParseArgs(int argc, wchar_t** argv, const Path& exec_root,
-               const Path& srcdir, Path* out_executable, std::wstring* out_args,
+               const Path& srcdir,
+               bazel::windows::JunctionShortener* path_shortener,
+               Path* out_executable, std::wstring* out_args,
                std::wstring* out_runfiles_env_prefix) {
   Path argv0;
   if (!argv0.Set(argv[0])) {
@@ -1439,7 +1625,8 @@ bool ParseArgs(int argc, wchar_t** argv, const Path& exec_root,
       return false;
     }
     Path test_path;
-    if (!FindTestBinary(argv0, exec_root, argv[1], srcdir, &test_path)) {
+    if (!FindTestBinary(argv0, exec_root, argv[1], srcdir, path_shortener,
+                        &test_path)) {
       return false;
     }
     args << bazel::windows::WindowsEscapeArg(test_path.Get());
@@ -1455,7 +1642,8 @@ bool ParseArgs(int argc, wchar_t** argv, const Path& exec_root,
       LogError(__LINE__, "Usage: $0 <test_path> [test_args...]");
       return false;
     }
-    if (!FindTestBinary(argv0, exec_root, argv[0], srcdir, out_executable)) {
+    if (!FindTestBinary(argv0, exec_root, argv[0], srcdir, path_shortener,
+                        out_executable)) {
       return false;
     }
     *out_runfiles_env_prefix = L"";
@@ -1765,7 +1953,7 @@ bool CreateXmlLog(const Path& output, const Path& test_outerr,
     // We don't care if this succeeds or not, because the outerr file is not a
     // declared output.
     if (delete_afterwards == DeleteAfterwards::kEnabled) {
-      DeleteFileW(test_outerr.Get().c_str());
+      DeleteFileW(AddUncPrefixMaybe(test_outerr).c_str());
     }
   });
 
@@ -1857,9 +2045,24 @@ bool Duration::FromString(const wchar_t* str) {
 }
 
 bool Path::Set(const std::wstring& path) {
+  std::wstring input = path;
+  // Strip `\\?\` or `//?/` on drive-letter paths before AsWindowsPath so
+  // mixed-slash extended paths (e.g. from Runfiles::Rlocation or UNC cwds) are
+  // normalized cleanly instead of failing as network paths or emitting `//?/`
+  // via AsMixedPath(). Win32 callers re-apply `\\?\` via AddUncPrefixMaybe().
+  if (input.size() >= 6 &&
+      (input[0] == L'\\' || input[0] == L'/') &&
+      (input[1] == L'\\' || input[1] == L'/') &&
+      input[2] == L'?' &&
+      (input[3] == L'\\' || input[3] == L'/') &&
+      ((input[4] >= L'A' && input[4] <= L'Z') ||
+       (input[4] >= L'a' && input[4] <= L'z')) &&
+      input[5] == L':') {
+    input.erase(0, 4);
+  }
   std::wstring result;
   std::string error;
-  if (!blaze_util::AsWindowsPath(path, &result, &error)) {
+  if (!blaze_util::AsWindowsPath(input, &result, &error)) {
     LogError(__LINE__, error);
     return false;
   }
@@ -2017,14 +2220,23 @@ int TestWrapperMain(int argc, wchar_t** argv) {
   Path executable, exec_root, srcdir, tmpdir, test_outerr, xml_log;
   UndeclaredOutputs undecl;
   std::wstring args, runfiles_env_prefix;
+  bazel::windows::JunctionShortener path_shortener;
+  Defer cleanup_shortener([&exec_root, &path_shortener]() {
+    if (!exec_root.Get().empty()) {
+      (void)SetCurrentDirectoryW(AddUncPrefixMaybe(exec_root).c_str());
+    }
+    path_shortener.Cleanup();
+  });
+
   if (!AddCurrentDirectoryToPATH() || !GetCwd(&exec_root) ||
-      !ExportSrcPath(exec_root, &srcdir) ||
-      !ParseArgs(argc, argv, exec_root, srcdir, &executable, &args,
-                 &runfiles_env_prefix) ||
+      !ExportSrcPath(exec_root, &path_shortener, &srcdir) ||
+      !ParseArgs(argc, argv, exec_root, srcdir, &path_shortener, &executable,
+                 &args, &runfiles_env_prefix) ||
       !PrintTestLogStartMarker() || !ExportUserName() ||
-      !ChdirToRunfiles(exec_root, srcdir) ||
+      !ChdirToRunfiles(exec_root, srcdir, &path_shortener) ||
       !ExportTmpPath(exec_root, &tmpdir) || !ExportHome(exec_root) ||
-      !ExportRunfiles(exec_root, srcdir, runfiles_env_prefix) ||
+      !ExportRunfiles(exec_root, srcdir, &path_shortener,
+                      runfiles_env_prefix) ||
       !ExportShardStatusFile(exec_root) || !ExportGtestVariables(tmpdir) ||
       !ExportMiscEnvvars(exec_root) ||
       !ExportXmlPath(exec_root, &test_outerr, &xml_log) ||

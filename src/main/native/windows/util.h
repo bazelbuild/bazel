@@ -24,6 +24,8 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace bazel {
 namespace windows {
@@ -129,6 +131,64 @@ bool IsBatchFile(const wstring& path);
 
 // Same as `AsExecutablePathForCreateProcess` except it won't quote the result.
 wstring AsShortPath(wstring path, wstring* result);
+
+// Shortens over-MAX_PATH directories and file parent directories using
+// caller-supplied directory junctions when 8.3 short names (`AsShortPath`) are
+// unavailable or insufficient.
+//
+// `JunctionShortener` is layout-agnostic: callers (`tw.exe` for `bazel test`,
+// `bazel.exe` for `bazel run`) explicitly supply the junction base directory
+// (such as `<output_base>\_j`) and ordered candidate anchor directories
+// (broadest first, e.g. `bazel-out\<cfg>\bin`, `bin\<pkg>`). All created
+// junctions and this instance's per-run subdirectory are unlinked on
+// `Cleanup()` or destruction without deleting target contents or mutating the
+// process working directory.
+class JunctionShortener {
+ public:
+  JunctionShortener() = default;
+  ~JunctionShortener() { Cleanup(); }
+
+  JunctionShortener(const JunctionShortener&) = delete;
+  JunctionShortener& operator=(const JunctionShortener&) = delete;
+
+  // Sets the base directory for per-instance junction roots
+  // (`<junction_base_dir>\p<hex_pid>_<seq>\j0`) and ordered candidate anchor
+  // directories.
+  void Configure(const wstring& junction_base_dir,
+                 const std::vector<wstring>& anchor_dirs);
+
+  // Shortens an existing directory path below `max_len` (defaults to
+  // MAX_PATH - 4 = 256). Returns an empty string on success, or an error
+  // message on failure.
+  wstring ShortenDirectory(const wstring& dir, wstring* result,
+                           size_t max_len = MAX_PATH - 4);
+
+  // Shortens `file_path`'s parent directory so `<short_parent>\<basename>` is
+  // shorter than `max_len`, preserving the exact file name. Returns an empty
+  // string on success, or an error message on failure.
+  wstring ShortenFilePath(const wstring& file_path, wstring* result,
+                          size_t max_len = MAX_PATH - 4);
+
+  // If `path` is under an anchor already mapped by this instance and the
+  // rewritten path is shorter than both `path` and `max_len`, writes the
+  // rewritten path to `result` and returns true without creating new junctions.
+  bool RewriteIfMapped(const wstring& path, wstring* result,
+                       size_t max_len = MAX_PATH - 4) const;
+
+  // Unlinks all junctions created by this instance and removes its subdirectory.
+  void Cleanup();
+
+ private:
+  bool EnsureJunctionRoot(wstring* error);
+  bool CreateOrReuseJunction(const wstring& normalized_dir,
+                             wstring* junction_out, wstring* error);
+
+  wstring configured_base_dir_;
+  std::vector<wstring> configured_anchors_;
+  wstring junction_root_;
+  std::vector<std::pair<wstring, wstring>> dir_to_junction_;
+  std::vector<wstring> created_junctions_;
+};
 
 // Computes a path suitable as the executable part in CreateProcessW's
 // lpCommandLine, plus an extended-length form suitable for CreateProcessW's
