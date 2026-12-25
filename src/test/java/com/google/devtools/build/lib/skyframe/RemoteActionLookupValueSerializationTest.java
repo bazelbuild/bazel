@@ -77,20 +77,24 @@ public class RemoteActionLookupValueSerializationTest extends AnalysisTestCase {
     tester.runTests();
   }
 
-  @Test
-  public void ruleConfiguredTargetValue_roundTripsToRemoteConfiguredTargetValue() throws Exception {
+  private ConfiguredTargetValue value(String label) throws Exception {
     scratch.file(
         "a/BUILD",
         "load('//test_defs:foo_binary.bzl', 'foo_binary')",
-        "foo_binary(name = 'a', srcs = ['a.sh'])");
+        "foo_binary(name = 'a', srcs = ['a.sh'])",
+        "genrule(name = 'gen', cmd = 'touch $@', outs = ['out'])",
+        "alias(name = 'alias', actual = ':gen')");
 
-    update("//a:a");
-    ConfiguredTarget target = getConfiguredTarget("//a:a");
+    update(label);
+    ConfiguredTarget target = getConfiguredTarget(label);
     BuildConfigurationValue config = getConfiguration(target);
-    ConfiguredTargetValue ctValue =
-        SkyframeExecutorTestUtils.getExistingConfiguredTargetValue(
-            skyframeExecutor, Label.parseCanonical("//a:a"), config);
+    return SkyframeExecutorTestUtils.getExistingConfiguredTargetValue(
+        skyframeExecutor, Label.parseCanonical(label), config);
+  }
 
+  @Test
+  public void ruleConfiguredTargetValue_roundTripsToRemoteConfiguredTargetValue() throws Exception {
+    var ctValue = value("//a:a");
     var tester = makeSerializationTester(ctValue);
 
     tester.setVerificationFunction(
@@ -115,6 +119,59 @@ public class RemoteActionLookupValueSerializationTest extends AnalysisTestCase {
         });
 
     tester.runTests();
+  }
+
+  @Test
+  public void trimmedValue_preservesBothKeys() throws Exception {
+    assertSharedValueRoundTrip(value("//a:gen"));
+  }
+
+  @Test
+  public void trimmedAlias_preservesBothKeys() throws Exception {
+    assertSharedValueRoundTrip(value("//a:alias"));
+  }
+
+  private void assertSharedValueRoundTrip(ConfiguredTargetValue owner) throws Exception {
+    var ownerKey = owner.getPostTransitionKey();
+    var key = ownerKey.toBuilder().setConfigurationKey(getExecConfiguration().getKey()).build();
+    assertThat(key).isNotEqualTo(ownerKey);
+    var value = TrimmedConfiguredTargetValue.create(key, owner);
+
+    var tester = makeSerializationTester(value);
+    tester.setVerificationFunction(
+        (in, out) -> {
+          var entry = (RemoteConfiguredTargetValue) out;
+          assertThat(entry.getPostTransitionKey()).isEqualTo(key);
+          assertThat(entry.getConfiguredTarget().getLookupKey()).isEqualTo(ownerKey);
+          assertThat(entry.getTargetData().getLabel())
+              .isEqualTo(owner.getConfiguredTarget().getLabel());
+          var data = entry.getTargetData();
+          var partial = TrimmedConfiguredTargetValue.create(key, entry);
+          partial.clear(false);
+          assertThat(partial.getTargetData()).isSameInstanceAs(data);
+
+          assertFullDiscardPreservesActionLookups(TrimmedConfiguredTargetValue.create(key, entry));
+          assertThat(entry.getTargetData()).isSameInstanceAs(data);
+          assertFullDiscardPreservesActionLookups(entry);
+        });
+    tester.runTests();
+  }
+
+  private static void assertFullDiscardPreservesActionLookups(ConfiguredTargetValue value) {
+    var key = value.getKeyBeforeTrimming();
+    var target = value.getConfiguredTarget();
+
+    value.clear(true);
+
+    assertThat(value.isCleared()).isTrue();
+    assertThat(value.getTargetData()).isNull();
+    assertThat(value.getKeyBeforeTrimming()).isEqualTo(key);
+    if (target instanceof RuleConfiguredTarget rule) {
+      assertThat(rule.getActions()).isNotEmpty();
+      assertThat(((ActionLookupValue) value).getActions()).isEqualTo(rule.getActions());
+    } else {
+      assertThat(value).isNotInstanceOf(ActionLookupValue.class);
+    }
   }
 
   @Test

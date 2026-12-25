@@ -26,11 +26,12 @@ import javax.annotation.Nullable;
 /** A non-rule configured target in the context of a Skyframe graph. */
 @Immutable
 @ThreadSafe
-public final class NonRuleConfiguredTargetValue
-    extends AbstractConfiguredTargetValue<ConfiguredTarget> implements ConfiguredTargetValue {
+public sealed class NonRuleConfiguredTargetValue
+    extends AbstractConfiguredTargetValue<ConfiguredTarget> implements ConfiguredTargetValue
+    permits TrimmedConfiguredTargetValue.NonRule {
 
   @Nullable // Non-null when this is an alias of a remotely fetched ConfiguredTarget.
-  private final TargetData targetData;
+  private TargetData targetData;
 
   NonRuleConfiguredTargetValue(
       ConfiguredTarget configuredTarget, @Nullable NestedSet<Package.Metadata> transitivePackages) {
@@ -41,7 +42,7 @@ public final class NonRuleConfiguredTargetValue
   NonRuleConfiguredTargetValue(
       ConfiguredTarget configuredTarget,
       @Nullable NestedSet<Package.Metadata> transitivePackages,
-      TargetData targetData) {
+      @Nullable TargetData targetData) {
     super(configuredTarget, transitivePackages);
     this.targetData = targetData;
   }
@@ -50,6 +51,14 @@ public final class NonRuleConfiguredTargetValue
   @Override
   public TargetData getTargetData() {
     return targetData;
+  }
+
+  @Override
+  public void clear(boolean clearEverything) {
+    super.clear(clearEverything);
+    if (clearEverything) {
+      targetData = null;
+    }
   }
 
   @Override
