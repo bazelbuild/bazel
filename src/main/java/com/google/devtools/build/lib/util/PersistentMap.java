@@ -185,8 +185,11 @@ public abstract class PersistentMap<K, V> extends ForwardingConcurrentMap<K, V> 
 
   /** Flushes the in-memory journal to disk. */
   public synchronized void flushJournal() {
+    if (journal.isEmpty() || deferredIOFailure != null) {
+      return;
+    }
     // Append to a preexisting journal file, which may have been left around after the last save()
-    // because shouldKeepJournal() was true.
+    // because shouldKeepJournal returned true.
     try (var journalOut = codec.createWriter(journalFile, version, /* overwrite= */ false)) {
       // Journal may have duplicates, we can ignore them.
       LinkedHashSet<K> keys = Sets.newLinkedHashSetWithExpectedSize(journal.size());
@@ -260,53 +263,51 @@ public abstract class PersistentMap<K, V> extends ForwardingConcurrentMap<K, V> 
    * Saves the map to disk.
    *
    * @param fullSave if true, the journal file will be merged into the map file and deleted;
-   *     otherwise, the decision is made by {@link #shouldKeepJournal()}.
+   *     otherwise, the decision is made by {@link #shouldKeepJournal}.
    * @throws IOException if there was an I/O error during this call, or any previous call since the
    *     last save().
    */
   private synchronized long save(boolean fullSave) throws IOException {
-    /* Report a previously failing I/O operation. */
-    if (deferredIOFailure != null) {
-      try {
-        throw new IOException(deferredIOFailure);
-      } finally {
-        deferredIOFailure = null;
-      }
-    }
-    if (!fullSave && shouldKeepJournal()) {
+    if (!fullSave) {
       flushJournal();
-    } else {
-      Path mapTemp =
-          mapFile.getRelative(FileSystemUtils.replaceExtension(mapFile.asFragment(), ".tmp"));
-      try {
-        saveEntries(mapTemp);
-        mapFile.delete();
-        mapTemp.renameTo(mapFile);
-      } finally {
-        mapTemp.delete();
+      if (deferredIOFailure == null) {
+        long mapBytes = sizeIfPresent(mapFile);
+        long journalBytes = sizeIfPresent(journalFile);
+        if (shouldKeepJournal(mapBytes, journalBytes)) {
+          return mapBytes + journalBytes;
+        }
       }
-      clearJournal();
-      journalFile.delete();
     }
-    return journalSize() + cacheSize();
+
+    // A failed append may have drained keys from memory or left a partial record on disk.
+    // Rebuild from the map before reporting the failure so the next save can use the journal.
+    Path mapTemp =
+        mapFile.getRelative(FileSystemUtils.replaceExtension(mapFile.asFragment(), ".tmp"));
+    try {
+      saveEntries(mapTemp);
+      mapFile.delete();
+      mapTemp.renameTo(mapFile);
+    } finally {
+      mapTemp.delete();
+    }
+    clearJournal();
+    journalFile.delete();
+    if (deferredIOFailure != null) {
+      String failure = deferredIOFailure;
+      deferredIOFailure = null;
+      throw new IOException(failure);
+    }
+    return mapFile.getFileSize();
   }
 
-  protected final synchronized long journalSize() throws IOException {
-    return journalFile.exists() ? journalFile.getFileSize() : 0;
+  private static long sizeIfPresent(Path file) throws IOException {
+    var stat = file.statIfFound();
+    return stat == null ? 0 : stat.getSize();
   }
 
-  protected final synchronized long cacheSize() throws IOException {
-    return mapFile.exists() ? mapFile.getFileSize() : 0;
-  }
-
-  /**
-   * Whether to keep the journal file on save.
-   *
-   * <p>The default is to always merge the journal file into the main file and delete the former,
-   * but subclasses are free to override this to implement their own strategy.
-   */
-  protected boolean shouldKeepJournal() {
-    return false;
+  /** Called after flushing pending entries. Retain a journal smaller than 1% of the map. */
+  protected boolean shouldKeepJournal(long mapBytes, long journalBytes) {
+    return journalBytes * 100 < mapBytes;
   }
 
   private synchronized void clearJournal() {

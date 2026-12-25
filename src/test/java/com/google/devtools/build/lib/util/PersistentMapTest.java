@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.util;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.testutil.TestThread;
@@ -71,7 +72,7 @@ public final class PersistentMapTest {
     }
 
     @Override
-    protected boolean shouldKeepJournal() {
+    protected boolean shouldKeepJournal(long mapBytes, long journalBytes) {
       return keepJournal;
     }
   }
@@ -222,6 +223,21 @@ public final class PersistentMapTest {
     map.save();
     assertThat(map).hasSize(1);
     assertThat(journalFile.exists()).isFalse();
+  }
+
+  @Test
+  public void save_failedAppend_reportsFailureAndRecoversPendingEntry() throws Exception {
+    map.keepJournal = true;
+    map.flushJournal = false;
+    map.put("foo", "bar");
+    journalFile.createDirectoryAndParents();
+
+    assertThrows(IOException.class, () -> map.save());
+    journalFile.delete();
+    map.save();
+
+    createMap();
+    assertThat(map).containsEntry("foo", "bar");
   }
 
   @Test

@@ -261,16 +261,38 @@ public class CompactPersistentActionCacheTest {
   }
 
   @Test
+  public void save_afterReadWithinSameMinute_doesNotWrite() throws IOException {
+    putKey("key");
+    long size = cache.save();
+    var files = ImmutableList.of(mapFile, indexFile, timestampFile);
+    for (Path file : files) {
+      file.setLastModifiedTimeNanos(1);
+    }
+
+    clock.advance(Duration.ofSeconds(30));
+    assertThat(cache.get(PathFragment.create("key"))).isNotNull();
+    assertThat(cache.save()).isEqualTo(size);
+    for (Path file : files) {
+      assertThat(file.getLastModifiedTimeNanos()).isEqualTo(1);
+    }
+    assertThat(journalFile.exists()).isFalse();
+    assertThat(indexJournalFile.exists()).isFalse();
+    assertThat(timestampJournalFile.exists()).isFalse();
+  }
+
+  @Test
   public void testIncrementalSave() throws IOException {
     for (int i = 0; i < 300; i++) {
       putKey(Integer.toString(i));
     }
     assertFullSave();
 
-    // Add 2 entries to 300. Might as well just leave them in the journal.
+    indexFile.setLastModifiedTimeNanos(1);
     putKey("abc");
     putKey("123");
     assertIncrementalSave(cache);
+    assertThat(indexJournalFile.exists()).isTrue();
+    assertThat(indexFile.getLastModifiedTimeNanos()).isEqualTo(1);
 
     // Make sure we have all the entries, including those in the journal,
     // after deserializing into a new cache.
