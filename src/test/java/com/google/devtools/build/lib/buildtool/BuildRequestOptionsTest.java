@@ -175,6 +175,24 @@ public class BuildRequestOptionsTest extends BuildIntegrationTestCase {
         .of(LocalHostCapacity.getLocalHostCapacity().getMemoryMb() * .67);
   }
 
+  @Test
+  public void criticalPathSchedulingCanBeToggledBetweenBuilds() throws Exception {
+    write("pkg/BUILD", "genrule(name = 'out', outs = ['out.txt'], cmd = 'echo hello > $@')");
+    addOptions("--experimental_local_critical_path_scheduling");
+    buildTarget("//pkg:out");
+    var scheduler = getCommandEnvironment().getLocalResourceManager().getCriticalPathScheduler();
+
+    addOptions("--noexperimental_local_critical_path_scheduling");
+    buildTarget("//pkg:out");
+    assertThat(getCommandEnvironment().getLocalResourceManager().getCriticalPathScheduler())
+        .isSameInstanceAs(scheduler);
+
+    addOptions("--experimental_local_critical_path_scheduling");
+    buildTarget("//pkg:out");
+    assertThat(getCommandEnvironment().getLocalResourceManager().getCriticalPathScheduler())
+        .isSameInstanceAs(scheduler);
+  }
+
   /**** GPlatform options tests ****/
 
   private void writeGplatformBuildFile() throws Exception {
