@@ -297,6 +297,8 @@ public class BazelRuleClassProviderTest extends BuildViewTestCase {
         .isEqualTo("/bin:/usr/bin:/sbin:/usr/sbin:/usr/local/bin");
     assertThat(pathOrDefault(OS.FREEBSD, null, null))
         .isEqualTo("/bin:/usr/bin:/sbin:/usr/sbin:/usr/local/bin");
+    assertThat(pathOrDefault(OS.NETBSD, null, null))
+        .isEqualTo("/bin:/usr/bin:/sbin:/usr/sbin:/usr/pkg/bin");
     assertThat(pathOrDefault(OS.DARWIN, null, null)).isEqualTo("/bin:/usr/bin:/sbin:/usr/sbin");
   }
 

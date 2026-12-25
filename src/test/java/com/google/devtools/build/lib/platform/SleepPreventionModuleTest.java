@@ -31,13 +31,9 @@ public final class SleepPreventionModuleTest {
       case DARWIN:
       case WINDOWS:
         return true;
-      case LINUX:
-      case FREEBSD:
-      case OPENBSD:
-      case UNKNOWN:
+      default:
         return false;
     }
-    throw new AssertionError("switch statement out of sync with OS values");
   }
 
   @Test
