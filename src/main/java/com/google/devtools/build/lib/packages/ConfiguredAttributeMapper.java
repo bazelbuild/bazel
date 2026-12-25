@@ -119,8 +119,9 @@ public class ConfiguredAttributeMapper extends AbstractAttributeMapper {
    * @throws ValidationException if any attribute's value can't be resolved under this mapper
    */
   public void validateAttributes() throws ValidationException {
-    for (String attrName : getAttributeNames()) {
-      getAndValidate(attrName, getAttributeType(attrName));
+    for (int i = 0; i < ruleClass.getAttributeCount(); i++) {
+      Attribute attr = ruleClass.getAttribute(i);
+      getAtIndex(i, attr.getName(), attr.getType());
     }
   }
 
@@ -136,43 +137,64 @@ public class ConfiguredAttributeMapper extends AbstractAttributeMapper {
    * resolved due to intrinsic contradictions in the configuration.
    */
   public <T> T getAndValidate(String attributeName, Type<T> type) throws ValidationException {
-    // This is the hot path (every attribute read goes through here), so it returns the resolved
-    // value directly instead of wrapping it in an AttributeResolutionResult.
+    Integer index = ruleClass.getAttributeIndex(attributeName);
+    if (index != null && ruleClass.getAttribute(index).getType() == type) {
+      return getAtIndex(index, attributeName, type);
+    }
+    // Selector and literal type mismatches have distinct diagnostics.
+    return resolveOrReport(attributeName, type);
+  }
+
+  private <T> T getAtIndex(int index, String attributeName, Type<T> type)
+      throws ValidationException {
+    // RuleClass reserves the first slot for the name, which is stored in the label.
+    Object raw = index == 0 ? rule.getName() : rule.getAttrWithIndex(index);
+    if (!(raw instanceof SelectorList<?>)) {
+      return getFromRawAttributeValue(raw, attributeName, type);
+    }
+    return resolveOrReport(attributeName, type);
+  }
+
+  private <T> T resolveOrReport(String attributeName, Type<T> type) throws ValidationException {
     SelectorList<T> selectorList = getSelectorList(attributeName, type);
     if (selectorList == null) {
       // This is a normal attribute.
       return super.get(attributeName, type);
     }
 
-    List<T> resolvedList = new ArrayList<>();
-    for (Selector<T> selector : selectorList.getSelectors()) {
-      SelectResolutionResult<T> resolvedPath = resolveSelector(attributeName, selector);
-      if (resolvedPath.getType() == SelectResolutionResult.SelectResolutionResultType.FAILURE) {
-        throw new ValidationException(resolvedPath.getFailure());
-      }
-      if (!selector.isValueSet(resolvedPath.getSuccess().configKey)) {
-        // Use the default. We don't have access to the rule here, so pass null to
-        // Attribute.getValue(). This has the result of making attributes with condition
-        // predicates ineligible for "None" values. But no user-facing attributes should
-        // do that anyway, so that isn't a loss.
-        Attribute attr = getAttributeDefinition(attributeName);
-        if (attr.isMandatory()) {
-          throw new ValidationException(
-              String.format(
-                  "Mandatory attribute '%s' resolved to 'None' after evaluating 'select'"
-                      + " expression",
-                  attributeName));
-        }
-        // Attribute's default value conforms to its type T.
-        @SuppressWarnings("unchecked")
-        T defaultValue = (T) attr.getDefaultValue(rule);
-        resolvedList.add(defaultValue);
-      } else {
-        resolvedList.add(resolvedPath.getSuccess().value);
-      }
+    List<Selector<T>> selectors = selectorList.getSelectors();
+    if (selectors.size() == 1) {
+      return resolveValue(attributeName, selectors.get(0));
     }
+    List<T> resolvedList = new ArrayList<>(selectors.size());
+    for (Selector<T> selector : selectors) {
+      resolvedList.add(resolveValue(attributeName, selector));
+    }
+    return type.concat(resolvedList);
+  }
 
-    return resolvedList.size() == 1 ? resolvedList.get(0) : type.concat(resolvedList);
+  @Nullable
+  private <T> T resolveValue(String attributeName, Selector<T> selector)
+      throws ValidationException {
+    SelectResolutionResult<T> resolvedPath = resolveSelector(attributeName, selector);
+    if (resolvedPath.getType() == SelectResolutionResult.SelectResolutionResultType.FAILURE) {
+      throw new ValidationException(resolvedPath.getFailure());
+    }
+    if (!selector.isValueSet(resolvedPath.getSuccess().configKey)) {
+      Attribute attr = getAttributeDefinition(attributeName);
+      if (attr.isMandatory()) {
+        throw new ValidationException(
+            String.format(
+                "Mandatory attribute '%s' resolved to 'None' after evaluating 'select'"
+                    + " expression",
+                attributeName));
+      }
+      // Attribute's default value conforms to its type T.
+      @SuppressWarnings("unchecked")
+      T defaultValue = (T) attr.getDefaultValue(rule);
+      return defaultValue;
+    }
+    return resolvedPath.getSuccess().value;
   }
 
   public <T> AttributeResolutionResult<T> getResolvedAttribute(Attribute attr) {
@@ -278,6 +300,45 @@ public class ConfiguredAttributeMapper extends AbstractAttributeMapper {
 
   private <T> SelectResolutionResult<T> resolveSelector(
       String attributeName, Selector<T> selector) {
+    // Most selects have at most one matching branch. Inspect all conditions even after a
+    // match because a subsequent error is observable. Replay the full ordered resolution
+    // on errors, multiple matches (including refinement), or missing defaults.
+    int match = -1;
+    ConfigMatchingProvider matchedProvider = null;
+    for (int i = 0; i < selector.getNumEntries(); ++i) {
+      Label key = selector.conditionAt(i);
+      if (Selector.isDefaultConditionLabel(key)) {
+        continue;
+      }
+      ConfigMatchingProvider provider = configConditions.get(key);
+      if (provider == null) {
+        continue;
+      }
+      MatchResult result = provider.result();
+      if (result instanceof MatchResult.InError) {
+        return resolveGeneral(attributeName, selector);
+      }
+      if (result instanceof MatchResult.Match) {
+        if (match >= 0) {
+          return resolveGeneral(attributeName, selector);
+        }
+        match = i;
+        matchedProvider = provider;
+      }
+    }
+    if (match >= 0) {
+      return SelectResolutionResult.ofSuccess(
+          new ConfigKeyAndValue<>(
+              selector.conditionAt(match), selector.valueAt(match), matchedProvider));
+    }
+    if (selector.hasDefault()) {
+      return SelectResolutionResult.ofSuccess(
+          new ConfigKeyAndValue<>(Selector.DEFAULT_CONDITION_LABEL, selector.getDefault(), null));
+    }
+    return resolveGeneral(attributeName, selector);
+  }
+
+  private <T> SelectResolutionResult<T> resolveGeneral(String attributeName, Selector<T> selector) {
     // Use a LinkedHashMap to guarantee a deterministic branch selection when multiple branches
     // matches but they
     // resolve to the same value.
