@@ -532,6 +532,20 @@ public class WindowsFileSystemTest {
     assertWritable(fileViaJunction);
   }
 
+  @Test
+  public void testHardLinkCount() throws Exception {
+    testUtil.scratchFile("hello.txt", "hello");
+    Path file = testUtil.createVfsPath(fs, "hello.txt");
+    Path link = testUtil.createVfsPath(fs, "link.txt");
+
+    assertThat(file.stat().getHardLinkCount()).isEqualTo(1);
+    file.createHardLink(link);
+    assertThat(file.stat().getHardLinkCount()).isEqualTo(2);
+    assertThat(link.stat().getHardLinkCount()).isEqualTo(2);
+    link.delete();
+    assertThat(file.stat().getHardLinkCount()).isEqualTo(1);
+  }
+
   private static void assertWritable(Path path) throws Exception {
     assertThat(path.isWritable()).isTrue();
     assertThat(path.stat().getPermissions()).isEqualTo(0755);

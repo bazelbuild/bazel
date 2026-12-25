@@ -246,6 +246,20 @@ public class DigestUtils {
   }
 
   /**
+   * Caches the digest of a file that the caller knows without reading the file, for example because
+   * it has only changed the metadata of the file. No-op if the cache is disabled.
+   *
+   * @param path the file path, which is also the key under which the file is cached
+   * @param status a file status obtained while the file had the given digest
+   */
+  public static void cacheDigest(Path path, FileStatus status, byte[] digest) throws IOException {
+    DigestCache cache = globalCache;
+    if (cache != null) {
+      cache.cache().put(path.asFragment(), new CachedDigest(status, digest));
+    }
+  }
+
+  /**
    * Combines two digests into one such that swapping the arguments results in the same result. May
    * clobber either argument.
    */

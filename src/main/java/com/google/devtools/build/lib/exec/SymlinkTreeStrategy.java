@@ -52,9 +52,11 @@ public final class SymlinkTreeStrategy implements SymlinkTreeActionContext {
       (artifact) -> artifact == null ? null : artifact.getPath().asFragment();
 
   private final OutputService outputService;
+  private final SharedRunfilesCopies sharedCopies;
 
-  public SymlinkTreeStrategy(OutputService outputService) {
+  public SymlinkTreeStrategy(OutputService outputService, SharedRunfilesCopies sharedCopies) {
     this.outputService = outputService;
+    this.sharedCopies = sharedCopies;
   }
 
   @Override
@@ -184,6 +186,7 @@ public final class SymlinkTreeStrategy implements SymlinkTreeActionContext {
     return new SymlinkTreeHelper(
         actionExecutionContext.getInputPath(action.getInputManifest()),
         actionExecutionContext.getInputPath(action.getOutputManifest()),
-        actionExecutionContext.getInputPath(action.getOutputManifest()).getParentDirectory());
+        actionExecutionContext.getInputPath(action.getOutputManifest()).getParentDirectory(),
+        sharedCopies);
   }
 }

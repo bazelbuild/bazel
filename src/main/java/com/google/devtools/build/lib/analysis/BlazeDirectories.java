@@ -206,6 +206,14 @@ public final class BlazeDirectories {
     return execRoot.getRelative(getRelativeOutputPath()).getRelative("_tmp/actions");
   }
 
+  /**
+   * Returns the directory with the copies of files that runfiles trees share if the file system
+   * emulates symlinks to files with copies.
+   */
+  public Path getSharedRunfilesCopiesDirectory(Path execRoot) {
+    return execRoot.getRelative(getRelativeOutputPath()).getRelative("_tmp/runfiles");
+  }
+
   /** Returns the installed embedded binaries directory, under the shared installBase location. */
   public Path getEmbeddedBinariesRoot() {
     return getInstallBase();

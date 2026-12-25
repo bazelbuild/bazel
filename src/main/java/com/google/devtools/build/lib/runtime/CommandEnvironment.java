@@ -46,6 +46,7 @@ import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventBusEventHandler;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.exec.RunfilesTreeUpdater;
+import com.google.devtools.build.lib.exec.SharedRunfilesCopies;
 import com.google.devtools.build.lib.exec.SingleBuildFileCache;
 import com.google.devtools.build.lib.pkgcache.PackageManager;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
@@ -180,6 +181,11 @@ public class CommandEnvironment {
 
   @GuardedBy("outputDirectoryHelperLock")
   private ActionOutputDirectoryHelper outputDirectoryHelper;
+
+  private final Object sharedRunfilesCopiesLock = new Object();
+
+  @GuardedBy("sharedRunfilesCopiesLock")
+  private SharedRunfilesCopies sharedRunfilesCopies;
 
   private final Object runfilesTreeUpdaterLock = new Object();
 
@@ -759,6 +765,17 @@ public class CommandEnvironment {
     return directories.getActionTempsDirectory(getExecRoot());
   }
 
+  /** Returns the copies of files that the runfiles trees of this workspace share. */
+  public SharedRunfilesCopies getSharedRunfilesCopies() {
+    synchronized (sharedRunfilesCopiesLock) {
+      if (sharedRunfilesCopies == null) {
+        sharedRunfilesCopies =
+            new SharedRunfilesCopies(directories.getSharedRunfilesCopiesDirectory(getExecRoot()));
+      }
+      return sharedRunfilesCopies;
+    }
+  }
+
   /**
    * Returns the {@link RunfilesTreeUpdater} for this command, lazily creating it on first use.
    *
@@ -777,7 +794,8 @@ public class CommandEnvironment {
   public RunfilesTreeUpdater getRunfilesTreeUpdater() {
     synchronized (runfilesTreeUpdaterLock) {
       if (runfilesTreeUpdater == null) {
-        runfilesTreeUpdater = new RunfilesTreeUpdater(getExecRoot(), getXattrProvider());
+        runfilesTreeUpdater =
+            new RunfilesTreeUpdater(getExecRoot(), getXattrProvider(), getSharedRunfilesCopies());
       }
       return runfilesTreeUpdater;
     }
