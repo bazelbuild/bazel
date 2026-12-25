@@ -64,12 +64,12 @@ function llvm_require_single_raw_record() (
   fi
 )
 
-function llvm_require_build_ids() {
+function llvm_profile_build_ids() {
   local profdata="$1" profile="$2" information
   information=$("$profdata" show --binary-ids "$profile") || return 1
   if ! printf '%s\n' "$information" | awk '
     /^Binary IDs:/ { in_ids = 1; next }
-    in_ids && /^[[:space:]]*[[:xdigit:]]+[[:space:]]*$/ { found = 1 }
+    in_ids && NF == 1 && $1 ~ /^[[:xdigit:]]+$/ { print tolower($1); found = 1 }
     END { exit !found }
   '; then
     llvm_coverage_error "profile requires Build IDs: $profile"
@@ -94,13 +94,26 @@ function llvm_export_coverage() {
   "$cov" "${args[@]}"
 }
 
-# Index each raw profile individually, check association with the test's objects,
-# and only then combine the indexed profiles. An ID-less input can be hidden by
-# an aggregate containing another input with a Build ID.
+# llvm-cov only reads indexed profiles. Check raw IDs against the ELF notes
+# before even the single-input merge LLVM uses to produce an indexed profile.
+function llvm_object_build_ids() {
+  local cov="$1" readelf
+  shift
+  # Use the same installation as llvm-cov, including versioned LLVM packages.
+  readelf="${LLVM_READELF:-$(dirname "$cov")/llvm-readelf}"
+  if [[ -z "${LLVM_READELF:-}" && "$cov" == */llvm-cov-[0-9]* ]]; then
+    readelf+="${cov##*/llvm-cov}"
+  fi
+  [[ -x "$readelf" ]] || { llvm_coverage_error "missing llvm-readelf: $readelf"; return 1; }
+  LC_ALL=C "$readelf" --notes "$@" | awk '
+    $1 == "Build" && $2 == "ID:" && $3 ~ /^[[:xdigit:]]+$/ { print tolower($3) }
+  '
+}
+
 function llvm_collect_native_coverage() (
   local profdata="$1" cov="$2" manifest="$3" dir="$4" output="$5"
   set -o pipefail
-  local object_text work profile indexed raw_text other i=0
+  local object_text work profile indexed raw_text other object_ids profile_ids id i=0
   local -a objects raw indexed_profiles
   [[ -n "$profdata" && -n "$cov" ]] || { llvm_coverage_error "LLVM tools are required"; return 1; }
   object_text=$(llvm_read_manifest "$manifest") || return 1
@@ -127,10 +140,17 @@ function llvm_collect_native_coverage() (
   work=$(mktemp -d "$dir/llvm-native.XXXXXX") || return 1
   trap 'rm -rf -- "$work"' EXIT
   mkdir "$work/debug" || return 1
+  object_ids=$(llvm_object_build_ids "$cov" "${objects[@]}") || return 1
   indexed_profiles=()
   for profile in "${raw[@]}"; do
     llvm_require_single_raw_record "$profile" || return 1
-    llvm_require_build_ids "$profdata" "$profile" || return 1
+    profile_ids=$(llvm_profile_build_ids "$profdata" "$profile") || return 1
+    while IFS= read -r id; do
+      if ! grep -Fxq "$id" <<< "$object_ids"; then
+        llvm_coverage_error "Missing binary ID: $id for $profile in $manifest"
+        return 1
+      fi
+    done <<< "$profile_ids"
     indexed="$work/$i.profdata"
     "$profdata" merge --failure-mode=any -o "$indexed" "$profile" || return 1
     llvm_export_coverage "$cov" "$indexed" "$work/debug" summary "${objects[@]}" > /dev/null || return 1
@@ -138,7 +158,7 @@ function llvm_collect_native_coverage() (
     i=$((i + 1))
   done
   "$profdata" merge --failure-mode=any -o "$work/combined.profdata" "${indexed_profiles[@]}" || return 1
-  llvm_require_build_ids "$profdata" "$work/combined.profdata" || return 1
+  llvm_profile_build_ids "$profdata" "$work/combined.profdata" > /dev/null || return 1
   llvm_export_coverage "$cov" "$work/combined.profdata" "$work/debug" summary "${objects[@]}" > /dev/null || return 1
   mv "$work/combined.profdata" "$output"
 )
@@ -172,7 +192,7 @@ function llvm_combined_report() (
         while IFS= read -r object; do
           record_objects+=("$object")
         done < <(printf '%s\n' "$object_text" | sort -u)
-        llvm_require_build_ids "$profdata" "$profile" || return 1
+        llvm_profile_build_ids "$profdata" "$profile" > /dev/null || return 1
         llvm_export_coverage "$cov" "$profile" "$work/debug" summary "${record_objects[@]}" > /dev/null || return 1
         profiles+=("$profile")
         ;;
@@ -210,7 +230,7 @@ function llvm_combined_report() (
       return 1
     fi
     "$profdata" merge --failure-mode=any -o "$work/report.profdata" "${profiles[@]}" || return 1
-    llvm_require_build_ids "$profdata" "$work/report.profdata" || return 1
+    llvm_profile_build_ids "$profdata" "$work/report.profdata" > /dev/null || return 1
   fi
   llvm_export_coverage "$cov" "$work/report.profdata" "$work/debug" full "${unique_objects[@]}" > "$work/report.json" || return 1
   if [[ "$output_profile" != "-" ]]; then

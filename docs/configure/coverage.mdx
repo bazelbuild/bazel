@@ -71,8 +71,12 @@ indexed profile and JSON region coverage report are written to
 `_coverage_report.json`, respectively. A separate `_baseline_report.json`
 contains zero counts for the declared instrumented objects.
 
-This mode requires `llvm-profdata` and `llvm-cov` from a common LLVM coverage
-toolchain and profile Build IDs that match the declared runtime coverage objects.
+This mode requires `llvm-profdata`, `llvm-cov`, and `llvm-readelf` from a common
+LLVM toolchain. The collector reads ELF Build IDs from the declared runtime
+objects and checks every raw profile before indexing. It looks for
+`llvm-readelf` alongside `llvm-cov` unless the coverage toolchain supplies
+`LLVM_READELF`. For hermetic toolchains, include the reader in the coverage
+support files.
 With a local Clang toolchain, configure LLVM native instrumentation and link
 instrumented executables and shared libraries with Build IDs. Use the default
 LLVM profile filename pattern (`%h-%p-%m.profraw`) so different modules write

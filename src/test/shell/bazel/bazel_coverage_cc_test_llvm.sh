@@ -227,6 +227,39 @@ EOF
   [[ ! -e coverage.dat ]] || fail "Published coverage for multiple identified raw records"
 }
 
+function test_native_llvm_checks_raw_build_id_before_indexing() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "This test uses ELF build IDs. Skipping test."
+    return
+  fi
+  setup_llvm_coverage_tools_for_lcov || return 0
+  local helper="$(rlocation io_bazel/tools/test/llvm_coverage.sh)"
+  mkdir raw
+  for name in alpha beta; do
+    printf 'int main(void) { return 0; }\n' > "$name.c"
+    clang -fprofile-instr-generate -fcoverage-mapping -Wl,--build-id=sha1 \
+        "$name.c" -o "$name" || fail "Could not build $name"
+  done
+  LLVM_PROFILE_FILE="$PWD/raw/alpha.profraw" ./alpha || fail "alpha failed"
+  printf '%s\n' beta > beta.runtime_objects_list.txt
+  printf '%s\n' beta.runtime_objects_list.txt > beta.manifest
+
+  # Record merge attempts while delegating all operations to the real tool.
+  cat > llvm-profdata <<EOF
+#!/usr/bin/env bash
+if [[ "\$1" == merge ]]; then touch merge-attempted; fi
+exec "$(which llvm-profdata)" "\$@"
+EOF
+  chmod +x llvm-profdata
+  if (source "$helper"; llvm_collect_native_coverage "$PWD/llvm-profdata" \
+      "$(which llvm-cov)" beta.manifest raw coverage.dat) > "$TEST_log" 2>&1; then
+    fail "Accepted a raw profile for the wrong executable"
+  fi
+  expect_log "Missing binary ID"
+  [[ ! -e merge-attempted ]] || fail "Indexed a raw profile before checking its Build ID"
+  [[ ! -e coverage.dat ]] || fail "Published a mismatched profile"
+}
+
 function test_native_llvm_rejects_swapped_profile_manifests() {
   if [[ "$(uname -s)" != "Linux" ]]; then
     echo "This test uses ELF build IDs. Skipping test."
