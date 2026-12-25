@@ -35,6 +35,9 @@
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <linux/magic.h>
+#include <sched.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -50,6 +53,14 @@
 // Some systems do not define MS_REC in sys/mount.h. We might be able to grab it
 // from linux/fs.h instead (cf. #2667).
 #include <linux/fs.h>
+#endif
+
+#ifndef CLONE_NEWCGROUP
+#define CLONE_NEWCGROUP 0x02000000
+#endif
+
+#ifndef CGROUP2_SUPER_MAGIC
+#define CGROUP2_SUPER_MAGIC 0x63677270
 #endif
 
 #ifndef TEMP_FAILURE_RETRY
@@ -568,6 +579,43 @@ static void MakeFilesystemMostlyReadOnly() {
   endmntent(mounts);
 }
 
+static void MountSysAndCgroup(const char* dir) {
+  // Best effort mounting of cgroup filesystem based on host cgroup directory.
+  // Check the host cgroup directory to determine which cgroup version is used.
+  // This can be cgroupfs, tmpfs, or no cgroup.
+  // Then try to mount a cgroup directory with a matching filesystem type in the sandbox.
+
+  struct statfs cgroupfs = {};
+  bool cgroupErr = statfs("/sys/fs/cgroup", &cgroupfs);
+
+  if (mount("none", dir, "sysfs", 
+    MS_NOEXEC | MS_NOSUID | MS_NODEV | MS_RDONLY, nullptr) < 0) {
+      DIE("mount sys");
+    }
+
+  if (cgroupErr) {
+    // If the host has no cgroup directory, return without mounting cgroup.
+    return;
+  } else {
+    if (cgroupfs.f_type ==CGROUP2_SUPER_MAGIC){
+      // Mounting fresh cgroup2 requires a new cgroup namespace.
+      if (unshare(CLONE_NEWCGROUP) < 0) {
+        PRINT_DEBUG("Can't create new cgroup namespace, continue without mounting cgroup");
+        return;
+      }
+      if (mount("none", "/sys/fs/cgroup", "cgroup2", 
+        MS_NOEXEC | MS_NOSUID | MS_NODEV | MS_RDONLY, nullptr) < 0) {
+          PRINT_DEBUG("Mounting cgroupv2 failed, continue without mounting cgroup");
+        }
+    } else if (cgroupfs.f_type == TMPFS_MAGIC) {
+      if (mount("none", "/sys/fs/cgroup", "tmpfs", 
+        MS_NOEXEC | MS_NOSUID | MS_NODEV | MS_RDONLY, nullptr) < 0) {
+          PRINT_DEBUG("Mounting cgroupv1 failed, continue without mounting cgroup");
+        }
+    }
+  }
+}
+
 static void MountProcAndSys() {
   if (opt.hermetic) {
     if (CreateTarget("proc", true) < 0) {
@@ -583,10 +631,7 @@ static void MountProcAndSys() {
     }
 
     if (opt.create_netns != NO_NETNS) {
-      if (mount("none", "sys", "sysfs",
-                MS_NOEXEC | MS_NOSUID | MS_NODEV | MS_RDONLY, nullptr) < 0) {
-        DIE("mount sys");
-      }
+      MountSysAndCgroup("sys");
     } else {
       // In hermetic mode without a new network namespace, we cannot mount a
       // fresh sysfs because we share the network namespace with the host (this
@@ -603,10 +648,7 @@ static void MountProcAndSys() {
     }
 
     if (opt.create_netns != NO_NETNS) {
-      if (mount("none", "/sys", "sysfs",
-                MS_NOEXEC | MS_NOSUID | MS_NODEV | MS_RDONLY, nullptr) < 0) {
-        DIE("mount /sys");
-      }
+      MountSysAndCgroup("/sys");
     }
   }
 }
