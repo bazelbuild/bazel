@@ -262,6 +262,48 @@ public class AqueryBuildToolTest extends BuildIntegrationTestCase {
   }
 
   @Test
+  public void testActionsVisibleThroughEitherConfigurationOfSharedTarget() throws Exception {
+    write(
+        "pkg/defs.bzl",
+        """
+        def _impl(ctx):
+            pass
+        setting = rule(implementation = _impl, build_setting = config.string())
+        def _set_mode(settings, attr):
+            return {"//pkg:mode": attr.mode}
+        set_mode = transition(implementation = _set_mode, inputs = [], outputs = ["//pkg:mode"])
+        client = rule(implementation = _impl, attrs = {
+            "mode": attr.string(),
+            "dep": attr.label(cfg = set_mode),
+        })
+        """);
+    write(
+        "pkg/BUILD",
+        """
+        load(":defs.bzl", "client", "setting")
+        setting(name = "mode", build_setting_default = "")
+        genrule(name = "leaf", outs = ["out"], cmd = "touch $@")
+        client(name = "a", mode = "a", dep = ":leaf")
+        client(name = "b", mode = "b", dep = ":leaf")
+        filegroup(name = "both", srcs = [":a", ":b"])
+        """);
+    addOptions(
+        "--trim_configured_targets",
+        "--include_config_fragments_provider=transitive_starlark_only",
+        "--output=proto");
+
+    // Analyze both clients together and query them separately. Either can own the shared leaf.
+    for (String client : ImmutableList.of("a", "b")) {
+      var stdout = captureReporterStdout();
+      runtimeWrapper.runAqueryExprCommand("deps(//pkg:" + client + ")", "//pkg:both");
+      var graph =
+          ActionGraphContainer.parseFrom(
+              stdout.toByteArray(), ExtensionRegistry.getEmptyRegistry());
+      assertThat(graph.getActionsList().stream().map(Action::getMnemonic)).contains("Genrule");
+    }
+  }
+
+  @Test
   public void testAqueryProgressMessage() throws Exception {
     write(
         "x/BUILD",

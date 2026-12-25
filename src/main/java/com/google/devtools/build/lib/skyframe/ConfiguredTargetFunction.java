@@ -350,7 +350,6 @@ public final class ConfiguredTargetFunction implements SkyFunction {
         ConfiguredTargetKey ownerKey =
             view.getTrimmedCtOwners().putIfAbsent(trimmedKey, configuredTargetKey);
         if (ownerKey != null && !ownerKey.equals(configuredTargetKey)) {
-          view.recordTrimmedDelegation(configuredTargetKey);
           ConfiguredTargetValue delegated = (ConfiguredTargetValue) env.getValue(ownerKey);
           if (delegated == null) {
             return null;
@@ -358,7 +357,7 @@ public final class ConfiguredTargetFunction implements SkyFunction {
           if (analysisProgress != null) {
             analysisProgress.doneConfigureTarget();
           }
-          return delegated;
+          return TrimmedConfiguredTargetValue.create(configuredTargetKey, delegated);
         }
       }
 

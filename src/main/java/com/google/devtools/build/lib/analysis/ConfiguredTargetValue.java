@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.analysis;
 
 import com.google.devtools.build.lib.packages.TargetData;
+import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import javax.annotation.Nullable;
 
 /** A {@link com.google.devtools.build.skyframe.SkyValue} for a {@link ConfiguredTarget}. */
@@ -25,10 +26,26 @@ public interface ConfiguredTargetValue extends ConfiguredObjectValue {
   ConfiguredTarget getConfiguredTarget();
 
   /**
-   * Clears data from this value.
+   * Returns the key whose analysis was skipped by configuration trimming, or null if this value
+   * owns its analysis. The configured target itself retains its owner's key.
+   */
+  @Nullable
+  default ConfiguredTargetKey getKeyBeforeTrimming() {
+    return null;
+  }
+
+  /** Returns the key after applying rule transitions and before sharing configured targets. */
+  default ConfiguredTargetKey getPostTransitionKey() {
+    var key = getKeyBeforeTrimming();
+    return key != null ? key : ConfiguredTargetKey.fromConfiguredTarget(getConfiguredTarget());
+  }
+
+  /**
+   * Drops transitive packages for {@code --discard_analysis_cache}. A full discard also drops the
+   * configured target and any {@link TargetData} held for analysis.
    *
-   * <p>Should only be used when user specifies --discard_analysis_cache. Must be called at most
-   * once per value, after which this object's other methods cannot be called.
+   * <p>Call at most once per value. After a full discard, invalidation can still read {@link
+   * #isCleared} and {@link #getKeyBeforeTrimming}. Rule values retain their actions for execution.
    */
   void clear(boolean clearEverything);
 
