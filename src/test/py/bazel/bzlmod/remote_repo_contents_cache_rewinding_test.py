@@ -141,7 +141,19 @@ class RemoteRepoContentsCacheRewindingTest(
     )
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
 
-    # The fetch has uploaded the lost file, so the entry is used again.
+    # The fetch has uploaded the lost file, so the same server uses the entry
+    # again. Changing the repo rule and back makes it look up the entry.
+    with open(self.Path('repo.bzl'), 'r') as f:
+      repo_bzl = f.read()
+    self.ScratchFile('repo.bzl', [repo_bzl, '# changed'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//sub:sub'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    with open(self.Path('repo.bzl'), 'w') as f:
+      f.write(repo_bzl)
+    _, _, stderr = self.RunBazel(['build', '@my_repo//sub:sub'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+    # So does a new server.
     self.RunBazel(['clean', '--expunge'])
     _, _, stderr = self.RunBazel(['build', '@my_repo//sub:sub'])
     stderr = '\n'.join(stderr)
