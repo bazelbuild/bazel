@@ -24,6 +24,7 @@ import com.google.common.collect.Lists;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
+import com.google.devtools.build.lib.actions.Actions;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.ConstantMetadataArtifact;
 import com.google.devtools.build.lib.actions.Artifact.DerivedArtifact;
@@ -165,32 +166,7 @@ public final class CachingAnalysisEnvironment implements AnalysisEnvironment {
 
   @Override
   public ImmutableSet<Artifact> getTreeArtifactsConflictingWithFiles() {
-    boolean hasTreeArtifacts = false;
-    for (Artifact artifact : artifacts.keySet()) {
-      if (artifact.isTreeArtifact()) {
-        hasTreeArtifacts = true;
-        break;
-      }
-    }
-    if (!hasTreeArtifacts) {
-      return ImmutableSet.of();
-    }
-
-    HashSet<PathFragment> collect = new HashSet<>();
-    for (Artifact artifact : artifacts.keySet()) {
-      if (!artifact.isSourceArtifact() && !artifact.isTreeArtifact()) {
-        collect.add(artifact.getExecPath());
-      }
-    }
-
-    ImmutableSet.Builder<Artifact> sameExecPathTreeArtifacts = ImmutableSet.builder();
-    for (Artifact artifact : artifacts.keySet()) {
-      if (artifact.isTreeArtifact() && collect.contains(artifact.getExecPath())) {
-        sameExecPathTreeArtifacts.add(artifact);
-      }
-    }
-
-    return sameExecPathTreeArtifacts.build();
+    return Actions.findTreeArtifactsConflictingWithFiles(artifacts.keySet());
   }
 
   private Map<Artifact, String> getOrphanArtifactMap() {
