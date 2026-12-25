@@ -1973,15 +1973,15 @@ public final class RequiredConfigFragmentsTest extends BuildViewTestCase {
         .isNotSameInstanceAs(getDirectPrerequisite(cfgTwo, "//b:fg_of_alias_exempt"));
   }
 
-  @Test
-  public void trimConfiguredTargets_incrementalBrokenUnrequiredOwnerFlag() throws Exception {
+  private void setupOwnerFlagTest(String defs, String rule) throws Exception {
     writeTwoFlagTrimmingSetup();
     scratch.file(
         "a/BUILD",
         """
-        load(":defs.bzl", "simple_rule", "with_f1", "with_f2")
+        load(":defs.bzl", "with_f1", "with_f2")
+        load("%s", lib = "%s")
 
-        simple_rule(name = "lib")
+        lib(name = "lib")
 
         with_f1(
             name = "consumer_one",
@@ -1992,10 +1992,66 @@ public final class RequiredConfigFragmentsTest extends BuildViewTestCase {
             name = "consumer_two",
             deps = [":lib"],
         )
-        """);
+        """
+            .formatted(defs, rule));
     useConfiguration(
         "--include_config_fragments_provider=transitive_starlark_only",
         "--trim_configured_targets");
+  }
+
+  @Test
+  public void trimConfiguredTargets_failedDelegateDoesNotRecheckBrokenOwner() throws Exception {
+    scratch.file(
+        "a/fail.bzl",
+        "broken = rule(implementation = lambda ctx: fail('deliberate leaf error ' +"
+            + " ctx.bin_dir.path))");
+    setupOwnerFlagTest(":fail.bzl", "broken");
+    reporter.removeHandler(failFastHandler);
+    update(
+        ImmutableList.of("//a:consumer_one", "//a:consumer_two"),
+        /* keepGoing= */ true,
+        LOADING_PHASE_THREADS,
+        /* doAnalysis= */ true,
+        new EventBus());
+    assertContainsEvent("deliberate leaf error");
+
+    // Neither branch returned a value. Identify the owner by the edge between the two keys.
+    var lib = Label.parseCanonicalUnchecked("//a:lib");
+    var owners = ImmutableList.<ConfiguredTargetKey>builder();
+    for (var entry : skyframeExecutor.getEvaluator().getInMemoryGraph().getAllNodeEntries()) {
+      if (entry.getKey() instanceof ConfiguredTargetKey key && lib.equals(key.getLabel())) {
+        for (var dep : entry.getDirectDeps()) {
+          if (dep instanceof ConfiguredTargetKey ct && lib.equals(ct.getLabel())) {
+            owners.add(ct);
+          }
+        }
+      }
+    }
+    var options = Iterables.getOnlyElement(owners.build()).getConfigurationKey().getOptions();
+    boolean f1Owns =
+        options.getStarlarkOptions().containsKey(Label.parseCanonicalUnchecked("//flags1:f1"));
+    String file = f1Owns ? "flags1/BUILD" : "flags2/BUILD";
+    String delegate = f1Owns ? "//a:consumer_two" : "//a:consumer_one";
+    scratch.overwriteFile(file, "not valid Starlark!");
+    invalidateFiles(file);
+    eventCollector.clear();
+
+    assertThrows(
+        ViewCreationFailedException.class,
+        () ->
+            update(
+                ImmutableList.of(delegate),
+                /* keepGoing= */ false,
+                LOADING_PHASE_THREADS,
+                /* doAnalysis= */ true,
+                new EventBus()));
+    assertContainsEvent("deliberate leaf error");
+    assertDoesNotContainEvent(file);
+  }
+
+  @Test
+  public void trimConfiguredTargets_incrementalBrokenUnrequiredOwnerFlag() throws Exception {
+    setupOwnerFlagTest(":defs.bzl", "simple_rule");
 
     AnalysisResult result1 =
         update(
