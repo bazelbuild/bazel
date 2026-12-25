@@ -76,6 +76,7 @@ import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext.CachePolicy;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
+import com.google.devtools.build.lib.remote.util.DigestUtil.MessageDigester;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.util.TestType;
@@ -84,7 +85,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.Symlinks;
-import com.google.protobuf.CodedOutputStream;
+import com.google.protobuf.MessageLite;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -592,7 +593,10 @@ public final class MerkleTreeComputer {
                 /* Digest | FileArtifactValue */ Object,
                 /* byte[] | ActionInput | DeterministicWriter */ Object>(
                 MerkleTree.Uploadable.DIGEST_AND_METADATA_COMPARATOR);
-    byte[][] discardScratch = blobPolicy == BlobPolicy.DISCARD ? new byte[1][] : null;
+    MessageDigester digestDirectory =
+        blobs == null
+            ? digestUtil.newMessageDigester()
+            : directory -> storeDirectory(directory, blobs);
     Deque<Directory.Builder> directoryStack = new ArrayDeque<>();
     directoryStack.push(Directory.newBuilder());
 
@@ -643,7 +647,7 @@ public final class MerkleTreeComputer {
         }
         inputBytes +=
             unwindDirectoryStack(
-                directoryStack, currentParentString, commonPrefixLength, discardScratch, blobs);
+                directoryStack, currentParentString, commonPrefixLength, digestDirectory);
         for (int end = newParentString.length();
             end > commonPrefixLength;
             end = max(0, newParentString.lastIndexOf(PathFragment.SEPARATOR_CHAR, end - 1))) {
@@ -766,14 +770,9 @@ public final class MerkleTreeComputer {
 
     inputBytes +=
         unwindDirectoryStack(
-            directoryStack,
-            currentParent.getPathString(),
-            /* targetLength= */ 0,
-            discardScratch,
-            blobs);
+            directoryStack, currentParent.getPathString(), /* targetLength= */ 0, digestDirectory);
 
-    Digest rootDirectoryBlobDigest =
-        computeDirectoryDigest(directoryStack.pop().build(), discardScratch, blobs);
+    Digest rootDirectoryBlobDigest = digestDirectory.compute(directoryStack.pop().build());
     inputBytes += rootDirectoryBlobDigest.getSizeBytes();
     if (blobPolicy == BlobPolicy.DISCARD) {
       // Make sure that we didn't unnecessarily retain any blobs.
@@ -787,16 +786,15 @@ public final class MerkleTreeComputer {
     }
   }
 
-  private long unwindDirectoryStack(
+  private static long unwindDirectoryStack(
       Deque<Directory.Builder> directoryStack,
       String currentParentString,
       int targetLength,
-      @Nullable byte[][] discardScratch,
-      @Nullable Map<Object, Object> blobs) {
+      MessageDigester digestDirectory)
+      throws IOException {
     long addedBytes = 0;
     for (int end = currentParentString.length(); end > targetLength; ) {
-      Digest directoryBlobDigest =
-          computeDirectoryDigest(directoryStack.pop().build(), discardScratch, blobs);
+      Digest directoryBlobDigest = digestDirectory.compute(directoryStack.pop().build());
       addedBytes += directoryBlobDigest.getSizeBytes();
       int start = currentParentString.lastIndexOf(PathFragment.SEPARATOR_CHAR, end - 1) + 1;
       checkNotNull(directoryStack.peek())
@@ -810,34 +808,13 @@ public final class MerkleTreeComputer {
     return addedBytes;
   }
 
-  private Digest computeDirectoryDigest(
-      Directory directory, @Nullable byte[][] discardScratch, @Nullable Map<Object, Object> blobs) {
-    if (discardScratch == null) {
-      byte[] directoryBlob = directory.toByteArray();
-      Digest digest = digestUtil.compute(directoryBlob);
-      if (digest.getSizeBytes() != 0) {
-        blobs.putIfAbsent(digest, directoryBlob);
-      }
-      return digest;
+  private Digest storeDirectory(MessageLite directory, Map<Object, Object> blobs) {
+    byte[] directoryBlob = directory.toByteArray();
+    Digest digest = digestUtil.compute(directoryBlob);
+    if (digest.getSizeBytes() != 0) {
+      blobs.putIfAbsent(digest, directoryBlob);
     }
-    int size = directory.getSerializedSize();
-    if (size == 0) {
-      return emptyDigest;
-    }
-    if (discardScratch[0] == null || discardScratch[0].length < size) {
-      discardScratch[0] = new byte[size];
-    }
-    byte[] buf = discardScratch[0];
-    // Bound the stream to size so that checkNoSpaceLeft ignores spare capacity in buf.
-    CodedOutputStream out = CodedOutputStream.newInstance(buf, 0, size);
-    try {
-      directory.writeTo(out);
-    } catch (IOException e) {
-      // writeTo throws only when the declared size does not match the bytes written.
-      throw new IllegalStateException(e);
-    }
-    out.checkNoSpaceLeft();
-    return digestUtil.compute(buf, 0, size);
+    return digest;
   }
 
   private <T> ListenableFuture<ImmutableMap<T, MerkleTree.RootOnly>> precomputeSubTrees(

@@ -36,7 +36,9 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.XattrProvider;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.Message;
+import com.google.protobuf.MessageLite;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -78,6 +80,51 @@ public class DigestUtil {
   /** Returns the currently used digest function. */
   public DigestFunction.Value getDigestFunction() {
     return digestFunction;
+  }
+
+  /** Computes independent digests of protobuf messages, without a length prefix. */
+  @FunctionalInterface
+  public interface MessageDigester {
+    Digest compute(MessageLite message) throws IOException;
+  }
+
+  /**
+   * Returns a digester that can reuse its buffer for a sequence of messages. Confine it to one
+   * thread and discard it if serialization fails.
+   */
+  public MessageDigester newMessageDigester() {
+    return switch (digestFunction) {
+      case SHA1, SHA256, SHA384, SHA512 -> {
+        var digest = hashFn.newMessageDigest();
+        // 1 KiB fits protobuf's worst-case UTF-8 encoding of a 255-character filename.
+        var out =
+            CodedOutputStream.newInstance(
+                new java.security.DigestOutputStream(OutputStream.nullOutputStream(), digest),
+                1024);
+        yield message -> {
+          message.writeTo(out);
+          out.flush();
+          return buildDigest(digest.digest(), message.getSerializedSize());
+        };
+      }
+      // BLAKE3 has a native one-shot implementation. GITSHA1 needs the length up front.
+      default ->
+          new MessageDigester() {
+            private byte[] buffer = new byte[0];
+
+            @Override
+            public Digest compute(MessageLite message) throws IOException {
+              int size = message.getSerializedSize();
+              if (buffer.length < size) {
+                buffer = new byte[size];
+              }
+              var out = CodedOutputStream.newInstance(buffer, 0, size);
+              message.writeTo(out);
+              out.checkNoSpaceLeft();
+              return DigestUtil.this.compute(buffer, 0, size);
+            }
+          };
+    };
   }
 
   public Digest compute(byte[] blob) {
