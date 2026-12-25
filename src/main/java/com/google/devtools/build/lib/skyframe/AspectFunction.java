@@ -1061,7 +1061,7 @@ final class AspectFunction implements SkyFunction {
       throws AspectFunctionException, InterruptedException {
     // Should be successfully evaluated and cached from the loading phase.
     StarlarkBuiltinsValue starlarkBuiltinsValue =
-        (StarlarkBuiltinsValue) env.getValue(StarlarkBuiltinsValue.key());
+        PackageValue.getBuiltinsForAnalysis(env, key.getLabel());
     if (env.valuesMissing()) {
       return null;
     }

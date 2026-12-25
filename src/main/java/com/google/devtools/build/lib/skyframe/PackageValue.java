@@ -14,11 +14,15 @@
 package com.google.devtools.build.lib.skyframe;
 
 import com.google.common.base.Preconditions;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.packages.Packageoid;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
+import com.google.devtools.build.skyframe.SkyFunction.LookupEnvironment;
+import java.lang.ref.WeakReference;
+import javax.annotation.Nullable;
 
 /**
  * A Skyframe value representing a package.
@@ -32,8 +36,38 @@ import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 public class PackageValue implements PackageoidValue {
   private final Package pkg;
 
+  // Inlined loads, packages assembled from pieces and deserialized packages omit this field.
+  @Nullable private final transient WeakReference<StarlarkBuiltinsValue> builtins;
+
+  @AutoCodec.Instantiator
   public PackageValue(Package pkg) {
+    this(pkg, null);
+  }
+
+  PackageValue(Package pkg, @Nullable StarlarkBuiltinsValue builtins) {
     this.pkg = Preconditions.checkNotNull(pkg);
+    this.builtins = builtins == null ? null : builtins.referenceForPackages;
+  }
+
+  /**
+   * Returns the builtins used to analyze {@code label}, or null if a dependency is unavailable.
+   *
+   * <p>Configured targets and aspects already depend on their package. If the package depends on
+   * {@link StarlarkBuiltinsValue}, a builtins change invalidates them through the package because
+   * {@link PackageoidValue} disables change pruning.
+   */
+  @Nullable
+  static StarlarkBuiltinsValue getBuiltinsForAnalysis(LookupEnvironment env, Label label)
+      throws InterruptedException {
+    var value = (PackageValue) env.getValue(label.getPackageIdentifier());
+    if (value == null) {
+      return null;
+    }
+    var builtins = value.builtins == null ? null : value.builtins.get();
+    if (builtins != null) {
+      return builtins;
+    }
+    return (StarlarkBuiltinsValue) env.getValue(StarlarkBuiltinsValue.key());
   }
 
   /**
