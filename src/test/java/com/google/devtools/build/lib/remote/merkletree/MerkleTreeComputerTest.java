@@ -722,6 +722,39 @@ public class MerkleTreeComputerTest {
         .isEqualTo(parent.equals(path.getParentDirectory()));
   }
 
+  @Test
+  public void stagedBasenamesMatchMappedAndDecodedPaths() throws Exception {
+    var root = ArtifactRoot.asSourceRoot(Root.fromPath(execRoot));
+    var metadata = new FakeActionInputFileCache();
+    var builder = new SpawnBuilder();
+    for (String name : ImmutableList.of(unicodeToInternal("café.h"), "\u00ff.h", "old.h")) {
+      var file =
+          ActionsTestUtil.createArtifactWithExecPath(root, PathFragment.create("inc/" + name));
+      file.getPath().getParentDirectory().createDirectoryAndParents();
+      FileSystemUtils.touchFile(file.getPath());
+      metadata.put(file, FileArtifactValue.createForTesting(file));
+      builder.withInputs(file);
+    }
+    var old = PathFragment.create("inc/old.h");
+    var spawn =
+        builder
+            .setPathMapper(path -> path.equals(old) ? PathFragment.create("inc/new.h") : path)
+            .build();
+
+    var upload =
+        (MerkleTree.Uploadable)
+            createMerkleTreeComputer(/* uploader= */ null)
+                .buildForSpawn(
+                    spawn,
+                    ImmutableSet.of(),
+                    /* scrubber= */ null,
+                    createSpawnExecutionContext(spawn, metadata),
+                    MerkleTreeComputer.BlobPolicy.KEEP);
+
+    assertThat(findDirectory(upload, "inc").getFilesList().stream().map(FileNode::getName))
+        .containsExactly("café.h", "\uFFFD.h", "new.h");
+  }
+
   private static final class DirectoryProvider extends TestParameterValuesProvider {
     @Override
     public ImmutableList<?> provideValues(Context context) {

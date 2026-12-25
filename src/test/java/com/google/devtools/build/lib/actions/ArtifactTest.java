@@ -140,6 +140,14 @@ public final class ArtifactTest {
   }
 
   @Test
+  public void retainsExecPathChecksIdentity() {
+    var artifact = ActionsTestUtil.createArtifact(rootDir, "dir/out");
+    var path = artifact.getExecPath();
+    assertThat(artifact.retainsExecPath(path)).isTrue();
+    assertThat(artifact.retainsExecPath(PathFragment.create(path.getPathString()))).isFalse();
+  }
+
+  @Test
   public void testGetFilename() throws Exception {
     ArtifactRoot root = ArtifactRoot.asSourceRoot(Root.fromPath(scratch.dir("/foo")));
     Artifact javaFile = ActionsTestUtil.createArtifact(root, scratch.file("/foo/Bar.java"));

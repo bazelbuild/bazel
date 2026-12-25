@@ -486,6 +486,15 @@ public abstract sealed class Artifact
     return execPath;
   }
 
+  /**
+   * Returns whether this artifact already holds the given {@link PathFragment} instance. Use only
+   * to decide whether sharing its bytes would retain additional memory.
+   */
+  @SuppressWarnings("ReferenceEquality")
+  public final boolean retainsExecPath(PathFragment candidate) {
+    return candidate == execPath;
+  }
+
   @Override
   public String getExecPathStringForStarlark(StarlarkSemantics semantics) {
     return PathMapper.loadFrom(semantics).getMappedExecPathString(this);
