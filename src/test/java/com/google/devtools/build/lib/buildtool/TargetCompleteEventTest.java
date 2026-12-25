@@ -178,6 +178,34 @@ public final class TargetCompleteEventTest extends BuildIntegrationTestCase {
   }
 
   @Test
+  public void transitiveSourceDigestChangesInIncrementalBuild() throws Exception {
+    write(
+        "foo/BUILD",
+        """
+        filegroup(name = "shared", srcs = glob(["data/*"]))
+        filegroup(name = "root", srcs = [":shared", "direct"])
+        """);
+    for (int i = 0; i < 128; i++) {
+      write("foo/data/" + i, "data");
+    }
+    write("foo/direct", "direct");
+    File bep = tmpFolder.newFile();
+    addOptions(
+        "--experimental_build_event_output_group_mode=default=named_set_of_files_only",
+        "--build_event_binary_file=" + bep.getAbsolutePath(),
+        "--bes_upload_mode=WAIT_FOR_UPLOAD_COMPLETE");
+
+    for (String contents : ImmutableList.of("initial", "updated file")) {
+      write("foo/data/0", contents);
+      buildTarget("//foo:root");
+      afterBuildCommand();
+      var source = findOutputFileInBEPStream(bep, "data/0");
+      assertThat(source).isNotNull();
+      assertDigest(contents + "\n", BaseEncoding.base16().lowerCase().decode(source.getDigest()));
+    }
+  }
+
+  @Test
   public void outputFile() throws Exception {
     write("foo/BUILD", "genrule(name = 'foobin', outs = ['out.txt'], cmd = 'echo -n Hello > $@')");
 

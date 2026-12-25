@@ -27,6 +27,7 @@ import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.skyframe.ActionExecutionValue.ActionTransformException;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
+import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.DoNotCall;
@@ -83,8 +84,12 @@ final class ActionExecutionState {
     this.state = Preconditions.checkNotNull(state);
   }
 
-  synchronized boolean isDone() {
-    return state.isDone();
+  /** Only the action that created a pending step may resume from its compute state. */
+  @Nullable
+  synchronized SkyKeyComputeState pendingStateFor(ActionLookupData requester) {
+    return actionLookupData.equals(requester) && state instanceof ActionStep step
+        ? step.computeState()
+        : null;
   }
 
   @Nullable
@@ -332,6 +337,8 @@ final class ActionExecutionState {
    * threads, as long as they do not overlap in time.
    */
   abstract static non-sealed class ActionStep implements ActionStepOrResult {
+    abstract SkyKeyComputeState computeState();
+
     @Override
     public final boolean isDone() {
       return false;

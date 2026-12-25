@@ -23,13 +23,17 @@ import static com.google.common.collect.Iterables.getOnlyElement;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeTrue;
 
+import com.google.devtools.build.lib.actions.ActionLookupData;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
 import com.google.devtools.build.lib.events.Event;
+import com.google.devtools.build.skyframe.NotifyingHelper.EventType;
 import java.io.IOException;
 import java.util.Iterator;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -132,6 +136,55 @@ public class KeepGoingTest extends BuildIntegrationTestCase {
    *                         Actual tests...                          *
    *                                                                  *
    ********************************************************************/
+
+  @Test
+  public void noKeepGoing_knownMissingSourceInNewBatch_doesNotScheduleProducer() throws Exception {
+    assertAbortsBeforeSchedulingProducer("missing input file '//foo:bad_source'");
+  }
+
+  @Test
+  public void noKeepGoing_knownSourceExceptionInNewBatch_doesNotScheduleProducer()
+      throws Exception {
+    assumeTrue(fileSystem.supportsSymbolicLinksNatively(getWorkspace().asFragment()));
+    createSymlink("bad_source", "foo/bad_source");
+    assertAbortsBeforeSchedulingProducer("Symlink cycle");
+  }
+
+  private void assertAbortsBeforeSchedulingProducer(String error) throws Exception {
+    write(
+        "foo/BUILD",
+        """
+        exports_files(["bad_source"])
+        filegroup(name = "bad", srcs = ["bad_source"])
+        filegroup(name = "shared", srcs = glob(["data/*"]) + ["bad_source"])
+        genrule(name = "producer", outs = ["out"], cmd = "touch $@")
+        filegroup(name = "root", srcs = [":shared", ":producer"])
+        """);
+    for (int i = 0; i < 128; i++) {
+      write("foo/data/" + i, "data");
+    }
+    // Evaluate the failing source without evaluating the batch containing it.
+    assertThrows(BuildFailedException.class, () -> buildTarget("//foo:bad"));
+    events.assertContainsError(error);
+    events.clear();
+
+    // Checking the genrule output can race Skyframe cancelling an already scheduled action.
+    var scheduled = new AtomicBoolean();
+    var producer = label("//foo:producer");
+    injectListenerAtStartOfNextBuild(
+        (key, type, order, context) -> {
+          if (type == EventType.CREATE_IF_ABSENT
+              && key instanceof ActionLookupData action
+              && producer.equals(action.getLabel())) {
+            scheduled.set(true);
+          }
+        });
+    addOptions("--nokeep_going");
+    assertThrows(BuildFailedException.class, () -> buildTarget("//foo:root"));
+
+    events.assertContainsError(error);
+    assertThat(scheduled.get()).isFalse();
+  }
 
   @Test
   public void testKeepGoingAfterCFails() throws Exception {

@@ -3524,6 +3524,69 @@ public class RewindingTestsHelper {
             + " foo/gen.out");
   }
 
+  public final void runDirtyRootSeesOutputRegeneratedByAnotherTarget() throws Exception {
+    // Keep the dirty root in the graph across commands so it can verify its old deps.
+    testCase.addOptions(
+        "--version_window_for_dirty_node_gc=1000", "--noexperimental_check_rewound_action_outputs");
+    testCase.write(
+        "foo/BUILD",
+        """
+        genrule(name = "gen", outs = ["lost.out"], cmd = "echo lost > $@")
+        genrule(name = "consumer", srcs = [":gen"], outs = ["copied"], cmd = "cp $< $@")
+        filegroup(name = "shared", srcs = [":gen"] + glob(["data/*"]))
+        filegroup(name = "root", srcs = [":shared", "marker"])
+        """);
+    Path target = testCase.write("foo/target", "same bytes");
+    Path alias = target.getParentDirectory().getChild("alias");
+    alias.createSymbolicLink(target);
+    Path marker = target.getParentDirectory().getChild("marker");
+    marker.createSymbolicLink(target);
+    for (int i = 0; i < 128; i++) {
+      testCase.write("foo/data/" + i, "data");
+    }
+    testCase.buildTarget("//foo:root");
+
+    // Simulate a second target losing a generated file, then a nondeterministic
+    // producer regenerating that file with different bytes.
+    addSpawnShim(
+        "Executing genrule //foo:consumer",
+        (spawn, context) -> createLostInputsExecException(spawn, context, "lost.out"));
+    addSpawnShim(
+        "Executing genrule //foo:gen",
+        (spawn, context) -> {
+          for (ActionInput output : spawn.getOutputFiles()) {
+            Path path = context.getExecRoot().getRelative(output.getExecPath());
+            path.getParentDirectory().createDirectoryAndParents();
+            writeContent(path, new byte[] {7, 8, 9});
+          }
+          return ExecResult.of(
+              new SpawnResult.Builder()
+                  .setStatus(SpawnResult.Status.SUCCESS)
+                  .setRunnerName("shim")
+                  .build());
+        });
+    // Retargeting the symlink dirties root, but that source artifact still has the
+    // same digest. Only the producer's new version requires root to be recomputed.
+    marker.delete();
+    marker.createSymbolicLink(alias);
+    testCase.buildTarget("//foo:consumer");
+    verifyAllSpawnShimsConsumed();
+
+    var events = recordTargetCompleteEvents();
+    Label root = Label.parseCanonical("//foo:root");
+    testCase.buildTarget("//foo:root");
+    var event = events.get(root);
+    assertThat(event).isNotNull();
+    Artifact lost =
+        event.getOutputGroup("default").getArtifacts().toList().stream()
+            .filter(a -> a.getFilename().equals("lost.out"))
+            .findFirst()
+            .orElseThrow();
+    assertThat(lost.getPath().getFileSize()).isEqualTo(3L);
+    assertThat(event.getCompletionContext().getFileArtifactValue(lost).getDigest())
+        .isEqualTo(lost.getPath().getDigest());
+  }
+
   public final void runTopLevelOutputRewound_regularFile() throws Exception {
     testCase.write(
         "foo/defs.bzl",

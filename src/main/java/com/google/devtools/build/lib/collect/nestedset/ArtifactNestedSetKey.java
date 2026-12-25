@@ -23,6 +23,7 @@ import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.skyframe.ExecutionPhaseSkyKey;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -35,15 +36,12 @@ import java.util.function.Consumer;
  * NestedSet} structure. This class is only declared in the {@code nestedset} package to give it
  * low-level access to the backing {@code Object[]}.
  *
- * <p>An {@link ArtifactNestedSetKey} must only be created from a {@link NestedSet} with multiple
- * elements. Singletons should be translated into a direct request for the corresponding {@link
- * Artifact#key}.
+ * <p>Each key represents multiple elements. A singleton should use {@link Artifact#key} directly.
  *
- * <p>Instances are compared using identity equality on the corresponding {@code Object[]} (note
- * that to save memory, this class does not retain a {@link NestedSet.Node}). This means that two
- * instances are not guaranteed to compare equal even if they contain the same set of artifacts.
+ * <p>Keys compare by identity of the backing array. Flat source batches compare by elements so
+ * targets with overlapping output groups can share a request for the same sources.
  */
-public final class ArtifactNestedSetKey implements ExecutionPhaseSkyKey {
+public sealed class ArtifactNestedSetKey implements ExecutionPhaseSkyKey {
 
   private static final SkyKeyInterner<ArtifactNestedSetKey> interner = SkyKey.newInterner();
 
@@ -64,6 +62,40 @@ public final class ArtifactNestedSetKey implements ExecutionPhaseSkyKey {
 
   private ArtifactNestedSetKey(Object[] children) {
     this.children = children;
+  }
+
+  /** The caller supplies an immutable, duplicate-free array of at least two sources. */
+  static ArtifactNestedSetKey forSourceBatch(Object[] sources) {
+    return interner.intern(new SourceBatch(sources));
+  }
+
+  /** Equal source lists from overlapping targets share one Skyframe node. */
+  private static final class SourceBatch extends ArtifactNestedSetKey {
+    private final int hash;
+
+    private SourceBatch(Object[] sources) {
+      super(sources);
+      hash = Arrays.hashCode(sources);
+    }
+
+    private Object[] sources() {
+      return super.children;
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      return obj instanceof SourceBatch batch && Arrays.equals(sources(), batch.sources());
+    }
+  }
+
+  @Override
+  public boolean canBeDeletedWhenUnreferenced() {
+    return true;
   }
 
   /**
@@ -228,6 +260,7 @@ public final class ArtifactNestedSetKey implements ExecutionPhaseSkyKey {
       return true;
     }
     return that instanceof ArtifactNestedSetKey artifactNestedSetKey
+        && getClass() == that.getClass()
         && children == artifactNestedSetKey.children;
   }
 

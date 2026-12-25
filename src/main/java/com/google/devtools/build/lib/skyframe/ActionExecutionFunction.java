@@ -69,6 +69,7 @@ import com.google.devtools.build.lib.collect.nestedset.ArtifactNestedSetKey;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
+import com.google.devtools.build.lib.collect.nestedset.SourceArtifactBatches;
 import com.google.devtools.build.lib.io.InconsistentFilesystemException;
 import com.google.devtools.build.lib.packages.BuildFileNotFoundException;
 import com.google.devtools.build.lib.profiler.Profiler;
@@ -271,24 +272,15 @@ public class ActionExecutionFunction implements SkyFunction {
     }
 
     InputDiscoveryState state;
-    if (action.discoversInputs()) {
+    if (previousExecution != null
+        && action.discoversInputs()
+        && previousExecution.pendingStateFor(actionLookupData)
+            instanceof InputDiscoveryState pending) {
+      // Skyframe may drop its compute state while reporting an input error or planning a rewind.
+      // The pending execution still owns the discovery state needed to resume.
+      state = pending;
+    } else if (action.discoversInputs()) {
       state = env.getState(InputDiscoveryState::new);
-      if (previousExecution != null
-          && !previousExecution.isDone()
-          && state.discoveredInputs == null) {
-        // This path is only reached when the previous execution failed with lost inputs and needed
-        // a Skyframe restart to prepare the rewind plan, since otherwise prepareForRewinding would
-        // have already cleaned up previousExecution. Because InputDiscoveryState is not guaranteed
-        // to survive Skyframe restarts and can be evicted from the compute state cache under memory
-        // pressure, clean up the stale ActionExecutionState so this evaluation re-runs
-        // checkInputs() and discoverInputs().
-        skyframeActionExecutor.prepareForRewinding(
-            actionLookupData,
-            action,
-            /* depsToRewind= */ ImmutableList.of(),
-            /* lostOwnOutputs= */ false);
-        previousExecution = null;
-      }
     } else {
       // Because this is a new state, all conditionals below about whether state has already done
       // something will return false, and so we will execute all necessary steps.
@@ -307,7 +299,7 @@ public class ActionExecutionFunction implements SkyFunction {
     }
 
     CheckInputResults checkedInputs = null;
-    NestedSet<Artifact> allInputs = state.allInputs.getAllInputs();
+    NestedSet<Artifact> allInputs = state.allInputs.artifacts();
 
     if (!state.actionInputsCollectedNotified) {
       ActionInputPrefetcher prefetcher = skyframeActionExecutor.getActionInputPrefetcher();
@@ -319,10 +311,15 @@ public class ActionExecutionFunction implements SkyFunction {
     }
 
     if (!state.hasArtifactData()) {
+      var sourceBatch = state.allInputs.sourceBatch();
+      if (sourceBatch != null && !requestSourceBatch(env, sourceBatch.key())) {
+        sourceBatch = null;
+      }
       ImmutableSet<SkyKey> inputDepKeys =
           getInputDepKeys(
               consumedArtifactsTrackerSupplier.get(),
               allInputs,
+              sourceBatch,
               action.getSchedulingDependencies(),
               state);
 
@@ -383,6 +380,7 @@ public class ActionExecutionFunction implements SkyFunction {
           getInputDepKeys(
               /* consumedArtifactsTracker= */ null,
               allInputs,
+              /* sourceBatch= */ null,
               action.getSchedulingDependencies(),
               /* state= */ null);
       ActionInputMap inputArtifactData = state.inputArtifactData;
@@ -483,9 +481,50 @@ public class ActionExecutionFunction implements SkyFunction {
     return result;
   }
 
+  private boolean requestSourceBatch(Environment env, @Nullable ArtifactNestedSetKey batch)
+      throws InterruptedException {
+    if (batch == null || env.inErrorBubbling()) {
+      return false;
+    }
+    try {
+      SkyValue value = env.getValueOrThrow(batch, ArtifactNestedSetEvalException.class);
+      if (value == ArtifactNestedSetValue.SOME_MISSING) {
+        return false;
+      }
+      if (value == null
+          && ArtifactNestedSetFunction.hasKnownSourceError(
+              batch.expandToArtifacts(), evaluator.get())) {
+        // Report the source error before Skyframe schedules any pending producers.
+        return false;
+      }
+      return true;
+    } catch (ArtifactNestedSetEvalException e) {
+      // Let checkInputs distinguish missing mandatory sources from stale action cache entries.
+      return false;
+    }
+  }
+
+  private boolean readBatchedSources(
+      Environment env, InputDiscoveryState state, Collection<Artifact> inputs)
+      throws InterruptedException {
+    if (!requestSourceBatch(env, SourceArtifactBatches.batch(inputs))) {
+      return false;
+    }
+    if (!env.valuesMissing()) {
+      var metadata = state.getOrCreateLateDiscoveredInputArtifactData(inputs.size());
+      MemoizingEvaluator sources = evaluator.get();
+      for (Artifact input : inputs) {
+        // The batch has completed successfully and sources cannot be rewound.
+        addDiscoveredInputToMap(metadata, input, checkNotNull(sources.getExistingValue(input)));
+      }
+    }
+    return true;
+  }
+
   private static ImmutableSet<SkyKey> getInputDepKeys(
       @Nullable ConsumedArtifactsTracker consumedArtifactsTracker,
       NestedSet<Artifact> allInputs,
+      @Nullable BatchedSources sourceBatch,
       NestedSet<Artifact> schedulingDependencies,
       @Nullable // may be null if consumedArtifactsTracker is null
           InputDiscoveryState state) {
@@ -500,18 +539,21 @@ public class ActionExecutionFunction implements SkyFunction {
       state.checkedForConsumedArtifactRegistration = true;
     }
 
-    // We "unwrap" the NestedSet and evaluate the first layer of direct Artifacts here in order to
-    // save memory:
-    // - This top layer costs 1 extra ArtifactNestedSetKey node.
-    // - It's uncommon that 2 actions share the exact same set of inputs
-    //   => the top layer offers little in terms of reusability.
+    // Keep direct dependencies on shared child depsets. Only batch the action's direct sources.
+    if (sourceBatch != null) {
+      result.add(sourceBatch.key());
+    }
     ArtifactNestedSetKey.visitDirectDeps(
         allInputs,
         leaf -> {
           if (registerConsumed) {
             consumedArtifactsTracker.registerConsumedArtifact(leaf);
           }
-          result.add(Artifact.key(leaf));
+          if (sourceBatch == null
+              || !leaf.isSourceArtifact()
+              || leaf.equals(sourceBatch.declared())) {
+            result.add(Artifact.key(leaf));
+          }
         },
         result::add);
 
@@ -633,7 +675,13 @@ public class ActionExecutionFunction implements SkyFunction {
   private AllInputs collectInputs(Action action, Environment env)
       throws InterruptedException, AlreadyReportedActionExecutionException {
     if (action.inputsKnown()) {
-      return new AllInputs(action.getInputs());
+      NestedSet<Artifact> inputs = action.getInputs();
+      return new AllInputs(
+          inputs,
+          /* cachedInputs= */ null,
+          action.discoversInputs()
+              ? BatchedSources.create(inputs, action.getMandatoryInputs())
+              : null);
     }
 
     checkState(action.discoversInputs(), action);
@@ -649,34 +697,32 @@ public class ActionExecutionFunction implements SkyFunction {
     // the full set of original inputs. We'll request them later on if there is no action cache hit.
     NestedSet<Artifact> allKnownInputs =
         action.prunedInputs() ? NestedSetBuilder.emptySet(Order.STABLE_ORDER) : action.getInputs();
-    return new AllInputs(allKnownInputs, cachedInputs);
+    if (cachedInputs.directInputs().isEmpty()) {
+      return new AllInputs(allKnownInputs, cachedInputs, /* sourceBatch= */ null);
+    }
+    var inputs =
+        NestedSetBuilder.<Artifact>stableOrder()
+            .addTransitive(allKnownInputs)
+            .addAll(cachedInputs.directInputs())
+            .build();
+    return new AllInputs(inputs, cachedInputs, BatchedSources.create(inputs, allKnownInputs));
   }
 
-  static class AllInputs {
-    final NestedSet<Artifact> defaultInputs;
-    @Nullable final CachedInputs cachedInputs;
-
-    AllInputs(NestedSet<Artifact> defaultInputs) {
-      this.defaultInputs = checkNotNull(defaultInputs);
-      this.cachedInputs = null;
+  private record BatchedSources(ArtifactNestedSetKey key, @Nullable Artifact declared) {
+    @Nullable
+    static BatchedSources create(NestedSet<Artifact> inputs, NestedSet<Artifact> declaredInputs) {
+      // NestedSetBuilder hoists a singleton child. Keep it as a direct dependency so actions
+      // compiling different sources can still share a batch for their headers.
+      var declared = declaredInputs.isSingleton() ? declaredInputs.getSingleton() : null;
+      var key = SourceArtifactBatches.batchDirectInputs(inputs, declared);
+      return key == null ? null : new BatchedSources(key, declared);
     }
+  }
 
-    AllInputs(NestedSet<Artifact> defaultInputs, CachedInputs cachedInputs) {
-      this.defaultInputs = checkNotNull(defaultInputs);
-      this.cachedInputs = checkNotNull(cachedInputs);
-    }
-
-    /** Compute the inputs to request directly from Skyframe. */
-    NestedSet<Artifact> getAllInputs() {
-      if (cachedInputs == null || cachedInputs.directInputs().isEmpty()) {
-        return defaultInputs;
-      }
-      return NestedSetBuilder.<Artifact>newBuilder(Order.STABLE_ORDER)
-          .addTransitive(defaultInputs)
-          .addAll(cachedInputs.directInputs())
-          .build();
-    }
-
+  private record AllInputs(
+      NestedSet<Artifact> artifacts,
+      @Nullable CachedInputs cachedInputs,
+      @Nullable BatchedSources sourceBatch) {
     ImmutableList<Artifact> getActionCacheSchedulingDepInputs() {
       return cachedInputs == null ? ImmutableList.of() : cachedInputs.schedulingDepInputs();
     }
@@ -834,7 +880,7 @@ public class ActionExecutionFunction implements SkyFunction {
               outputMetadataStore,
               pathResolver,
               actionStartTime,
-              state.allInputs.cachedInputs,
+              state.allInputs.cachedInputs(),
               clientEnv,
               previousOutputs);
       if (state.token == null) {
@@ -924,6 +970,11 @@ public class ActionExecutionFunction implements SkyFunction {
     }
 
     @Override
+    public InputDiscoveryState computeState() {
+      return state;
+    }
+
+    @Override
     public void run(
         Environment env,
         Action action,
@@ -994,7 +1045,8 @@ public class ActionExecutionFunction implements SkyFunction {
           unknownLeaves.add(input);
         }
       }
-      if (unknownLeaves.isEmpty()) {
+      if (unknownLeaves.isEmpty()
+          || (afterExecution && readBatchedSources(env, state, unknownLeaves))) {
         return;
       }
       ActionInputMap inputData =
@@ -1068,6 +1120,13 @@ public class ActionExecutionFunction implements SkyFunction {
               }
             }
           });
+    }
+
+    // After execution all new requests are for directUnknownLeaves. The scheduling dependencies
+    // have already been requested, and other depsets have been expanded to their unknown leaves.
+    if (afterExecution && readBatchedSources(env, state, directUnknownLeaves)) {
+      keysToRequest.clear();
+      directUnknownLeaves.clear();
     }
 
     if (keysToRequest.isEmpty() && nonLeafKeys.isEmpty()) {

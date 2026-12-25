@@ -78,6 +78,7 @@ java_library(
     name = "artifact_nested_set_key",
     srcs = [
         "ArtifactNestedSetKey.java",
+        "SourceArtifactBatches.java",
     ],
     deps = [
         ":nestedset",
@@ -89,6 +90,7 @@ java_library(
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:graph",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
