@@ -62,6 +62,7 @@ import net.starlark.java.eval.Printer;
 import net.starlark.java.eval.Sequence;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkCallable;
+import net.starlark.java.eval.StarlarkFunction;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.syntax.Location;
@@ -396,6 +397,19 @@ public abstract sealed class StarlarkDefinedConfigTransition implements Configur
       this.semantics = semantics;
       this.repoMapping = repoMapping;
       this.hashCode = HashCodes.hashObjects(getInputs(), getOutputs(), impl);
+    }
+
+    /** The second formal receives the attribute struct. Null means the whole struct is needed. */
+    @Nullable
+    public ImmutableList<String> getAttributeFields() {
+      if (impl instanceof StarlarkFunction fn
+          && fn.getNumOrdinaryParameters() == 2
+          && fn.getNumKeywordOnlyParameters() == 0
+          && !fn.hasVarargs()
+          && !fn.hasKwargs()) {
+        return fn.getParameterFields(1);
+      }
+      return null;
     }
 
     @Override
