@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.remote.zstd;
 
+import com.github.luben.zstd.RecyclingBufferPool;
 import com.github.luben.zstd.ZstdOutputStreamNoFinalizer;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -33,7 +34,7 @@ public class ZstdCompressingInputStream extends InputStream {
 
   public ZstdCompressingInputStream(InputStream in) throws IOException {
     this.in = Objects.requireNonNull(in);
-    zos = new ZstdOutputStreamNoFinalizer(compressed);
+    zos = new ZstdOutputStreamNoFinalizer(compressed, RecyclingBufferPool.INSTANCE);
   }
 
   private void reFill() throws IOException {

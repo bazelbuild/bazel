@@ -574,7 +574,11 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
               public void onNext(ReadResponse readResponse) {
                 ByteString data = readResponse.getData();
                 try {
-                  data.writeTo(out);
+                  if (out instanceof ZstdDecompressingOutputStream decoder) {
+                    decoder.writeFrom(data.newInput());
+                  } else {
+                    data.writeTo(out);
+                  }
                 } catch (IOException e) {
                   // The output stream either refused to accept more bytes than expected for the
                   // digest or was closed due to cancellation (e.g. dynamic execution choosing the

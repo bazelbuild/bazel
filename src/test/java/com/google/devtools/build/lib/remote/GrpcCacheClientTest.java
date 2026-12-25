@@ -1596,6 +1596,8 @@ public class GrpcCacheClientTest {
                 ReadResponse.newBuilder()
                     .setData(ByteString.copyFrom(Arrays.copyOf(bytes, bytes.length / 3)))
                     .build());
+            // An empty response is a keepalive and can arrive in the middle of a zstd frame.
+            responseObserver.onNext(ReadResponse.getDefaultInstance());
             responseObserver.onNext(
                 ReadResponse.newBuilder()
                     .setData(
