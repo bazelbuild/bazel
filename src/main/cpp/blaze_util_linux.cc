@@ -310,6 +310,10 @@ bool VerifyServerProcess(int pid, const blaze_util::Path &output_base) {
   return !file_present || recorded_start_time == start_time;
 }
 
+// Not supported. VerifyServerProcess also returns false if the PID now belongs
+// to another process, whose group must not be killed.
+void KillProcessesLeftByServer(int /*pid*/) {}
+
 // Not supported.
 void ExcludePathFromBackup(const blaze_util::Path &path) {}
 
