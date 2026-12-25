@@ -181,30 +181,26 @@ public final class RequiredFragmentsUtil {
       Iterable<ConfiguredTarget> prerequisites,
       @Nullable ToolchainCollection<?> toolchainContexts,
       @Nullable StarlarkAttributeTransitionProvider starlarkExecTransition) {
-    IncludeConfigFragmentsEnum mode = getRequiredFragmentsMode(configuration);
-    if (mode == IncludeConfigFragmentsEnum.OFF) {
+    var requiredFragments =
+        collectBaseRuleRequirements(
+            target,
+            configuration,
+            universallyRequiredFragments,
+            configConditions,
+            prerequisites,
+            toolchainContexts);
+    if (requiredFragments == null) {
       return null;
     }
     RuleClass ruleClass = target.getRuleClassObject();
     ConfiguredAttributeMapper attributes =
         ConfiguredAttributeMapper.of(target, configConditions.asProviders(), configuration);
-    RequiredConfigFragmentsProvider.Builder requiredFragments =
-        getRequiredFragments(
-            mode,
-            configuration,
-            universallyRequiredFragments,
-            ruleClass.getConfigurationFragmentPolicy(),
-            configConditions,
-            prerequisites,
-            toolchainContexts);
     if (!ruleClass.isStarlark()) {
       ruleClass
           .getConfiguredTargetFactory(RuleConfiguredTargetFactory.class)
           .addRuleImplSpecificRequiredConfigFragments(requiredFragments, attributes, configuration);
     }
-    addRequiredFragmentsFromRuleTransitions(
-        configConditions,
-        configuration.checksum(),
+    addRequiredFragmentsFromAttributeTransitions(
         requiredFragments,
         target,
         attributes,
@@ -357,28 +353,75 @@ public final class RequiredFragmentsUtil {
   }
 
   /**
-   * Adds required fragments from transitions "attached" to a target.
+   * Returns the requirements known when analysis stops at the target's compatibility check. Its
+   * toolchains and attribute transitions have not been evaluated.
+   */
+  @Nullable
+  public static RequiredConfigFragmentsProvider getDirectIncompatibilityFragmentsIfEnabled(
+      Rule target,
+      BuildConfigurationValue configuration,
+      FragmentClassSet universalFragments,
+      ConfigConditions configConditions,
+      Iterable<ConfiguredTarget> compatibilityDeps) {
+    var fragments =
+        collectBaseRuleRequirements(
+            target,
+            configuration,
+            universalFragments,
+            configConditions,
+            compatibilityDeps,
+            /* toolchainContexts= */ null);
+    if (fragments == null) {
+      return null;
+    }
+    addCustomExecScopeFlags(fragments, configuration);
+    return fragments.build();
+  }
+
+  @Nullable
+  private static RequiredConfigFragmentsProvider.Builder collectBaseRuleRequirements(
+      Rule target,
+      BuildConfigurationValue configuration,
+      FragmentClassSet universallyRequiredFragments,
+      ConfigConditions configConditions,
+      Iterable<ConfiguredTarget> prerequisites,
+      @Nullable ToolchainCollection<?> toolchainContexts) {
+    IncludeConfigFragmentsEnum mode = getRequiredFragmentsMode(configuration);
+    if (mode == IncludeConfigFragmentsEnum.OFF) {
+      return null;
+    }
+    RuleClass ruleClass = target.getRuleClassObject();
+    RequiredConfigFragmentsProvider.Builder requiredFragments =
+        getRequiredFragments(
+            mode,
+            configuration,
+            universallyRequiredFragments,
+            ruleClass.getConfigurationFragmentPolicy(),
+            configConditions,
+            prerequisites,
+            toolchainContexts);
+    ruleClass
+        .getTransitionFactory()
+        .create(
+            RuleTransitionData.create(
+                target, configConditions.asProviders(), configuration.checksum()))
+        .addRequiredFragments(requiredFragments, configuration.getBuildOptionDetails());
+    return requiredFragments;
+  }
+
+  /**
+   * Adds the requirements of transitions on this rule's attributes.
    *
-   * <p>"Attached" means the transition is attached to the target itself or one of its attributes.
-   *
-   * <p>These are the transitions required for a target to successfully analyze. Technically,
-   * transitions attached to the target are evaluated during its parent's analysis, which is where
-   * the configuration for the child is determined. We still consider these the child's requirements
+   * <p>If an attribute points to a rule whose incoming transition depends on an option, {@link
+   * #collectBaseRuleRequirements} includes that option in the required fragments for the child
    * because the child's properties determine that dependency.
    */
-  private static void addRequiredFragmentsFromRuleTransitions(
-      ConfigConditions configConditions,
-      String configHash,
+  private static void addRequiredFragmentsFromAttributeTransitions(
       RequiredConfigFragmentsProvider.Builder requiredFragments,
       Rule target,
       ConfiguredAttributeMapper attributeMap,
       BuildOptionDetails optionDetails,
       @Nullable StarlarkAttributeTransitionProvider starlarkExecTransition) {
-    target
-        .getRuleClassObject()
-        .getTransitionFactory()
-        .create(RuleTransitionData.create(target, configConditions.asProviders(), configHash))
-        .addRequiredFragments(requiredFragments, optionDetails);
     // We don't set the execution platform in this data because a) that doesn't affect which
     // fragments are required and b) it's one less parameter we have to pass to
     // RequiredFragmenstUtil's public interface.
