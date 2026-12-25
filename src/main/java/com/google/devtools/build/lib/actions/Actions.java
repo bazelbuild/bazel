@@ -332,6 +332,23 @@ public final class Actions {
     }
   }
 
+  /**
+   * Shares equal relative output names between two configurations of a rule. Comparing outputs in
+   * registration order avoids hashing each path. A change in order can leave names unshared.
+   */
+  public static void shareRelativeOutputNames(
+      ImmutableList<ActionAnalysisMetadata> sample, ImmutableList<ActionAnalysisMetadata> actions) {
+    for (int i = 0; i < Math.min(sample.size(), actions.size()); i++) {
+      var previous = sample.get(i).getOutputs().iterator();
+      for (Artifact output : actions.get(i).getOutputs()) {
+        if (!previous.hasNext()) {
+          break;
+        }
+        output.shareRelativeNameIfEqual(previous.next());
+      }
+    }
+  }
+
   private static final Comparator<Artifact> EXEC_PATH_PREFIX_COMPARATOR =
       comparing(Artifact::getExecPath, PathFragment.HIERARCHICAL_COMPARATOR);
 

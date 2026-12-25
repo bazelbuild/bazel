@@ -637,8 +637,23 @@ public abstract sealed class Artifact
       return full;
     }
     // Preserve the same path instance for all readers, including the execution interner.
-    Object previous = PATH.compareAndExchange(this, current, full);
-    return previous instanceof PathFragment existing ? existing : full;
+    while (!PATH.compareAndSet(this, current, full)) {
+      // A configuration sharing this output's name can replace one String with an equal String.
+      current = execPath;
+      if (current instanceof PathFragment existing) {
+        return existing;
+      }
+    }
+    return full;
+  }
+
+  final void shareRelativeNameIfEqual(Artifact other) {
+    if (execPath instanceof String name
+        && other.execPath instanceof String shared
+        && name.equals(shared)) {
+      // Leave any full path that a concurrent getExecPath() has already cached.
+      PATH.compareAndSet(this, name, shared);
+    }
   }
 
   @Override
