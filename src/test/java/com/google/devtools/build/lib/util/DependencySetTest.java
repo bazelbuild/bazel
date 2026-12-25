@@ -13,20 +13,21 @@
 // limitations under the License.
 package com.google.devtools.build.lib.util;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.Sets;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.IOException;
 import java.nio.charset.Charset;
+import java.util.Arrays;
 import java.util.Collection;
-import java.util.Set;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -39,7 +40,11 @@ public class DependencySetTest {
   private Path root = scratch.resolve("/");
 
   private DependencySet newDependencySet() {
-    return new DependencySet(root);
+    return DependencySet.forHostOs(root);
+  }
+
+  private static ImmutableList<PathFragment> fragments(Path... paths) {
+    return Arrays.stream(paths).map(Path::asFragment).collect(toImmutableList());
   }
 
   @Test
@@ -52,7 +57,7 @@ public class DependencySetTest {
         " " + file1 + " \\",
         " " + file2 + " ");
     DependencySet depset = newDependencySet().read(dotd);
-    assertThat(depset.getDependencies()).containsExactlyElementsIn(Sets.newHashSet(file1, file2));
+    assertThat(depset.getDependencies()).containsExactlyElementsIn(fragments(file1, file2));
     assertThat(filename).isEqualTo(depset.getOutputFileName());
   }
 
@@ -66,7 +71,7 @@ public class DependencySetTest {
         " " + file1 + " \\\r",
         " " + file2 + " ");
     DependencySet depset = newDependencySet().read(dotd);
-    assertThat(depset.getDependencies()).containsExactlyElementsIn(Sets.newHashSet(file1, file2));
+    assertThat(depset.getDependencies()).containsExactlyElementsIn(fragments(file1, file2));
     assertThat(filename).isEqualTo(depset.getOutputFileName());
   }
 
@@ -78,7 +83,7 @@ public class DependencySetTest {
     Path dotd =
         scratch.file("/tmp/foo.d", filename + ": \\\r " + file1 + " \\\r " + file2 + " ");
     DependencySet depset = newDependencySet().read(dotd);
-    assertThat(depset.getDependencies()).containsExactlyElementsIn(Sets.newHashSet(file1, file2));
+    assertThat(depset.getDependencies()).containsExactlyElementsIn(fragments(file1, file2));
     assertThat(filename).isEqualTo(depset.getOutputFileName());
   }
 
@@ -92,7 +97,7 @@ public class DependencySetTest {
             "/tmp/foo.d",
             "\r\n" + filename + ": \\\r\n " + file1 + " \\\r\n " + file2 + " ");
     DependencySet depset = newDependencySet().read(dotd);
-    assertThat(depset.getDependencies()).containsExactlyElementsIn(Sets.newHashSet(file1, file2));
+    assertThat(depset.getDependencies()).containsExactlyElementsIn(fragments(file1, file2));
     assertThat(filename).isEqualTo(depset.getOutputFileName());
   }
 
@@ -109,7 +114,7 @@ public class DependencySetTest {
         " " + file3 + " " + file4);
     DependencySet depset = newDependencySet().read(dotd);
     assertThat(depset.getDependencies())
-        .containsExactlyElementsIn(Sets.newHashSet(file1, file2, file3, file4));
+        .containsExactlyElementsIn(fragments(file1, file2, file3, file4));
     assertThat(filename).isEqualTo(depset.getOutputFileName());
   }
 
@@ -123,7 +128,7 @@ public class DependencySetTest {
         " " + file1.relativeTo(root) + " \\",
         " " + file2.relativeTo(root) + " ");
     DependencySet depset = newDependencySet().read(dotd);
-    assertThat(depset.getDependencies()).containsExactlyElementsIn(Sets.newHashSet(file1, file2));
+    assertThat(depset.getDependencies()).containsExactlyElementsIn(fragments(file1, file2));
     assertThat(filename).isEqualTo(depset.getOutputFileName());
   }
 
@@ -137,8 +142,8 @@ public class DependencySetTest {
             " /usr/local/blah/blah/hel$$$$lo.h \\",
             " /usr/local/blah/$$blah/hello.h");
 
-    Set<Path> expected =
-        Sets.newHashSet(
+    ImmutableList<PathFragment> expected =
+        fragments(
             fileSystem.getPath("/usr/local/blah/$blah/$hello.cc"),
             fileSystem.getPath("/usr/local/blah/blah/hel$$lo.h"),
             fileSystem.getPath("/usr/local/blah/$blah/hello.h"));
@@ -150,7 +155,7 @@ public class DependencySetTest {
   public void dotDParser_emptyFile() throws Exception {
     Path dotd = scratch.file("/tmp/empty.d");
     DependencySet depset = newDependencySet().read(dotd);
-    Collection<Path> headers = depset.getDependencies();
+    Collection<PathFragment> headers = depset.getDependencies();
     if (!headers.isEmpty()) {
       fail("Not empty: " + headers.size() + " " + headers);
     }
@@ -167,7 +172,7 @@ public class DependencySetTest {
         "hello2.o: \\",
         " " + file2);
     assertThat(newDependencySet().read(dotd).getDependencies())
-        .containsExactlyElementsIn(Sets.newHashSet(file1, file2));
+        .containsExactlyElementsIn(fragments(file1, file2));
   }
 
   /*
@@ -190,7 +195,7 @@ public class DependencySetTest {
         " " + file1 + " \\",
         " " + file3 + " ");
     assertThat(newDependencySet().read(dotd).getDependencies())
-        .containsExactly(file1, file1, file2, file3);
+        .containsExactlyElementsIn(fragments(file1, file1, file2, file3));
   }
 
   @Test
@@ -216,7 +221,7 @@ public class DependencySetTest {
         " " + file1 + " \\",
         " " + file2 + " ");
     DependencySet depset = newDependencySet().read(dotd);
-    assertThat(depset.getDependencies()).containsExactlyElementsIn(Sets.newHashSet(file1, file2));
+    assertThat(depset.getDependencies()).containsExactlyElementsIn(fragments(file1, file2));
     assertThat(filename).isEqualTo(depset.getOutputFileName());
   }
 
@@ -234,6 +239,54 @@ public class DependencySetTest {
         " " + file2 + " ");
     DependencySet depset = newDependencySet().read(dotd);
     assertThat(depset.getDependencies()).isEmpty();
+  }
+
+  @Test
+  public void dotDParser_windowsExecOnNonWindowsHost() throws Exception {
+    Path dotd =
+        scratch.file(
+            "/tmp/foo.d",
+            "bazel-out/hello-lib/cpp/hello-lib.o: \\",
+            " cpp/hello-lib.cc cpp\\hello-lib.h c:\\mingw\\include\\stdio.h \\",
+            " C:\\Program\\ Files\\ (x86)\\LLVM\\bin\\..\\lib\\stddef.h \\",
+            " /c/msys/include/stdarg.h");
+
+    assertThat(new DependencySet(root, OS.WINDOWS).read(dotd).getDependencies())
+        .containsExactly(
+            root.getRelative("cpp/hello-lib.cc").asFragment(),
+            root.getRelative("cpp/hello-lib.h").asFragment(),
+            PathFragment.createForOs("C:/mingw/include/stdio.h", OS.WINDOWS),
+            PathFragment.createForOs("C:/Program Files (x86)/LLVM/lib/stddef.h", OS.WINDOWS),
+            PathFragment.createForOs("C:/msys/include/stdarg.h", OS.WINDOWS));
+  }
+
+  @Test
+  public void dotDParser_windowsExecMapsRemoteExecRootToLocal() throws Exception {
+    Path execRoot = scratch.resolve("/local/execroot/_main");
+    Path dotd =
+        scratch.file(
+            "/tmp/foo.d",
+            "foo.o: \\",
+            " D:\\remote\\execroot\\_main\\pkg\\foo.h");
+
+    assertThat(new DependencySet(execRoot, OS.WINDOWS).read(dotd).getDependencies())
+        .containsExactly(execRoot.getRelative("pkg/foo.h").asFragment());
+  }
+
+  @Test
+  public void dotDParser_windowsExecKeepsUnixRootedPathsWithoutUnixRoot() throws Exception {
+    Path dotd = scratch.file("/tmp/foo.d", "foo.o: \\", " /mingw/include/stdio.h");
+
+    assertThat(new DependencySet(root, OS.WINDOWS).read(dotd).getDependencies())
+        .containsExactly(PathFragment.createForOs("/mingw/include/stdio.h", OS.WINDOWS));
+  }
+
+  @Test
+  public void dotDParser_nonWindowsExecTakesBackslashesLiterally() throws Exception {
+    Path dotd = scratch.file("/tmp/foo.d", "foo.o: \\", " /c/pkg\\foo.h");
+
+    assertThat(new DependencySet(root, OS.LINUX).read(dotd).getDependencies())
+        .containsExactly(fileSystem.getPath("/c/pkg\\foo.h").asFragment());
   }
 
   @Test

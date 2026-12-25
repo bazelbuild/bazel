@@ -3511,6 +3511,46 @@ public final class CppCompileActionTest extends BuildViewTestCase {
   }
 
   @Test
+  public void testPermittedSystemIncludePrefixesUseExecOsPathSemantics() throws Exception {
+    AnalysisMock.get()
+        .ccSupport()
+        .setupCcToolchainConfig(
+            mockToolsConfig,
+            CcToolchainConfig.builder()
+                .withFeatures(CppRuleClasses.SUPPORTS_PIC)
+                .withCxxBuiltinIncludeDirectories(
+                    "/opt/sysroot/include",
+                    "C:/VS/include",
+                    "C:\\\\Windows Kits\\\\ucrt",
+                    "%workspace%/relative/dir"));
+    useConfiguration();
+
+    scratch.file(
+        "test/BUILD",
+        "load('@rules_cc//cc:cc_library.bzl', 'cc_library')",
+        "cc_library(name = 'test', srcs = ['test.cc'])");
+    CppCompileAction compileAction = findAction("//test:test", "test.pic.o");
+
+    ImmutableList<PathFragment> windowsPrefixes =
+        compileAction.getPermittedSystemIncludePrefixes(OS.WINDOWS);
+    assertThat(windowsPrefixes)
+        .containsAtLeast(
+            PathFragment.createForOs("C:/VS/include", OS.WINDOWS),
+            PathFragment.createForOs("C:/Windows Kits/ucrt", OS.WINDOWS));
+    assertThat(windowsPrefixes)
+        .doesNotContain(PathFragment.createForOs("relative/dir", OS.WINDOWS));
+
+    ImmutableList<PathFragment> linuxPrefixes =
+        compileAction.getPermittedSystemIncludePrefixes(OS.LINUX);
+    assertThat(linuxPrefixes).contains(PathFragment.createForOs("/opt/sysroot/include", OS.LINUX));
+    assertThat(linuxPrefixes)
+        .containsNoneOf(
+            PathFragment.createForOs("C:/VS/include", OS.LINUX),
+            PathFragment.createForOs("C:\\Windows Kits\\ucrt", OS.LINUX),
+            PathFragment.createForOs("relative/dir", OS.LINUX));
+  }
+
+  @Test
   public void testVerificationDoesNotIncludeBuiltinDirs() throws Exception {
     AnalysisMock.get()
         .ccSupport()
