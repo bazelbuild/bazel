@@ -659,7 +659,9 @@ public final class RecursiveFilesystemTraversalFunction implements SkyFunction {
               traversal.root().asRootedPath(),
               rootInfo.unresolvedSymlinkTarget,
               hashDirectorySymlink(children, rootInfo.metadata));
-      paths = NestedSetBuilder.<ResolvedFile>stableOrder().addTransitive(children).add(root);
+      // Reusing the builder keeps the result shallowly equal to its previous value if no
+      // subdirectory changed.
+      paths.add(root);
     } else {
       root = ResolvedFileFactory.directory(rootInfo.realPath);
       if (traversal.emitEmptyDirectoryNodes() && paths.isEmpty()) {

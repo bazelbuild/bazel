@@ -136,6 +136,28 @@ public final class SourceDirectoryIntegrationTest extends BuildIntegrationTestCa
   }
 
   @Test
+  public void fileTouchedBehindDirectorySymlink_onlyRetraversesSymlink() throws Exception {
+    Path linkedDir = getWorkspace().getRelative("foo/linked_dir");
+    linkedDir.createDirectory();
+    writeIsoLatin1(linkedDir.getRelative("file1"), "content");
+    writeIsoLatin1(linkedDir.getRelative("file2"), "other content");
+    sourceDir
+        .getRelative("subdir/link")
+        .createSymbolicLink(PathFragment.create("../../linked_dir"));
+    assertInvalidatedByBuild();
+    events.collector().clear();
+
+    var stats = new EvaluationStatsCollector();
+    getRuntimeWrapper().registerSubscriber(stats);
+    touchFile(linkedDir.getRelative("file1"));
+    assertNotInvalidatedByBuild();
+
+    assertThat(stats.last.evaluated())
+        .containsEntry(SkyFunctions.RECURSIVE_FILESYSTEM_TRAVERSAL, 1);
+    assertThat(stats.last.evaluated()).doesNotContainKey(Artifact.ARTIFACT);
+  }
+
+  @Test
   public void nestedDirTouched_doesNotInvalidateAction() throws Exception {
     sourceDir.getRelative("subdir/nested").setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
     assertNotInvalidatedByBuild();
