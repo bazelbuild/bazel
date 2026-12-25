@@ -17,6 +17,7 @@ package net.starlark.java.eval;
 import com.google.common.collect.ImmutableCollection;
 import com.google.common.collect.ImmutableMap;
 import javax.annotation.Nullable;
+import net.starlark.java.syntax.DotExpression;
 import net.starlark.java.syntax.StarlarkType;
 import net.starlark.java.syntax.Types;
 
@@ -51,6 +52,12 @@ public interface Structure extends StarlarkValue {
   @Nullable
   default Object getValue(StarlarkSemantics semantics, String name) throws EvalException {
     return this.getValue(name);
+  }
+
+  /** Field access from a static dot expression, with the same semantics as getValue. */
+  @Nullable
+  default Object getValueAtDot(StarlarkSemantics semantics, DotExpression dot) throws EvalException {
+    return getValue(semantics, dot.getField().getName());
   }
 
   /**
