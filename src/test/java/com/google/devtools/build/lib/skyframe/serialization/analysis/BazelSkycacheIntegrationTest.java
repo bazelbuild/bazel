@@ -23,6 +23,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.google.common.collect.Iterables;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.ActionLookupData;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
@@ -164,6 +165,36 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
   @Override
   protected BlazeRuntime.Builder getRuntimeBuilder() throws Exception {
     return super.getRuntimeBuilder().addBlazeModule(new ModuleWithOverrides());
+  }
+
+  private void writeExternalAssets() throws Exception {
+    write(
+        "MODULE.bazel",
+        "bazel_dep(name = 'assets')",
+        "local_path_override(module_name = 'assets', path = 'assets')");
+    write("assets/MODULE.bazel", "module(name = 'assets')");
+    write("assets/BUILD", "exports_files(['data'])");
+    write("assets/data", "contents");
+    write("pkg/BUILD", "filegroup(name = 'assets', srcs = ['@assets//:data'])");
+  }
+
+  @Test
+  public void cachedExternalArtifact_pointsIntoReaderOutputBase() throws Exception {
+    writeExternalAssets();
+    addOptions("--nobuild", "--noexperimental_merged_skyframe_analysis_execution");
+    assertUploadSuccess("//pkg:assets");
+
+    outputBaseName = "readerOutputBase";
+    reinitializeAndPreserveOptions();
+    writeExternalAssets();
+    assertDownloadSuccess("//pkg:assets");
+
+    var hits = getSkycacheListener().getCacheHits();
+    assertThat(getLabels(filterKeys(hits, ConfiguredTargetKey.class)))
+        .contains(parseCanonicalUnchecked("//pkg:assets"));
+    var target = Iterables.getOnlyElement(getBuildResultListener().getAnalyzedTargets());
+    var artifact = Iterables.getOnlyElement(getFilesToBuild(target).toList());
+    assertThat(artifact.getPath()).isEqualTo(outputBase.getRelative("external/assets+/data"));
   }
 
   @Test

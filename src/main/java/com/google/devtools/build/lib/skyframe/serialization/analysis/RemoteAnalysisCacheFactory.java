@@ -315,25 +315,36 @@ public final class RemoteAnalysisCacheFactory {
       BlazeDirectories directories,
       BuildOptions topLevelOptions,
       SettablePlatformConfigurationProvider platformConfigurationProvider) {
-    var roots = ImmutableList.<Root>builder().add(Root.fromPath(directories.getWorkspace()));
-    if (directories.isBlaze()) {
-      roots.add(Root.fromPath(directories.getBlazeExecRoot()));
-    }
-
-    ImmutableClassToInstanceMap.Builder<Object> serializationDeps =
-        ImmutableClassToInstanceMap.builder()
-            .put(
-                ArtifactSerializationContext.class,
-                skyframeExecutor.getSkyframeBuildView().getArtifactFactory()::getSourceArtifact)
+    var serializationDeps =
+        commonCodecDependencies(directories, skyframeExecutor)
             .put(RuleClassProvider.class, ruleClassProvider)
-            .put(RootCodecDependencies.class, new RootCodecDependencies(roots.build()))
-            .put(PackagePathCodecDependencies.class, skyframeExecutor::getPackagePathEntries)
-            // This is needed to determine TargetData for a ConfiguredTarget during serialization.
-            .put(PrerequisitePackageFunction.class, skyframeExecutor::getExistingPackage)
             .put(PlatformConfigurationProvider.class, platformConfigurationProvider)
             .put(BuildOptions.class, topLevelOptions);
 
     return new ObjectCodecs(registry, serializationDeps.build());
+  }
+
+  /** Codec bindings shared by build commands and the Skycache inspector. */
+  public static ImmutableClassToInstanceMap.Builder<Object> commonCodecDependencies(
+      BlazeDirectories directories, SkyframeExecutor skyframeExecutor) {
+    var roots =
+        ImmutableList.of(
+            Root.fromPath(directories.getWorkspace()),
+            Root.fromPath(
+                directories.isBlaze()
+                    ? directories.getBlazeExecRoot()
+                    : directories.getExecRoot()));
+
+    return ImmutableClassToInstanceMap.builder()
+        .put(
+            ArtifactSerializationContext.class,
+            skyframeExecutor.getSkyframeBuildView().getArtifactFactory()::getSourceArtifact)
+        .put(
+            RootCodecDependencies.class,
+            new RootCodecDependencies(roots, directories.getOutputBase()))
+        .put(PackagePathCodecDependencies.class, skyframeExecutor::getPackagePathEntries)
+        // This is needed to determine TargetData for a ConfiguredTarget during serialization.
+        .put(PrerequisitePackageFunction.class, skyframeExecutor::getExistingPackage);
   }
 
   private static ListenableFuture<ObjectCodecs> createObjectCodecs(

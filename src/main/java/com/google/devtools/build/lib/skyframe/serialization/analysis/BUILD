@@ -741,6 +741,7 @@ java_library(
     srcs = ["RemoteAnalysisCacheFactory.java"],
     visibility = [
         "//src/main/java/com/google/devtools/build/lib/buildtool:__pkg__",
+        "//src/main/java/com/google/devtools/build/lib/runtime/commands:__pkg__",
         "//src/test/java/com/google/devtools/build/lib/analysis/util:__pkg__",
         "//src/test/java/com/google/devtools/build/lib/skyframe:__pkg__",
     ],
