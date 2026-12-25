@@ -3865,6 +3865,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       }
 
       if (state.versionChanged()) {
+        if (newValue instanceof ActionExecutionValue execution && tracksStateForIncrementality()) {
+          execution.forEachOutput(artifactFactory::rememberExecutedOutput);
+        }
         skyKeyStateReceiver.evaluated(skyKey);
         if (directDeps != null
             && inExecutionPhaseEvaluation

@@ -25,6 +25,7 @@ import com.google.devtools.build.lib.actions.Artifact.UnresolvedSymlinkArtifact;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.lib.concurrent.PooledInterner;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.vfs.Path;
@@ -50,6 +51,15 @@ public class ArtifactFactory implements ArtifactResolver {
 
   /** Cache of source artifacts. */
   private final SourceArtifactCache sourceArtifactCache = new SourceArtifactCache();
+
+  // Index only paths already retained by execution results.
+  private final PooledInterner<PathFragment> executedPaths =
+      new PooledInterner<>() {
+        @Override
+        protected Pool<PathFragment> getPool() {
+          return null;
+        }
+      };
 
   private volatile UnaryOperator<PathFragment> execPathCanonicalizer = UnaryOperator.identity();
 
@@ -279,8 +289,16 @@ public class ArtifactFactory implements ArtifactResolver {
     this.execPathCanonicalizer = execPathCanonicalizer;
   }
 
+  /** Allows reanalysis to reuse a path already retained by an execution result. */
+  public void rememberExecutedOutput(Artifact output) {
+    executedPaths.weakIntern(output.getExecPath());
+  }
+
+  @SuppressWarnings("ReferenceEquality") // Prefer a path supplied by the action cache.
   private PathFragment execPath(ArtifactRoot root, PathFragment rootRelativePath) {
-    return execPathCanonicalizer.apply(root.getExecPath().getRelative(rootRelativePath));
+    PathFragment execPath = root.getExecPath().getRelative(rootRelativePath);
+    PathFragment cached = execPathCanonicalizer.apply(execPath);
+    return cached == execPath ? executedPaths.weakInternIfPresent(execPath) : cached;
   }
 
   @Override
