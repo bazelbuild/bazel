@@ -24,6 +24,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.actions.ActionConflictException;
+import com.google.devtools.build.lib.analysis.AliasProvider;
 import com.google.devtools.build.lib.analysis.AnalysisRootCauseEvent;
 import com.google.devtools.build.lib.analysis.CachingAnalysisEnvironment;
 import com.google.devtools.build.lib.analysis.CachingAnalysisEnvironment.MissingDepException;
@@ -46,6 +47,7 @@ import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.RunUnder.LabelRunUnder;
 import com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoader;
 import com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoader.StarlarkExecTransitionLoadingException;
+import com.google.devtools.build.lib.analysis.configuredtargets.OutputFileConfiguredTarget;
 import com.google.devtools.build.lib.analysis.configuredtargets.RuleConfiguredTarget;
 import com.google.devtools.build.lib.analysis.constraints.IncompatibleTargetChecker;
 import com.google.devtools.build.lib.analysis.producers.TargetAndConfigurationProducer;
@@ -134,9 +136,6 @@ public final class ConfiguredTargetFunction implements SkyFunction {
   // TODO(b/185987566): Remove this semaphore.
   private final AtomicReference<Semaphore> cpuBoundSemaphore;
   @Nullable private final AnalysisProgressReceiver analysisProgress;
-
-  private static final ImmutableSet<String> PASS_THROUGH_WRAPPER_RULES =
-      ImmutableSet.of("alias", "bind", "filegroup");
 
   /**
    * Indicates whether the set of packages transitively loaded for a given {@link
@@ -323,7 +322,7 @@ public final class ConfiguredTargetFunction implements SkyFunction {
           enableTrimming = true;
         } else if (!exemptRules.contains(target.getRuleClass())) {
           isExemptWrapper =
-              PASS_THROUGH_WRAPPER_RULES.contains(target.getRuleClass())
+              (AliasProvider.mayBeAlias(target) || target.getRuleClass().equals("filegroup"))
                   && hasExemptPrerequisite(exemptRules, prereqs.getDepValueMap());
           enableTrimming = !isExemptWrapper;
         }
@@ -475,9 +474,7 @@ public final class ConfiguredTargetFunction implements SkyFunction {
   }
 
   /**
-   * Returns whether any rule prerequisite of a pass-through wrapper ({@code alias}, {@code bind},
-   * {@code filegroup}) is exempt from {@code --trim_configured_targets}—either directly via {@code
-   * --trim_configured_targets_exempt_rules} or transitively as another exempt pass-through wrapper.
+   * Returns whether an alias or filegroup depends on an exempt rule or one of its outputs.
    *
    * <p>Wrapper rules forward their underlying targets' providers and artifacts directly; trimming a
    * wrapper around an exempt target would share the underlying target from another configuration
@@ -487,13 +484,14 @@ public final class ConfiguredTargetFunction implements SkyFunction {
       ImmutableSet<String> exemptRules,
       OrderedSetMultimap<DependencyKind, ConfiguredTargetAndData> depValueMap) {
     for (ConfiguredTargetAndData dep : depValueMap.values()) {
-      if (!dep.isTargetRule()) {
-        continue;
-      }
-      if (exemptRules.contains(dep.getRuleClass())) {
+      if (dep.isTargetRule() && exemptRules.contains(dep.getRuleClass())) {
         return true;
       }
-      if (dep.getConfiguredTarget().getActual() instanceof RuleConfiguredTarget rct
+      ConfiguredTarget actual = dep.getConfiguredTarget().getActual();
+      if (actual instanceof OutputFileConfiguredTarget output) {
+        actual = output.getGeneratingRule();
+      }
+      if (actual instanceof RuleConfiguredTarget rct
           && (exemptRules.contains(rct.getRuleClassString()) || rct.isExemptFromTrimming())) {
         return true;
       }
