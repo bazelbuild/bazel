@@ -1651,6 +1651,54 @@ public final class RequiredConfigFragmentsTest extends BuildViewTestCase {
   }
 
   @Test
+  public void trimConfiguredTargets_wrapperReturnsRequestedGeneratorOutput(
+      @TestParameter boolean warm, @TestParameter boolean exemptGenerator) throws Exception {
+    writeTrimmingRules();
+    scratch.file(
+        "a/BUILD",
+        """
+        load(":defs.bzl", "simple_rule", "string_flag", "with_flag")
+        string_flag(name = "flag", build_setting_default = "default")
+        genrule(name = "gen", outs = ["gen.txt"], cmd = "touch $@")
+        filegroup(name = "via_output", srcs = [":gen.txt"])
+        label_flag(name = "via_label_flag", build_setting_default = ":gen")
+        label_setting(name = "via_label_setting", build_setting_default = ":via_output")
+        deps = [":gen", ":via_output", ":via_label_flag", ":via_label_setting"]
+        simple_rule(name = "warmup", deps = [":one", ":two"])
+        with_flag(name = "one", deps = deps, flag_val = "one")
+        with_flag(name = "two", deps = deps, flag_val = "two")
+        simple_rule(name = "top", deps = [":one", ":two"])
+        """);
+    useConfiguration(
+        "--include_config_fragments_provider=transitive_starlark_only",
+        "--trim_configured_targets",
+        "--trim_configured_targets_exempt_rules=" + (exemptGenerator ? "genrule" : "exempt_rule"));
+
+    if (warm) {
+      getConfiguredTarget("//a:warmup");
+    }
+    var top = getConfiguredTarget("//a:top");
+    var one = getDirectPrerequisite(top, "//a:one");
+    var two = getDirectPrerequisite(top, "//a:two");
+    var outputOne = getFilesToBuild(getDirectPrerequisite(one, "//a:gen")).getSingleton();
+    var outputTwo = getFilesToBuild(getDirectPrerequisite(two, "//a:gen")).getSingleton();
+    if (exemptGenerator) {
+      assertThat(outputOne).isNotEqualTo(outputTwo);
+    }
+
+    for (String wrapper :
+        ImmutableList.of("//a:via_output", "//a:via_label_flag", "//a:via_label_setting")) {
+      var wrapperOne = getDirectPrerequisite(one, wrapper);
+      var wrapperTwo = getDirectPrerequisite(two, wrapper);
+      assertThat(getFilesToBuild(wrapperOne).getSingleton()).isEqualTo(outputOne);
+      assertThat(getFilesToBuild(wrapperTwo).getSingleton()).isEqualTo(outputTwo);
+      if (!exemptGenerator) {
+        assertThat(wrapperOne).isSameInstanceAs(wrapperTwo);
+      }
+    }
+  }
+
+  @Test
   public void trimConfiguredTargetsRequiresTransitiveFragments() throws Exception {
     reporter.removeHandler(failFastHandler);
     assertThrows(
