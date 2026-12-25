@@ -71,6 +71,16 @@ public class FeatureSetTest {
   }
 
   @Test
+  public void merge_emptyOperandStillResolvesConflictingFeatures() {
+    FeatureSet both = new FeatureSet(parse("x", "y").on(), parse("-x").off());
+    FeatureSet expected = parse("-x", "y");
+    assertThat(merge(FeatureSet.EMPTY, both)).isEqualTo(expected);
+    assertThat(merge(both, FeatureSet.EMPTY)).isEqualTo(expected);
+    assertThat(FeatureSet.mergeWithGlobalFeatures(FeatureSet.EMPTY, both)).isEqualTo(expected);
+    assertThat(FeatureSet.mergeWithGlobalFeatures(both, FeatureSet.EMPTY)).isEqualTo(expected);
+  }
+
+  @Test
   public void merge_associativity() {
     FeatureSet a = parse("foo", "bar", "-baz");
     FeatureSet b = parse("-foo", "-bar");
