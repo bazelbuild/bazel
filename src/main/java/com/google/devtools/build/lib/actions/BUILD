@@ -375,6 +375,7 @@ java_library(
         "Actions.java",
         "FailAction.java",
         "MapBasedActionGraph.java",
+        "OutputPathOverlaps.java",
         "RichDataProducingAction.java",
         "RunfilesTreeAction.java",
     ],
@@ -439,6 +440,7 @@ java_library(
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:escape",
+        "//third_party/java/guava:hash",
         "//third_party/java/jsr305_annotations",
     ],
 )
@@ -600,6 +602,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/analysis/config:core_options",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
+        "//src/main/java/com/google/devtools/build/lib/concurrent",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
         "//src/main/java/com/google/devtools/build/lib/skyframe:sky_functions",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization",
