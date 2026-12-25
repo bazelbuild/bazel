@@ -21,6 +21,7 @@ import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeNotNull;
 
 import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.Directory;
@@ -74,6 +75,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.SyscallCache;
+import com.google.devtools.build.lib.vfs.bazel.BazelHashFunctions;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
@@ -786,6 +788,51 @@ public class MerkleTreeComputerTest {
                     MerkleTreeComputer.BlobPolicy.DISCARD)
                 .digest())
         .isEqualTo(merkleTree.digest());
+  }
+
+  @Test
+  public void lookupDigestMatchesUploadForLargeDirectories(
+      @TestParameter({"SHA-1", "SHA-256", "SHA-384", "SHA-512", "GITSHA1", "BLAKE3"})
+          String hashFunction)
+      throws Exception {
+    BazelHashFunctions.ensureRegistered();
+    if (hashFunction.equals("BLAKE3")) {
+      assumeNotNull(BazelHashFunctions.BLAKE3);
+    }
+    var digestFunction = new DigestHashFunction.DigestFunctionConverter().convert(hashFunction);
+    var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, digestFunction);
+    var computer =
+        new MerkleTreeComputer(
+            digestUtil, /* remoteExecutionCache= */ null, "buildRequestId", "commandId");
+    var metadata = new FakeActionInputFileCache();
+    var builder = new SpawnBuilder();
+    // Each child Directory exceeds the stream buffer. They share a digester.
+    for (int i = 0; i < 48; i++) {
+      var file = ActionsTestUtil.createArtifact(artifactRoot, (i % 2) + "/header" + i);
+      metadata.put(
+          file,
+          FileArtifactValue.createForInlineFile(
+              new byte[] {(byte) i}, digestFunction.getHashFunction()));
+      builder.withInputs(file);
+    }
+    var spawn = builder.build();
+    var context = createSpawnExecutionContext(spawn, metadata);
+    var upload =
+        computer.buildForSpawn(
+            spawn,
+            ImmutableSet.of(),
+            /* scrubber= */ null,
+            context,
+            MerkleTreeComputer.BlobPolicy.KEEP);
+    var lookup =
+        computer.buildForSpawn(
+            spawn,
+            ImmutableSet.of(),
+            /* scrubber= */ null,
+            context,
+            MerkleTreeComputer.BlobPolicy.DISCARD);
+    assertThat(lookup.digest()).isEqualTo(upload.digest());
+    assertThat(lookup.inputBytes()).isEqualTo(upload.inputBytes());
   }
 
   @Test
