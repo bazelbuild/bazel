@@ -1252,7 +1252,7 @@ public final class ConvenienceSymlinkTest extends BuildIntegrationTestCase {
     assertThat(symlinks).isNotEmpty();
 
     // The mock tools in the workspace can't be built.
-    addOptions("--nobuild");
+    addOptions("--noanalyze");
     buildTarget("//...");
 
     var stats = new EvaluationStatsCollector();
