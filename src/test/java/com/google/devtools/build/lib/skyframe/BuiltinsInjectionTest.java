@@ -14,11 +14,13 @@
 
 package com.google.devtools.build.lib.skyframe;
 
+import static com.google.common.collect.Iterables.getOnlyElement;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionConflictException;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -34,6 +36,7 @@ import com.google.devtools.build.lib.analysis.util.AnalysisMock;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.analysis.util.MockRule;
 import com.google.devtools.build.lib.analysis.util.MockRuleDefaults;
+import com.google.devtools.build.lib.analysis.util.TestAspects;
 import com.google.devtools.build.lib.bazel.bzlmod.NonRegistryOverride;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
@@ -225,6 +228,7 @@ public class BuiltinsInjectionTest extends BuildViewTestCase {
         .addRuleDefinition(SANDWICH_RULE)
         .addRuleDefinition(SANDWICH_LOGIC_RULE)
         .addRuleDefinition(SANDWICH_CTX_RULE)
+        .addNativeAspectClass(TestAspects.SIMPLE_ASPECT)
         .addBzlToplevel("overridable_symbol", "original_value")
         .addBzlToplevel(
             "flag_guarded_symbol",
@@ -722,6 +726,16 @@ public class BuiltinsInjectionTest extends BuildViewTestCase {
 
   @Test
   public void nativeRulesCanUseSymbolsFromBuiltins() throws Exception {
+    checkBuiltinsEdit(/* expectDirectDependency= */ usesInliningBzlLoadFunction());
+  }
+
+  @Test
+  public void builtinsEditWithPackagePieces() throws Exception {
+    setPackageOptions("--experimental_lazy_macro_expansion_packages=//pkg");
+    checkBuiltinsEdit(/* expectDirectDependency= */ true);
+  }
+
+  private void checkBuiltinsEdit(boolean expectDirectDependency) throws Exception {
     writeExportsBzl(
         "exported_toplevels = {}",
         "exported_rules = {}",
@@ -730,8 +744,36 @@ public class BuiltinsInjectionTest extends BuildViewTestCase {
         "pkg/BUILD", //
         "sandwich_rule(name = 'sandwich')");
 
-    getConfiguredTarget("//pkg:sandwich");
+    var result =
+        update(
+            ImmutableList.of("//pkg:sandwich"),
+            ImmutableList.of(TestAspects.SIMPLE_ASPECT.getName()),
+            /* keepGoing= */ false,
+            /* loadingPhaseThreads= */ 1,
+            /* doAnalysis= */ true,
+            new EventBus());
     assertContainsEvent("builtins_defined_symbol :: value_from_builtins");
+    var targetKey = getOnlyElement(result.getTargetsToBuild()).getLookupKey();
+    var aspectKey = getOnlyElement(result.getAspectsMap().keySet());
+    var evaluator = getSkyframeExecutor().getEvaluator();
+    for (var key : ImmutableList.of(targetKey, aspectKey)) {
+      var deps =
+          assertWithMessage("direct dependencies of %s", key)
+              .that(evaluator.getExistingEntryAtCurrentlyEvaluatingVersion(key).getDirectDeps());
+      deps.contains(aspectKey.getLabel().getPackageIdentifier());
+      if (expectDirectDependency) {
+        deps.contains(StarlarkBuiltinsValue.key());
+      } else {
+        deps.doesNotContain(StarlarkBuiltinsValue.key());
+      }
+    }
+
+    writeExportsBzl(
+        "exported_toplevels = {}",
+        "exported_rules = {}",
+        "exported_to_java = {'builtins_defined_symbol': 'edited'}");
+    getConfiguredTarget("//pkg:sandwich");
+    assertContainsEvent("builtins_defined_symbol :: edited");
   }
 
   @Test

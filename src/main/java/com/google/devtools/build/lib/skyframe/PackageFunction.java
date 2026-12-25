@@ -636,7 +636,8 @@ public abstract class PackageFunction implements SkyFunction {
       numPackagesSuccessfullyLoaded.incrementAndGet();
     }
     if (packageoid instanceof Package pkg) {
-      return new PackageValue(pkg);
+      return new PackageValue(
+          pkg, bzlLoadFunctionForInlining == null ? starlarkBuiltinsValue : null);
     } else if (packageoid instanceof PackagePiece.ForBuildFile pkgPiece) {
       return new PackagePieceValue.ForBuildFile(pkgPiece, starlarkBuiltinsValue.starlarkSemantics);
     } else {

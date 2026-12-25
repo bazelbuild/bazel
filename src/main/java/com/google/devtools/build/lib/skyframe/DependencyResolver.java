@@ -704,7 +704,7 @@ public final class DependencyResolver {
         }
 
         StarlarkBuiltinsValue starlarkBuiltinsValue =
-            (StarlarkBuiltinsValue) env.getValue(StarlarkBuiltinsValue.key());
+            PackageValue.getBuiltinsForAnalysis(env, configuredTargetKey.getLabel());
         if (starlarkBuiltinsValue == null) {
           return null;
         }
