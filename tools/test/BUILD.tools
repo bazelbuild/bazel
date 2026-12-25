@@ -92,6 +92,12 @@ filegroup(
 sh_binary(
     name = "collect_coverage",
     srcs = ["collect_coverage.sh"],
+    data = ["llvm_coverage.sh"],
+)
+
+sh_binary(
+    name = "llvm_coverage_report_generator",
+    srcs = ["llvm_coverage.sh"],
 )
 
 filegroup(
@@ -101,7 +107,7 @@ filegroup(
 
 filegroup(
     name = "coverage_support",
-    srcs = ["collect_coverage.sh"],
+    srcs = ["collect_coverage.sh", "llvm_coverage.sh"],
 )
 
 alias(

@@ -24,6 +24,8 @@ import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.AspectCollection;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
+import com.google.devtools.build.lib.analysis.test.CoverageConfiguration.CoverageOptions;
+import com.google.devtools.build.lib.analysis.test.CoverageConfiguration.ReportType;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.buildtool.BuildResult;
@@ -85,6 +87,15 @@ public class TestCommand implements BlazeCommand {
   public void editOptions(OptionsParser optionsParser) {
     TestOutputFormat testOutput = optionsParser.getOptions(ExecutionOptions.class).getTestOutput();
     try {
+      CoverageOptions coverageOptions = optionsParser.getOptions(CoverageOptions.class);
+      if (coverageOptions != null && coverageOptions.getCombinedReport() == ReportType.LLVM) {
+        // The C++ rules expose their runtime coverage objects when LLVM LCOV generation is
+        // requested. The native collector uses that object metadata without converting to LCOV.
+        optionsParser.parse(
+            PriorityCategory.SOFTWARE_REQUIREMENT,
+            "LLVM combined coverage requires instrumentation object metadata",
+            ImmutableList.of("--experimental_generate_llvm_lcov"));
+      }
       if (testOutput == TestOutputFormat.STREAMED) {
         optionsParser.parse(
             PriorityCategory.SOFTWARE_REQUIREMENT,

@@ -22,6 +22,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.AbstractAction;
 import com.google.devtools.build.lib.actions.Action;
+import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.ActionExecutionException;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
@@ -34,6 +35,7 @@ import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.BaseSpawn;
 import com.google.devtools.build.lib.actions.EnvironmentalExecException;
 import com.google.devtools.build.lib.actions.ExecException;
+import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.ImportantOutputHandler;
 import com.google.devtools.build.lib.actions.ImportantOutputHandler.ImportantOutputException;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
@@ -47,11 +49,14 @@ import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.FilesToRunProvider;
 import com.google.devtools.build.lib.analysis.IncompatiblePlatformProvider;
 import com.google.devtools.build.lib.analysis.RunfilesSupport;
+import com.google.devtools.build.lib.analysis.actions.Compression;
+import com.google.devtools.build.lib.analysis.actions.FileWriteAction;
 import com.google.devtools.build.lib.analysis.actions.LazyWritePathsFileAction;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportActionsWrapper;
 import com.google.devtools.build.lib.analysis.test.InstrumentedFilesInfo;
 import com.google.devtools.build.lib.analysis.test.TestProvider;
 import com.google.devtools.build.lib.analysis.test.TestProvider.TestParams;
+import com.google.devtools.build.lib.analysis.test.TestProvider.TestParams.LlvmCoverageInputs;
 import com.google.devtools.build.lib.analysis.test.TestRunnerAction;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
@@ -65,7 +70,9 @@ import com.google.devtools.build.lib.profiler.GoogleAutoProfilerUtils;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import javax.annotation.Nullable;
 
 /**
@@ -106,6 +113,7 @@ public final class CoverageReportActionBuilder {
       implements NotifyOnActionCacheHit {
     private final ImmutableList<String> command;
     private final String locationMessage;
+    private final ImmutableMap<String, String> executionRequirements;
 
     CoverageReportAction(
         ActionOwner owner,
@@ -113,9 +121,20 @@ public final class CoverageReportActionBuilder {
         ImmutableSet<Artifact> outputs,
         ImmutableList<String> command,
         String locationMessage) {
+      this(owner, inputs, outputs, command, locationMessage, ImmutableMap.of());
+    }
+
+    CoverageReportAction(
+        ActionOwner owner,
+        NestedSet<Artifact> inputs,
+        ImmutableSet<Artifact> outputs,
+        ImmutableList<String> command,
+        String locationMessage,
+        ImmutableMap<String, String> executionRequirements) {
       super(owner, inputs, outputs);
       this.command = command;
       this.locationMessage = locationMessage;
+      this.executionRequirements = executionRequirements;
     }
 
     @Override
@@ -128,7 +147,7 @@ public final class CoverageReportActionBuilder {
           new BaseSpawn(
               command,
               ImmutableMap.of(),
-              ImmutableMap.of(),
+              executionRequirements,
               this,
               ResourceSetOrBuilder.ignoringOverrides(LOCAL_RESOURCES));
       try {
@@ -170,6 +189,11 @@ public final class CoverageReportActionBuilder {
     }
 
     @Override
+    public ImmutableMap<String, String> getExecutionInfo() {
+      return ActionAnalysisMetadata.mergeMaps(getExecProperties(), executionRequirements);
+    }
+
+    @Override
     protected String getRawProgressMessage() {
       return "Coverage report generation";
     }
@@ -180,6 +204,9 @@ public final class CoverageReportActionBuilder {
         @Nullable InputMetadataProvider inputMetadataProvider,
         Fingerprint fp) {
       fp.addStrings(command);
+      if (!executionRequirements.isEmpty()) {
+        fp.addStringMap(executionRequirements);
+      }
     }
 
     @Override
@@ -190,6 +217,196 @@ public final class CoverageReportActionBuilder {
   }
 
   public CoverageReportActionBuilder() {}
+
+  /** Creates native reports while keeping each coverage profile paired with its test manifest. */
+  @Nullable
+  public CoverageReportActionsWrapper createLlvmCoverageActionsWrapper(
+      EventHandler reporter,
+      BlazeDirectories directories,
+      Collection<ConfiguredTarget> configuredTargets,
+      Collection<ConfiguredTarget> targetsToTest,
+      ArtifactFactory factory,
+      ActionKeyContext actionKeyContext,
+      ArtifactOwner artifactOwner)
+      throws InterruptedException {
+    if (targetsToTest == null || targetsToTest.isEmpty()) {
+      return null;
+    }
+    try (var _ = NestedSetOwnerScope.enter(artifactOwner)) {
+      NestedSetBuilder<Artifact> commonInputs = NestedSetBuilder.stableOrder();
+      NestedSetBuilder<Artifact> profiles = NestedSetBuilder.stableOrder();
+      StringBuilder baselineArgs = new StringBuilder();
+      StringBuilder combinedArgs = new StringBuilder();
+      FilesToRunProvider generator = null;
+      ActionOwner owner = null;
+      LlvmCoverageInputs toolchain = null;
+
+      for (ConfiguredTarget target : targetsToTest) {
+        if (target.get(IncompatiblePlatformProvider.PROVIDER) != null) {
+          continue;
+        }
+        TestParams params = target.getProvider(TestProvider.class).getTestParams();
+        LlvmCoverageInputs inputs = params.getLlvmCoverageInputs();
+        if (inputs == null || params.getCoverageArtifacts().isEmpty()) {
+          reporter.handle(
+              Event.error(
+                  "LLVM combined coverage requires native coverage for " + target.getLabel()));
+          return null;
+        }
+        if (toolchain == null) {
+          toolchain = inputs;
+          generator = params.getCoverageReportGenerator();
+          owner = params.getActionOwnerForCoverage();
+        } else if (!toolchain.profdata().equals(inputs.profdata())
+            || !toolchain.cov().equals(inputs.cov())) {
+          reporter.handle(
+              Event.error("LLVM combined coverage requires a common coverage toolchain"));
+          return null;
+        }
+        commonInputs
+            .add(inputs.manifest())
+            .addTransitive(inputs.metadataFiles())
+            .addTransitive(inputs.supportFiles());
+        baselineArgs
+            .append("--manifest\n")
+            .append(inputs.manifest().getExecPathString())
+            .append('\n');
+        for (Artifact profile : params.getCoverageArtifacts()) {
+          profiles.add(profile);
+          combinedArgs
+              .append("--record\n")
+              .append(profile.getExecPathString())
+              .append('\n')
+              .append(inputs.manifest().getExecPathString())
+              .append('\n');
+        }
+      }
+      if (toolchain == null) {
+        return null;
+      }
+      checkNotNull(generator);
+      checkNotNull(owner);
+
+      // Include instrumented objects of explicitly selected targets even when no test ran them.
+      // The C++ rules provide object lists as well as the objects themselves in their metadata.
+      LinkedHashSet<Artifact> objectLists = new LinkedHashSet<>();
+      for (ConfiguredTarget target : configuredTargets) {
+        InstrumentedFilesInfo info = target.get(InstrumentedFilesInfo.STARLARK_CONSTRUCTOR);
+        if (info == null) {
+          continue;
+        }
+        boolean hasObjects = false;
+        for (Artifact metadata : info.getInstrumentationMetadataFiles().toList()) {
+          if (metadata.getFilename().endsWith("runtime_objects_list.txt")) {
+            objectLists.add(metadata);
+            hasObjects = true;
+          }
+        }
+        if (hasObjects) {
+          commonInputs
+              .addTransitive(info.getInstrumentationMetadataFiles())
+              .addTransitive(info.getCoverageSupportFiles());
+          var environment = info.getCoverageEnvironment();
+          if (!toolchain.profdata().equals(environment.get("LLVM_PROFDATA"))
+              || !toolchain.cov().equals(environment.get("LLVM_COV"))) {
+            reporter.handle(
+                Event.error("LLVM combined coverage requires a common coverage toolchain"));
+            return null;
+          }
+        }
+      }
+      for (Artifact list : objectLists) {
+        String record = "--object-list\n" + list.getExecPathString() + "\n";
+        baselineArgs.append(record);
+        combinedArgs.append(record);
+      }
+
+      Artifact executable = generator.getExecutable();
+      commonInputs.add(executable);
+      if (generator.getRunfilesSupport() != null) {
+        commonInputs.add(generator.getRunfilesSupport().getRunfilesTreeArtifact());
+      }
+      ArtifactRoot root = directories.getBuildDataDirectory();
+      PathFragment coverageRoot = TestRunnerAction.COVERAGE_TMP_ROOT;
+      Artifact baselineArguments =
+          factory.getDerivedArtifact(
+              coverageRoot.getRelative("llvm_baseline_args.tmp"), root, artifactOwner);
+      Artifact combinedArguments =
+          factory.getDerivedArtifact(
+              coverageRoot.getRelative("llvm_coverage_args.tmp"), root, artifactOwner);
+      Action baselineWrite =
+          FileWriteAction.create(
+              owner, baselineArguments, baselineArgs.toString(), false, Compression.ALLOW);
+      Action combinedWrite =
+          FileWriteAction.create(
+              owner, combinedArguments, combinedArgs.toString(), false, Compression.ALLOW);
+      Artifact baseline =
+          factory.getDerivedArtifact(
+              coverageRoot.getRelative("_baseline_report.json"), root, artifactOwner);
+      Artifact combined =
+          factory.getDerivedArtifact(
+              coverageRoot.getRelative("_coverage_report.json"), root, artifactOwner);
+      Artifact nativeProfile =
+          factory.getDerivedArtifact(
+              coverageRoot.getRelative("_coverage_report.profdata"), root, artifactOwner);
+
+      // Local autoconfigured toolchains name host tools by absolute path. They aren't remote
+      // artifacts, so don't send their actions or cached results to a remote executor.
+      ImmutableMap<String, String> requirements =
+          PathFragment.create(toolchain.profdata()).isAbsolute()
+                  || PathFragment.create(toolchain.cov()).isAbsolute()
+              ? ImmutableMap.of(
+                  ExecutionRequirements.NO_REMOTE, "1", ExecutionRequirements.NO_CACHE, "1")
+              : ImmutableMap.of();
+      NestedSet<Artifact> sharedInputs = commonInputs.build();
+      Action baselineAction =
+          new CoverageReportAction(
+              owner,
+              NestedSetBuilder.<Artifact>stableOrder()
+                  .addTransitive(sharedInputs)
+                  .add(baselineArguments)
+                  .build(),
+              ImmutableSet.of(baseline),
+              ImmutableList.of(
+                  executable.getExecPathString(),
+                  toolchain.profdata(),
+                  toolchain.cov(),
+                  baseline.getExecPathString(),
+                  "-",
+                  "--arguments-file",
+                  baselineArguments.getExecPathString()),
+              "LLVM baseline coverage report is located at " + baseline.getPath(),
+              requirements);
+      Action combinedAction =
+          new CoverageReportAction(
+              owner,
+              NestedSetBuilder.<Artifact>stableOrder()
+                  .addTransitive(sharedInputs)
+                  .addTransitive(profiles.build())
+                  .add(combinedArguments)
+                  .build(),
+              ImmutableSet.of(combined, nativeProfile),
+              ImmutableList.of(
+                  executable.getExecPathString(),
+                  toolchain.profdata(),
+                  toolchain.cov(),
+                  combined.getExecPathString(),
+                  nativeProfile.getExecPathString(),
+                  "--arguments-file",
+                  combinedArguments.getExecPathString()),
+              "LLVM coverage report is located at "
+                  + combined.getPath()
+                  + "\nLLVM profile is located at "
+                  + nativeProfile.getPath(),
+              requirements);
+      return new CoverageReportActionsWrapper(
+          baselineAction,
+          combinedAction,
+          ImmutableList.of(baselineWrite, combinedWrite),
+          actionKeyContext,
+          nativeProfile);
+    }
+  }
 
   /** Returns the coverage report action. May return null in case of an error. */
   @Nullable

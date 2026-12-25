@@ -30,7 +30,7 @@ filegroup(
 
 filegroup(
     name = "coverage_support",
-    srcs = ["collect_coverage.sh"],
+    srcs = ["collect_coverage.sh", "llvm_coverage.sh"],
 )
 
 filegroup(
@@ -134,6 +134,7 @@ filegroup(
         "default_test_toolchain.bzl",
         "extensions.bzl",
         "generate-xml.sh",
+        "llvm_coverage.sh",
         "test-setup.sh",
     ] + select({
         "@bazel_tools//src/conditions:windows": [

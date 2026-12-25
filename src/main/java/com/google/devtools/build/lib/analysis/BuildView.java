@@ -1122,7 +1122,9 @@ public class BuildView {
     skyframeExecutor.injectCoverageReportData(actionsWrapper.getActions());
     memoizedCoverageReportArtifacts =
         new CoverageReportArtifacts(
-            actionsWrapper.getBaselineReportArtifact(), actionsWrapper.getCoverageReportArtifact());
+            actionsWrapper.getBaselineReportArtifact(),
+            actionsWrapper.getCoverageReportArtifact(),
+            actionsWrapper.getNativeProfileArtifact());
     return ImmutableSet.copyOf(actionsWrapper.getCoverageOutputs());
   }
 

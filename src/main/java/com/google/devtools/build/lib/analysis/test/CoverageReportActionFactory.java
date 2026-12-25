@@ -34,7 +34,12 @@ import javax.annotation.Nullable;
 /** A factory class to create coverage report actions. */
 public interface CoverageReportActionFactory {
   /** The primary output artifacts of the coverage report actions. */
-  record CoverageReportArtifacts(Artifact baselineReport, Artifact coverageReport) {}
+  record CoverageReportArtifacts(
+      Artifact baselineReport, Artifact coverageReport, @Nullable Artifact nativeProfile) {
+    public CoverageReportArtifacts(Artifact baselineReport, Artifact coverageReport) {
+      this(baselineReport, coverageReport, null);
+    }
+  }
 
   /**
    * Wraps the necessary actions to get a coverage report as well as the final output artifacts. The
@@ -45,6 +50,7 @@ public interface CoverageReportActionFactory {
   final class CoverageReportActionsWrapper {
     private final ActionAnalysisMetadata baselineReportAction;
     private final ActionAnalysisMetadata coverageReportAction;
+    @Nullable private final Artifact nativeProfile;
     private final ImmutableList<ActionAnalysisMetadata> actions;
 
     public CoverageReportActionsWrapper(
@@ -53,8 +59,19 @@ public interface CoverageReportActionFactory {
         List<ActionAnalysisMetadata> intermediateActions,
         ActionKeyContext actionKeyContext)
         throws InterruptedException {
+      this(baselineReportAction, coverageReportAction, intermediateActions, actionKeyContext, null);
+    }
+
+    public CoverageReportActionsWrapper(
+        ActionAnalysisMetadata baselineReportAction,
+        ActionAnalysisMetadata coverageReportAction,
+        List<ActionAnalysisMetadata> intermediateActions,
+        ActionKeyContext actionKeyContext,
+        @Nullable Artifact nativeProfile)
+        throws InterruptedException {
       this.baselineReportAction = baselineReportAction;
       this.coverageReportAction = coverageReportAction;
+      this.nativeProfile = nativeProfile;
       this.actions =
           ImmutableList.<ActionAnalysisMetadata>builder()
               .add(baselineReportAction)
@@ -85,6 +102,11 @@ public interface CoverageReportActionFactory {
 
     public Artifact getCoverageReportArtifact() {
       return coverageReportAction.getPrimaryOutput();
+    }
+
+    @Nullable
+    public Artifact getNativeProfileArtifact() {
+      return nativeProfile;
     }
   }
 
