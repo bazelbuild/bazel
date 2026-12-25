@@ -18,6 +18,7 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
+import com.google.devtools.build.lib.bazel.bzlmod.ExternalDepsException;
 import com.google.devtools.build.lib.bazel.bzlmod.Module;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations.RegisteredTarget;
@@ -68,11 +69,12 @@ final class ToolchainCollector extends RegistrationCollector {
    * and unrequested modules that are left without toolchains or errors.
    *
    * @throws InvalidArgumentException if a toolchain type to keep can't be resolved
+   * @throws ExternalDepsException if that is due to a failure to process external dependencies
    */
   @Override
   @Nullable
   ImmutableList<ModuleRegistrations> collect(ImmutableSet<ModuleKey> modules)
-      throws InvalidArgumentException, InterruptedException {
+      throws InvalidArgumentException, ExternalDepsException, InterruptedException {
     if (toolchainTypes.isEmpty()) {
       return super.collect(modules);
     }
@@ -94,6 +96,13 @@ final class ToolchainCollector extends RegistrationCollector {
           types.add(rule.getLabel());
         }
       } catch (LabelSyntaxException | ResolutionException e) {
+        if (e.getCause() instanceof ExternalDepsException cause) {
+          throw ExternalDepsException.withCauseAndMessage(
+              cause.getDetailedExitCode().getFailureDetail().getExternalDeps().getCode(),
+              cause,
+              "In --toolchain_type %s option",
+              type);
+        }
         throw new InvalidArgumentException(
             String.format("In --toolchain_type %s option: %s", type, e.getMessage()));
       }
