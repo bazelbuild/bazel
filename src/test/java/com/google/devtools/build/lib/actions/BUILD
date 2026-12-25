@@ -19,7 +19,7 @@ filegroup(
 
 java_library(
     name = "ActionsTests_lib",
-    srcs = glob(["*.java"]),
+    srcs = glob(["*.java"], exclude = ["ArtifactFactoryTest.java"]),
     deps = [
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:action_environment",
@@ -110,5 +110,23 @@ java_test(
     runtime_deps = [
         ":ActionsTests_lib",
         "//src/test/java/com/google/devtools/build/lib:AllTests",
+    ],
+)
+
+java_test(
+    name = "ArtifactFactoryTest",
+    srcs = ["ArtifactFactoryTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/actions",
+        "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
+        "//src/main/java/com/google/devtools/build/lib/actions:package_roots",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//src/test/java/com/google/devtools/build/lib/actions/util",
+        "//src/test/java/com/google/devtools/build/lib/testutil",
+        "//third_party/java/guava:collect",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
     ],
 )
