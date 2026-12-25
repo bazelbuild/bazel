@@ -158,7 +158,8 @@ function test_malloc_arena_max_only_set_for_server() {
   local server_pid
   server_pid=$(bazel info server_pid 2>$TEST_log) || fail "bazel info failed"
   tr '\0' '\n' < "/proc/${server_pid}/environ" > server_env
-  assert_contains "^MALLOC_ARENA_MAX=8$" server_env
+  local -r cpus=$(getconf _NPROCESSORS_ONLN)
+  assert_contains "^MALLOC_ARENA_MAX=$(( cpus > 8 ? cpus : 8 ))$" server_env
 
   mkdir -p pkg
   cat > pkg/BUILD <<'EOF'

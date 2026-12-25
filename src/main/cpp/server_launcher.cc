@@ -13,6 +13,7 @@
 // limitations under the License.
 #include "src/main/cpp/server_launcher.h"
 
+#include <algorithm>
 #include <climits>
 #include <map>
 #include <memory>
@@ -20,6 +21,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>  // NOLINT
 #include <utility>
 #include <vector>
 
@@ -657,13 +659,16 @@ map<string, EnvVarValue> PrepareEnvironmentForJvm() {
     result["LC_ALL"] = EnvVarValue(EnvVarAction::SET, want_locale);
   }
 
-  // glibc's malloc creates an arena per CPU or more and memory freed in an
-  // arena mostly stays there. With the many threads of the server, this keeps
-  // hundreds of MB of free native memory.
+  // Before version 2.44, glibc's malloc creates up to eight arenas per CPU and
+  // memory freed in an arena mostly stays there. With the many threads of the
+  // server, this keeps hundreds of MB of free native memory. Use the limit of
+  // glibc 2.44 instead.
   if (!blaze::ExistsEnv("MALLOC_ARENA_MAX") &&
       blaze::GetEnv("GLIBC_TUNABLES").find("glibc.malloc.arena_max") ==
           std::string::npos) {
-    result["MALLOC_ARENA_MAX"] = EnvVarValue(EnvVarAction::SET, "8");
+    result["MALLOC_ARENA_MAX"] = EnvVarValue(
+        EnvVarAction::SET,
+        absl::StrCat(std::max(8u, std::thread::hardware_concurrency())));
   }
 #endif
 
