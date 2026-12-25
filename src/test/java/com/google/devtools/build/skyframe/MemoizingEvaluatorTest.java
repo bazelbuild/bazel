@@ -241,6 +241,33 @@ public abstract class MemoizingEvaluatorTest {
   }
 
   @Test
+  public void reverseDepsIncludeFailedChildrenUntilInvalidated() throws Exception {
+    assume().that(incrementalitySupported()).isTrue();
+    SkyKey child = nonHermeticKey("child");
+    SkyKey parent = skyKey("parent");
+    tester.getOrCreate(child).setHasError(true);
+    tester
+        .getOrCreate(parent)
+        .addDependency(child)
+        .setComputedValue(new PassThroughSelected(child));
+    tester.set("other", new StringValue("other"));
+
+    var graph = tester.eval(/* keepGoing= */ true, parent).getWalkableGraph();
+    SkyKey missing = skyKey("missing");
+    var keys = ImmutableList.of(child, parent, missing);
+    var reverseDeps = graph.getReverseDeps(keys);
+    assertThat(reverseDeps.keySet()).containsExactly(child, parent);
+    assertThat(reverseDeps.get(child)).containsExactly(parent);
+    assertThat(graph.getReverseDepsOrEmpty(child)).containsExactly(parent);
+    assertThat(graph.getReverseDepsOrEmpty(missing)).isEmpty();
+
+    tester.differencer.invalidate(ImmutableList.of(child));
+    graph = tester.eval(/* keepGoing= */ true, "other").getWalkableGraph();
+    assertThat(graph.getReverseDeps(keys)).isEmpty();
+    assertThat(graph.getReverseDepsOrEmpty(child)).isEmpty();
+  }
+
+  @Test
   public void invalidationWithNothingChanged() throws Exception {
     tester.set("x", new StringValue("y")).setWarning("fizzlepop");
     StringValue value = (StringValue) tester.evalAndGet("x");

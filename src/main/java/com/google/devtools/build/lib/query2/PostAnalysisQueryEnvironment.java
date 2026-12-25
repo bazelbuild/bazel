@@ -1060,7 +1060,10 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
     /** A list of null configured top-level targets. */
     private final ImmutableList<Label> nulls;
 
+    private final Iterable<? extends ActionLookupKey> requestedKeys;
+
     public TopLevelConfigurations(
+        Iterable<? extends ActionLookupKey> requestedKeys,
         Collection<TargetAndConfiguration> topLevelTargetsAndConfigurations) {
       ImmutableMap.Builder<Label, BuildConfigurationValue> nonNullsBuilder =
           ImmutableMap.builderWithExpectedSize(topLevelTargetsAndConfigurations.size());
@@ -1073,11 +1076,17 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
               targetAndConfiguration.getLabel(), targetAndConfiguration.getConfiguration());
         }
       }
+      this.requestedKeys = requestedKeys;
       nonNulls = nonNullsBuilder.buildOrThrow();
       nonNullConfigs =
           ImmutableSortedSet.copyOf(
               Comparator.comparing(BuildConfigurationValue::checksum), nonNulls.values());
       nulls = nullsBuilder.build();
+    }
+
+    /** Original evaluation keys, including targets and aspects that failed analysis. */
+    public Iterable<? extends ActionLookupKey> getRequestedKeys() {
+      return requestedKeys;
     }
 
     public boolean isTopLevelTarget(Label label) {
