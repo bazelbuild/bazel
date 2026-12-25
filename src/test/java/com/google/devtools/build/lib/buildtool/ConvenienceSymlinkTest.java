@@ -22,6 +22,7 @@ import static com.google.devtools.build.lib.packages.Type.STRING;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.actions.FileWriteActionContext;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
@@ -43,11 +44,14 @@ import com.google.devtools.build.lib.packages.NonconfigurableAttributeMapper;
 import com.google.devtools.build.lib.packages.RuleTransitionData;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
+import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Symlinks;
+import com.google.devtools.build.skyframe.SkyframeGraphStatsEvent;
+import com.google.devtools.build.skyframe.SkyframeGraphStatsEvent.EvaluationStats;
 import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
 import com.google.devtools.common.options.OptionEffectTag;
@@ -1237,5 +1241,38 @@ public final class ConvenienceSymlinkTest extends BuildIntegrationTestCase {
     ImmutableMap<String, Path> symlinks = getConvenienceSymlinks();
     assertThat(symlinks).doesNotContainKey("test-" + LabelConstants.MAIN_REPO_DIR_NAME);
     assertThat(symlinks).doesNotContainKey("test-out");
+  }
+
+  @Test
+  public void deletingConvenienceSymlinks_doesNotReexpandRecursivePatterns() throws Exception {
+    write("foo/BUILD", "basic_rule(name='foo')");
+    write("foo/bar/BUILD", "basic_rule(name='bar')");
+    buildTarget("//foo");
+    ImmutableSet<String> symlinks = getConvenienceSymlinks().keySet();
+    assertThat(symlinks).isNotEmpty();
+
+    // The mock tools in the workspace can't be built.
+    addOptions("--noanalyze");
+    buildTarget("//...");
+
+    var stats = new EvaluationStatsCollector();
+    getRuntimeWrapper().registerSubscriber(stats);
+    // Simulate a "git clean".
+    for (String symlink : symlinks) {
+      getWorkspace().getChild(symlink).delete();
+    }
+    buildTarget("//...");
+
+    assertThat(stats.last.changed()).containsKey(SkyFunctions.DIRECTORY_LISTING_STATE);
+    assertThat(stats.last.evaluated()).doesNotContainKey(SkyFunctions.TARGET_PATTERN);
+  }
+
+  private static final class EvaluationStatsCollector {
+    private EvaluationStats last;
+
+    @Subscribe
+    public void onSkyframeGraphStats(SkyframeGraphStatsEvent event) {
+      last = event.getEvaluationStats();
+    }
   }
 }
