@@ -38,7 +38,6 @@ import build.bazel.remote.execution.v2.NodeProperty;
 import build.bazel.remote.execution.v2.SymlinkNode;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Throwables;
 import com.google.common.collect.Collections2;
@@ -76,6 +75,7 @@ import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext.CachePolicy;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
+import com.google.devtools.build.lib.remote.util.DigestUtil.MessageDigester;
 import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.util.TestType;
@@ -84,7 +84,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.Symlinks;
-import com.google.protobuf.CodedOutputStream;
+import com.google.protobuf.MessageLite;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -592,11 +592,14 @@ public final class MerkleTreeComputer {
                 /* Digest | FileArtifactValue */ Object,
                 /* byte[] | ActionInput | DeterministicWriter */ Object>(
                 MerkleTree.Uploadable.DIGEST_AND_METADATA_COMPARATOR);
-    byte[][] discardScratch = blobPolicy == BlobPolicy.DISCARD ? new byte[1][] : null;
+    MessageDigester digestDirectory =
+        blobs == null
+            ? digestUtil.newMessageDigester()
+            : directory -> storeDirectory(directory, blobs);
     Deque<Directory.Builder> directoryStack = new ArrayDeque<>();
     directoryStack.push(Directory.newBuilder());
 
-    PathFragment currentParent = PathFragment.EMPTY_FRAGMENT;
+    PathFragment lastStagedPath = PathFragment.EMPTY_FRAGMENT;
     PathFragment lastSourceDirPath = null;
     PathFragment lastPath = null;
     for (T rawInput : sortedInputs) {
@@ -624,33 +627,24 @@ public final class MerkleTreeComputer {
         lastSourceDirPath = null;
       }
       ActionInput input = getInput.apply(rawInput);
-      if (!isParentDirectory(currentParent, path)) {
-        PathFragment newParent = checkNotNull(path.getParentDirectory());
-        String currentParentString = currentParent.getPathString();
-        String newParentString = newParent.getPathString();
-        int commonPrefixLength = currentParent.getCommonPrefixLength(newParent);
-        // Only retain complete common segments, including when one string is a prefix of the
-        // other (e.g. "a/b" and "a/bc").
-        if ((commonPrefixLength < currentParentString.length()
-                && currentParentString.charAt(commonPrefixLength) != PathFragment.SEPARATOR_CHAR)
-            || (commonPrefixLength < newParentString.length()
-                && newParentString.charAt(commonPrefixLength) != PathFragment.SEPARATOR_CHAR)) {
-          commonPrefixLength =
-              max(
-                  0,
-                  currentParentString.lastIndexOf(
-                      PathFragment.SEPARATOR_CHAR, commonPrefixLength - 1));
-        }
+      if (!lastStagedPath.hasSameParent(path)) {
+        String pathString = path.getPathString();
+        int parentEnd = path.getParentDirectoryLength();
+        Preconditions.checkArgument(parentEnd != -1, "input path has no parent: %s", path);
+        int prefixLength = lastStagedPath.getCommonPrefixLength(path);
+        // Keep directories open through the last separator shared by both inputs. For example,
+        // moving from a/b/one to a/bc/two closes b and keeps a open.
+        int commonParentEnd =
+            max(0, pathString.lastIndexOf(PathFragment.SEPARATOR_CHAR, prefixLength - 1));
         inputBytes +=
-            unwindDirectoryStack(
-                directoryStack, currentParentString, commonPrefixLength, discardScratch, blobs);
-        for (int end = newParentString.length();
-            end > commonPrefixLength;
-            end = max(0, newParentString.lastIndexOf(PathFragment.SEPARATOR_CHAR, end - 1))) {
+            unwindDirectoryStack(directoryStack, lastStagedPath, commonParentEnd, digestDirectory);
+        for (int end = parentEnd;
+            end > commonParentEnd;
+            end = max(0, pathString.lastIndexOf(PathFragment.SEPARATOR_CHAR, end - 1))) {
           directoryStack.push(Directory.newBuilder());
         }
-        currentParent = newParent;
       }
+      lastStagedPath = path;
 
       Directory.Builder currentDirectory = checkNotNull(directoryStack.peek());
       String name = internalToUnicode(path.getBaseName());
@@ -766,14 +760,9 @@ public final class MerkleTreeComputer {
 
     inputBytes +=
         unwindDirectoryStack(
-            directoryStack,
-            currentParent.getPathString(),
-            /* targetLength= */ 0,
-            discardScratch,
-            blobs);
+            directoryStack, lastStagedPath, /* targetLength= */ 0, digestDirectory);
 
-    Digest rootDirectoryBlobDigest =
-        computeDirectoryDigest(directoryStack.pop().build(), discardScratch, blobs);
+    Digest rootDirectoryBlobDigest = digestDirectory.compute(directoryStack.pop().build());
     inputBytes += rootDirectoryBlobDigest.getSizeBytes();
     if (blobPolicy == BlobPolicy.DISCARD) {
       // Make sure that we didn't unnecessarily retain any blobs.
@@ -787,22 +776,22 @@ public final class MerkleTreeComputer {
     }
   }
 
-  private long unwindDirectoryStack(
+  private static long unwindDirectoryStack(
       Deque<Directory.Builder> directoryStack,
-      String currentParentString,
+      PathFragment lastStagedPath,
       int targetLength,
-      @Nullable byte[][] discardScratch,
-      @Nullable Map<Object, Object> blobs) {
+      MessageDigester digestDirectory)
+      throws IOException {
     long addedBytes = 0;
-    for (int end = currentParentString.length(); end > targetLength; ) {
-      Digest directoryBlobDigest =
-          computeDirectoryDigest(directoryStack.pop().build(), discardScratch, blobs);
+    String path = lastStagedPath.getPathString();
+    for (int end = lastStagedPath.getParentDirectoryLength(); end > targetLength; ) {
+      Digest directoryBlobDigest = digestDirectory.compute(directoryStack.pop().build());
       addedBytes += directoryBlobDigest.getSizeBytes();
-      int start = currentParentString.lastIndexOf(PathFragment.SEPARATOR_CHAR, end - 1) + 1;
+      int start = path.lastIndexOf(PathFragment.SEPARATOR_CHAR, end - 1) + 1;
       checkNotNull(directoryStack.peek())
           .addDirectories(
               DirectoryNode.newBuilder()
-                  .setName(internalToUnicode(currentParentString.substring(start, end)))
+                  .setName(internalToUnicode(path.substring(start, end)))
                   .setDigest(directoryBlobDigest)
                   .build());
       end = max(0, start - 1);
@@ -810,34 +799,13 @@ public final class MerkleTreeComputer {
     return addedBytes;
   }
 
-  private Digest computeDirectoryDigest(
-      Directory directory, @Nullable byte[][] discardScratch, @Nullable Map<Object, Object> blobs) {
-    if (discardScratch == null) {
-      byte[] directoryBlob = directory.toByteArray();
-      Digest digest = digestUtil.compute(directoryBlob);
-      if (digest.getSizeBytes() != 0) {
-        blobs.putIfAbsent(digest, directoryBlob);
-      }
-      return digest;
+  private Digest storeDirectory(MessageLite directory, Map<Object, Object> blobs) {
+    byte[] directoryBlob = directory.toByteArray();
+    Digest digest = digestUtil.compute(directoryBlob);
+    if (digest.getSizeBytes() != 0) {
+      blobs.putIfAbsent(digest, directoryBlob);
     }
-    int size = directory.getSerializedSize();
-    if (size == 0) {
-      return emptyDigest;
-    }
-    if (discardScratch[0] == null || discardScratch[0].length < size) {
-      discardScratch[0] = new byte[size];
-    }
-    byte[] buf = discardScratch[0];
-    // Bound the stream to size so that checkNoSpaceLeft ignores spare capacity in buf.
-    CodedOutputStream out = CodedOutputStream.newInstance(buf, 0, size);
-    try {
-      directory.writeTo(out);
-    } catch (IOException e) {
-      // writeTo throws only when the declared size does not match the bytes written.
-      throw new IllegalStateException(e);
-    }
-    out.checkNoSpaceLeft();
-    return digestUtil.compute(buf, 0, size);
+    return digest;
   }
 
   private <T> ListenableFuture<ImmutableMap<T, MerkleTree.RootOnly>> precomputeSubTrees(
@@ -1253,19 +1221,6 @@ public final class MerkleTreeComputer {
       builder.setNodeProperties(nodeProperties);
     }
     directory.addFiles(builder.build());
-  }
-
-  /** Equivalent to {@code parent.equals(path.getParentDirectory())} for relative paths. */
-  @VisibleForTesting
-  static boolean isParentDirectory(PathFragment parent, PathFragment path) {
-    String pathString = path.getPathString();
-    if (pathString.isEmpty()) {
-      return false;
-    }
-    int lastSeparator = pathString.lastIndexOf(PathFragment.SEPARATOR_CHAR);
-    int parentLength = max(lastSeparator, 0);
-    String parentString = parent.getPathString();
-    return parentString.length() == parentLength && pathString.startsWith(parentString);
   }
 
   private static ImmutableSortedMap<PathFragment, ActionInput> explodeDirectory(

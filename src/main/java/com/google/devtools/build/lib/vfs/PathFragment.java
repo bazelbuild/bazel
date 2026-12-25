@@ -361,30 +361,35 @@ public abstract sealed class PathFragment
    */
   @Nullable
   public PathFragment getParentDirectory() {
-    int lastSeparator = normalizedPath.lastIndexOf(SEPARATOR_CHAR);
-
-    // For absolute paths we need to specially handle when we hit root
-    // Relative paths can't hit this path as driveStrLength == 0
-    if (getDriveStrLength() > 0) {
-      if (lastSeparator < getDriveStrLength()) {
-        if (normalizedPath.length() > getDriveStrLength()) {
-          String newPath = normalizedPath.substring(0, getDriveStrLength());
-          return makePathFragment(newPath, getDriveStrLength());
-        } else {
-          return null;
-        }
-      }
-    } else {
-      if (lastSeparator == -1) {
-        if (!isEmpty()) {
-          return EMPTY_FRAGMENT;
-        } else {
-          return null;
-        }
-      }
+    int end = getParentDirectoryLength();
+    if (end == -1) {
+      return null;
     }
-    String newPath = normalizedPath.substring(0, lastSeparator);
-    return makePathFragment(newPath, getDriveStrLength());
+    return end == 0
+        ? EMPTY_FRAGMENT
+        : makePathFragment(normalizedPath.substring(0, end), getDriveStrLength());
+  }
+
+  /**
+   * Returns the length of the parent path without allocating it, or {@code -1} if this path has no
+   * parent.
+   */
+  public int getParentDirectoryLength() {
+    int driveLength = getDriveStrLength();
+    return normalizedPath.length() == driveLength
+        ? -1
+        : Math.max(driveLength, normalizedPath.lastIndexOf(SEPARATOR_CHAR));
+  }
+
+  /**
+   * Returns whether both paths have a parent and those parents are equal, without allocating the
+   * parent paths.
+   */
+  public boolean hasSameParent(PathFragment other) {
+    int end = getParentDirectoryLength();
+    return end != -1
+        && end == other.getParentDirectoryLength()
+        && normalizedPath.regionMatches(0, other.normalizedPath, 0, end);
   }
 
   /**
