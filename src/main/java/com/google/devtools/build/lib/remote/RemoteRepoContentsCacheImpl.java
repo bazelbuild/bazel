@@ -234,9 +234,11 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
       if (result.getOutputDirectoriesCount() != 1) {
         return;
       }
+      var treeDigest = result.getOutputDirectories(0).getTreeDigest();
+      remoteFs.recordUploadedTree(treeDigest);
       remoteFs.injectUploadedRepo(
           repoName,
-          manifest.getDirectoryTree(result.getOutputDirectories(0).getTreeDigest()),
+          manifest.getDirectoryTree(treeDigest),
           markerFileContent);
     } catch (ExecException | IOException e) {
       reporter.handle(
@@ -297,6 +299,11 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     if (env.valuesMissing() || finalEntry == null) {
       return false;
     }
+    // Not every cache checks that it still has all files of a Tree before it serves an entry. Fetch
+    // the repo instead of retrieving it, which also uploads the lost files again.
+    if (remoteFs.hasLostFiles(finalEntry.repoDirectory().getTreeDigest())) {
+      return false;
+    }
 
     ListenableFuture<byte[]> markerFileContentFuture;
     ListenableFuture<Tree> repoDirectoryContentFuture;
@@ -347,7 +354,11 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
 
     try (var span = profile(repoName, "Install cached repository")) {
       return remoteFs.injectRemoteRepo(
-          repoName, repoDirectoryContentFuture.resultNow(), markerFileContent, env);
+          repoName,
+          finalEntry.repoDirectory().getTreeDigest(),
+          repoDirectoryContentFuture.resultNow(),
+          markerFileContent,
+          env);
     }
   }
 
