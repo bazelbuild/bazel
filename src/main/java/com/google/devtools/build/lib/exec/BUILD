@@ -196,6 +196,7 @@ java_library(
     name = "runfiles_tree_updater",
     srcs = ["RunfilesTreeUpdater.java"],
     deps = [
+        ":shared_runfiles_copies",
         ":symlink_tree_helper",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:exec_exception",
@@ -490,9 +491,25 @@ java_library(
 )
 
 java_library(
+    name = "shared_runfiles_copies",
+    srcs = [
+        "SharedRunfilesCopies.java",
+        "SharedRunfilesCopiesGarbageCollectorIdleTask.java",
+    ],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/server:idle_task",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//third_party/java/flogger",
+        "//third_party/java/guava:concurrent",
+    ],
+)
+
+java_library(
     name = "symlink_tree_helper",
     srcs = ["SymlinkTreeHelper.java"],
     deps = [
+        ":shared_runfiles_copies",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
         "//src/main/java/com/google/devtools/build/lib/actions:exec_exception",
@@ -512,6 +529,7 @@ java_library(
     name = "symlink_tree_strategy",
     srcs = ["SymlinkTreeStrategy.java"],
     deps = [
+        ":shared_runfiles_copies",
         ":symlink_tree_helper",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",

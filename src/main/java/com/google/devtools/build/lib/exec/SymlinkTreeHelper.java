@@ -48,6 +48,7 @@ public final class SymlinkTreeHelper {
   private final Path inputManifest;
   private final Path outputManifest;
   private final Path symlinkTreeRoot;
+  private final SharedRunfilesCopies sharedCopies;
 
   /**
    * Creates SymlinkTreeHelper instance. Can be used independently of SymlinkTreeAction.
@@ -55,8 +56,14 @@ public final class SymlinkTreeHelper {
    * @param inputManifest exec path to the input runfiles manifest
    * @param outputManifest path to the output runfiles manifest
    * @param symlinkTreeRoot the root of the symlink tree to be created
+   * @param sharedCopies the copies of files in other runfiles trees, used if the file system
+   *     emulates symlinks to files with copies
    */
-  public SymlinkTreeHelper(Path inputManifest, Path outputManifest, Path symlinkTreeRoot) {
+  public SymlinkTreeHelper(
+      Path inputManifest,
+      Path outputManifest,
+      Path symlinkTreeRoot,
+      SharedRunfilesCopies sharedCopies) {
     // Do not indirect paths through overlay filesystems (such as the action filesystem or a
     // snapshotting filesystem), for a few reasons:
     // (1) we always want to create the symlinks on disk, even if the overlay filesystem creates
@@ -71,11 +78,17 @@ public final class SymlinkTreeHelper {
     this.inputManifest = inputManifest.forHostFileSystem();
     this.outputManifest = outputManifest.forHostFileSystem();
     this.symlinkTreeRoot = symlinkTreeRoot.forHostFileSystem();
+    this.sharedCopies = sharedCopies;
   }
 
   interface TargetPathFunction<T> {
     /** Obtains a symlink target path from a T. */
     PathFragment get(T target) throws IOException;
+  }
+
+  private interface EntryCreator<T> {
+    /** Creates a symlink, or what the file system emulates it with, from a T. */
+    void create(Path entry, T target) throws IOException;
   }
 
   /**
@@ -95,23 +108,53 @@ public final class SymlinkTreeHelper {
   /** Creates a symlink tree for a fileset by making VFS calls. */
   public void createFilesetSymlinks(Map<PathFragment, PathFragment> symlinkMap)
       throws ExecException {
-    createSymlinks(symlinkMap, (path) -> path);
+    createSymlinks(symlinkMap, (path) -> path, Path::createSymbolicLink);
   }
 
   /** Creates a symlink tree for a runfiles by making VFS calls. */
   public void createRunfilesSymlinks(Map<PathFragment, Artifact> symlinks) throws ExecException {
-    createSymlinks(
-        symlinks,
+    TargetPathFunction<Artifact> targetPathFn =
         (artifact) ->
             artifact.isSymlink()
                 // Unresolved symlinks are created textually.
                 ? artifact.getPath().readSymbolicLink()
-                : artifact.getPath().asFragment());
+                : artifact.getPath().asFragment();
+    boolean fileSymlinksAreCopies = requiresExistingFileTargets();
+    createSymlinks(
+        symlinks,
+        targetPathFn,
+        (entry, artifact) -> {
+          if (fileSymlinksAreCopies && canShareCopy(artifact)) {
+            PathFragment target = targetPathFn.get(artifact);
+            // With --experimental_sibling_repository_layout, the path of a file in an external
+            // repository doesn't end with its exec path.
+            PathFragment execPath = artifact.getExecPath();
+            sharedCopies.create(entry, target, target.endsWith(execPath) ? execPath : target);
+          } else {
+            entry.createSymbolicLink(targetPathFn.get(artifact));
+          }
+        });
+  }
+
+  /**
+   * Returns whether the runfiles trees can share one read-only copy of the file.
+   *
+   * <p>Source files of the main repository are excluded, since tests may edit their test data or a
+   * copy of it that has the same attributes. They are usually small. Action outputs are read-only
+   * anyway, and nothing should edit an external repository.
+   */
+  private static boolean canShareCopy(Artifact artifact) {
+    return !artifact.isSymlink()
+        && !artifact.isDirectory()
+        && (!artifact.isSourceArtifact() || artifact.getRoot().isExternal());
   }
 
   /** Creates a symlink tree. */
   private <T> void createSymlinks(
-      Map<PathFragment, T> symlinkMap, TargetPathFunction<T> targetPathFn) throws ExecException {
+      Map<PathFragment, T> symlinkMap,
+      TargetPathFunction<T> targetPathFn,
+      EntryCreator<T> entryCreator)
+      throws ExecException {
     // Our strategy is to minimize mutating file system operations as much as possible. Ideally, if
     // there is an existing symlink tree with the expected contents, we don't make any changes. Our
     // algorithm goes as follows:
@@ -157,7 +200,8 @@ public final class SymlinkTreeHelper {
         }
         parentDir.addSymlink(path.getBaseName(), entry.getValue());
       }
-      root.syncTreeRecursively(symlinkTreeRoot, targetPathFn, requiresExistingFileTargets());
+      root.syncTreeRecursively(
+          symlinkTreeRoot, targetPathFn, entryCreator, requiresExistingFileTargets());
       createWorkspaceSubdirectory();
     } catch (IOException e) {
       throw new EnvironmentalExecException(e, Code.SYMLINK_TREE_CREATION_IO_EXCEPTION);
@@ -248,13 +292,17 @@ public final class SymlinkTreeHelper {
      * Makes the directory at the given path match this node.
      *
      * @param targetPathFn computes the target path of a symlink from its value
+     * @param entryCreator creates the symlinks
      * @param fileSymlinksAreCopies whether the file system emulates symlinks to regular files with
      *     copies (see {@link SymlinkTreeHelper#requiresExistingFileTargets}). In this case, an
      *     existing symlink (or junction) is replaced rather than kept as-is, as it may be a
      *     junction to a file that was created while the file didn't exist yet.
      */
     void syncTreeRecursively(
-        Path at, TargetPathFunction<T> targetPathFn, boolean fileSymlinksAreCopies)
+        Path at,
+        TargetPathFunction<T> targetPathFn,
+        EntryCreator<T> entryCreator,
+        boolean fileSymlinksAreCopies)
         throws IOException {
       FileStatus stat = at.statIfFound(Symlinks.NOFOLLOW);
       if (stat == null || !stat.isDirectory()) {
@@ -262,7 +310,7 @@ public final class SymlinkTreeHelper {
           at.deleteTree();
         }
         at.createDirectoryAndParents();
-        createMissingEntries(at, targetPathFn);
+        createMissingEntries(at, entryCreator);
         return;
       }
       // If the directory already exists, ensure it has appropriate permissions.
@@ -294,29 +342,29 @@ public final class SymlinkTreeHelper {
         } else if (directories.containsKey(basename) && dirent.getType() == Dirent.Type.DIRECTORY) {
           directories
               .remove(basename)
-              .syncTreeRecursively(next, targetPathFn, fileSymlinksAreCopies);
+              .syncTreeRecursively(next, targetPathFn, entryCreator, fileSymlinksAreCopies);
         } else {
           next.deleteTree();
         }
       }
 
-      createMissingEntries(at, targetPathFn);
+      createMissingEntries(at, entryCreator);
     }
 
-    void createMissingEntries(Path at, TargetPathFunction<T> targetPathFn) throws IOException {
+    void createMissingEntries(Path at, EntryCreator<T> entryCreator) throws IOException {
       for (Map.Entry<String, T> entry : symlinks.entrySet()) {
         Path next = at.getChild(entry.getKey());
         T value = entry.getValue();
         if (value == null) {
           FileSystemUtils.createEmptyFile(next);
         } else {
-          next.createSymbolicLink(targetPathFn.get(value));
+          entryCreator.create(next, value);
         }
       }
       for (Map.Entry<String, Directory<T>> entry : directories.entrySet()) {
         Path next = at.getChild(entry.getKey());
         next.createDirectory();
-        entry.getValue().createMissingEntries(next, targetPathFn);
+        entry.getValue().createMissingEntries(next, entryCreator);
       }
     }
   }

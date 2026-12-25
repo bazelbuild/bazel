@@ -127,14 +127,18 @@ static int64_t WindowsFileTimeToUnixNanos(LARGE_INTEGER filetime) {
   return (filetime.QuadPart - 116444736000000000LL) * 100LL;
 }
 
-int GetChangeTime(const WCHAR* path, bool follow_reparse_points,
-                  int64_t* result, wstring* error) {
+// Retrieves information of the given class about the file at `path`.
+// `function` is the name of the caller for error messages.
+static int GetFileInfo(const WCHAR* function, const WCHAR* path,
+                       bool follow_reparse_points,
+                       FILE_INFO_BY_HANDLE_CLASS info_class, LPVOID info,
+                       DWORD info_size, wstring* error) {
   if (!IsAbsoluteNormalizedWindowsPath(path)) {
     if (error) {
-      *error = MakeErrorMessage(WSTR(__FILE__), __LINE__, L"GetChangeTime",
-                                path, L"expected an absolute Windows path");
+      *error = MakeErrorMessage(WSTR(__FILE__), __LINE__, function, path,
+                                L"expected an absolute Windows path");
     }
-    return GetChangeTimeResult::kError;
+    return GetFileInfoResult::kError;
   }
 
   AutoHandle handle;
@@ -149,30 +153,49 @@ int GetChangeTime(const WCHAR* path, bool follow_reparse_points,
   if (!handle.IsValid()) {
     DWORD err = GetLastError();
     if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
-      return GetChangeTimeResult::kDoesNotExist;
+      return GetFileInfoResult::kDoesNotExist;
     } else if (err == ERROR_ACCESS_DENIED) {
-      return GetChangeTimeResult::kAccessDenied;
+      return GetFileInfoResult::kAccessDenied;
     }
     if (error) {
       *error =
           MakeErrorMessage(WSTR(__FILE__), __LINE__, L"CreateFileW", path, err);
     }
-    return GetChangeTimeResult::kError;
+    return GetFileInfoResult::kError;
   }
 
-  FILE_BASIC_INFO info;
-  if (!GetFileInformationByHandleEx(handle, FileBasicInfo, (LPVOID)&info,
-                                    sizeof(FILE_BASIC_INFO))) {
+  if (!GetFileInformationByHandleEx(handle, info_class, info, info_size)) {
     DWORD err = GetLastError();
     if (error) {
       *error = MakeErrorMessage(WSTR(__FILE__), __LINE__,
                                 L"GetFileInformationByHandleEx", path, err);
     }
-    return GetChangeTimeResult::kError;
+    return GetFileInfoResult::kError;
   }
 
-  *result = WindowsFileTimeToUnixNanos(info.ChangeTime);
-  return GetChangeTimeResult::kSuccess;
+  return GetFileInfoResult::kSuccess;
+}
+
+int GetChangeTime(const WCHAR* path, bool follow_reparse_points,
+                  int64_t* result, wstring* error) {
+  FILE_BASIC_INFO info;
+  int status = GetFileInfo(L"GetChangeTime", path, follow_reparse_points,
+                           FileBasicInfo, &info, sizeof(info), error);
+  if (status == GetFileInfoResult::kSuccess) {
+    *result = WindowsFileTimeToUnixNanos(info.ChangeTime);
+  }
+  return status;
+}
+
+int GetHardLinkCount(const WCHAR* path, bool follow_reparse_points,
+                     int64_t* result, wstring* error) {
+  FILE_STANDARD_INFO info;
+  int status = GetFileInfo(L"GetHardLinkCount", path, follow_reparse_points,
+                           FileStandardInfo, &info, sizeof(info), error);
+  if (status == GetFileInfoResult::kSuccess) {
+    *result = info.NumberOfLinks;
+  }
+  return status;
 }
 
 wstring GetLongPath(const WCHAR* path, unique_ptr<WCHAR[]>* result) {

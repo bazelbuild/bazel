@@ -231,6 +231,11 @@ public class WindowsFileSystem extends JavaIoFileSystem {
           }
 
           @Override
+          public int getHardLinkCount() throws IOException {
+            return WindowsFileOperations.getHardLinkCount(nioPath.toString(), followSymlinks);
+          }
+
+          @Override
           public int getPermissions() {
             // Files on Windows are implicitly readable and executable.
             return 0555 | (attributes.isReadOnly() ? 0 : 0200);
