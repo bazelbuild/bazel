@@ -26,8 +26,6 @@ import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.collect.ImmutableSortedSet;
 import com.google.common.collect.Iterables;
 import com.google.common.io.BaseEncoding;
-import com.google.devtools.build.lib.actions.ActionInput;
-import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.Artifact.ArchivedTreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
@@ -78,16 +76,11 @@ public class TreeArtifactValue implements HasDigest, SkyValue {
       NamedForkJoinPool.newNamedPool(
           "tree-artifact-visitor", Runtime.getRuntime().availableProcessors());
 
-  /**
-   * Comparator based on exec path which works on {@link ActionInput} as opposed to {@link
-   * com.google.devtools.build.lib.actions.Artifact}. This way, we can use an {@link ActionInput} to
-   * search {@link #childData}.
-   */
   // TODO(b/576581171): Investigate replacing ImmutableSortedMap with a sorted ImmutableMap to avoid
   // comparators inconsistent with equals.
   @SerializationConstant @VisibleForSerialization
-  static final Comparator<ActionInput> EXEC_PATH_COMPARATOR =
-      Comparator.comparing(ActionInput::getExecPath);
+  static final Comparator<TreeFileArtifact> EXEC_PATH_COMPARATOR =
+      TreeFileArtifact::compareExecPaths;
 
   static final ImmutableSortedMap<TreeFileArtifact, FileArtifactValue> EMPTY_MAP =
       childDataBuilder().buildOrThrow();
@@ -373,19 +366,11 @@ public class TreeArtifactValue implements HasDigest, SkyValue {
   }
 
   /** Returns an entry for child with given exec path or null if no such child is present. */
-  @SuppressWarnings("unchecked")
   @Nullable
   public Map.Entry<TreeFileArtifact, FileArtifactValue> findChildEntryByExecPath(
       PathFragment execPath) {
-    ActionInput searchToken = ActionInputHelper.fromPath(execPath);
-    // Not really a copy -- original map is already an ImmutableSortedMap using the same comparator.
-    ImmutableSortedMap<ActionInput, FileArtifactValue> casted =
-        ImmutableSortedMap.copyOf(childData, EXEC_PATH_COMPARATOR);
-    checkState(casted == (Object) childData, "Casting children resulted with a copy");
-    Map.Entry<? extends ActionInput, FileArtifactValue> entry = casted.floorEntry(searchToken);
-    return entry != null && entry.getKey().getExecPath().equals(execPath)
-        ? (Map.Entry<TreeFileArtifact, FileArtifactValue>) entry
-        : null;
+    int index = TreeFileArtifact.indexOfExecPath(childData.keySet().asList(), execPath);
+    return index >= 0 ? childData.entrySet().asList().get(index) : null;
   }
 
   /** Returns true if the {@link TreeFileArtifact}s are only stored remotely. */

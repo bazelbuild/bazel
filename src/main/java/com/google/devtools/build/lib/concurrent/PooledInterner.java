@@ -72,6 +72,14 @@ public abstract class PooledInterner<T> implements Interner<T> {
   }
 
   /**
+   * Best-effort reuse without populating the weak interner on misses. If a canonical instance is
+   * collected between the lookup and weakIntern, the latter may insert the sample in its place.
+   */
+  public final T weakInternIfPresent(T sample) {
+    return internerAsMap.containsKey(sample) ? weakIntern(sample) : sample;
+  }
+
+  /**
    * Removes sample from the weak interner. Client can call this method when the sample is already
    * stored in the global pool in order to reduce the memory overhead.
    */

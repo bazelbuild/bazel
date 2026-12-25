@@ -19,6 +19,7 @@ import static com.google.common.collect.MoreCollectors.onlyElement;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.ensureMemoizedIsInitializedIsSet;
+import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.prepareActionForSerializationDump;
 import static com.google.devtools.build.lib.skyframe.serialization.testutils.Dumper.dumpStructureWithEquivalenceReduction;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
@@ -204,7 +205,7 @@ public final class CppCompileActionTest extends BuildViewTestCase {
     writeHelloLibraryFiles();
 
     CppCompileAction compileMainBinary = findAction("//main:main", "main.pic.o");
-    ensureMemoizedIsInitializedIsSet(compileMainBinary);
+    prepareActionForSerializationDump(compileMainBinary);
     String originalStructure = dumpStructureWithEquivalenceReduction(compileMainBinary);
 
     // Mutates the inputs to show that serialization resets them.
