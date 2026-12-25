@@ -110,6 +110,7 @@ java_test(
         "//src/test/java/com/google/devtools/build/lib/actions/util",
         "//src/test/java/com/google/devtools/build/lib/exec/util",
         "//third_party/java/guava:collect",
+        "//third_party/java/guava:testing",
         "//third_party/java/junit",
         "//third_party/java/testparameterinjector",
         "//third_party/java/truth",
