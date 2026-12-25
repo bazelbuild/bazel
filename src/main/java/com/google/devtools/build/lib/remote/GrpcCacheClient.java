@@ -134,6 +134,8 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
 
   private final AtomicBoolean closed = new AtomicBoolean();
 
+  @Nullable private volatile ListenableFuture<String> cachedAuthority;
+
   @Override
   public boolean shouldVerifyDownloads() {
     return options.getRemoteVerifyDownloads();
@@ -414,7 +416,17 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
 
   @Override
   public ListenableFuture<String> getAuthority() {
-    return channel.withChannelFuture(ch -> Futures.immediateFuture(ch.authority()));
+    ListenableFuture<String> cached = cachedAuthority;
+    if (cached != null) {
+      return cached;
+    }
+    return Futures.transform(
+        channel.withChannelFuture(ch -> Futures.immediateFuture(ch.authority())),
+        authority -> {
+          cachedAuthority = Futures.immediateFuture(authority);
+          return authority;
+        },
+        directExecutor());
   }
 
   @Override

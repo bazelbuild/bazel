@@ -20,7 +20,6 @@ import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem.InodeOrErrno;
-import javax.annotation.concurrent.GuardedBy;
 
 /**
  * This interface defines the function directly supported by the "files" stored in a
@@ -36,22 +35,22 @@ public abstract non-sealed class InMemoryContentInfo implements FileStatus, Inod
   protected final Clock clock;
 
   /**
-   * Stores the time when the file was last modified, in nanoseconds since the Unix epoch. This is
-   * atomically updated whenever the file changes, so all accesses must be synchronized.
+   * Stores the time when the file was last modified, in nanoseconds since the Unix epoch. Writes
+   * are guarded by {@code this}; reads are lock-free via {@code volatile}.
    */
-  @GuardedBy("this")
-  private long lastModifiedTimeNanos;
+  private volatile long lastModifiedTimeNanos;
 
   /**
    * Stores the time when the file information was changed, in nanoseconds since the Unix epoch.
-   * This is atomically updated whenever the file changes, so all accesses must be synchronized.
+   * Writes are guarded by {@code this}; reads are lock-free via {@code volatile}.
    */
-  @GuardedBy("this")
-  private long lastChangeTimeNanos;
+  private volatile long lastChangeTimeNanos;
 
-  /** Stores the file's permission bits. */
-  @GuardedBy("this")
-  private int permissions = 0644;
+  /**
+   * Stores the file's permission bits. Writes are guarded by {@code this}; reads are lock-free via
+   * {@code volatile}.
+   */
+  private volatile int permissions = 0644;
 
   protected InMemoryContentInfo(Clock clock) {
     this.clock = checkNotNull(clock, "clock");
@@ -96,7 +95,7 @@ public abstract non-sealed class InMemoryContentInfo implements FileStatus, Inod
    * nanoseconds since the Unix epoch.
    */
   @Override
-  public synchronized long getLastModifiedTimeNanos() {
+  public long getLastModifiedTimeNanos() {
     return lastModifiedTimeNanos;
   }
 
@@ -105,7 +104,7 @@ public abstract non-sealed class InMemoryContentInfo implements FileStatus, Inod
    * since the Unix epoch.
    */
   @Override
-  public synchronized long getLastChangeTimeNanos() {
+  public long getLastChangeTimeNanos() {
     return lastChangeTimeNanos;
   }
 
@@ -119,7 +118,7 @@ public abstract non-sealed class InMemoryContentInfo implements FileStatus, Inod
   }
 
   @Override
-  public final synchronized int getPermissions() {
+  public final int getPermissions() {
     return permissions;
   }
 
@@ -185,7 +184,7 @@ public abstract non-sealed class InMemoryContentInfo implements FileStatus, Inod
     markChangeTime();
   }
 
-  private synchronized boolean checkPermissions(int mask) {
+  private boolean checkPermissions(int mask) {
     return (permissions & mask) != 0;
   }
 
