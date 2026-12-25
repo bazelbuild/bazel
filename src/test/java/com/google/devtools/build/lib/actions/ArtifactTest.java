@@ -114,29 +114,46 @@ public final class ArtifactTest {
   }
 
   @Test
-  public void testEquivalenceRelation() {
-    PathFragment aPath = PathFragment.create("src/a");
-    PathFragment bPath = PathFragment.create("src/b");
-    assertThat(ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, aPath))
-        .isEqualTo(ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, aPath));
-    assertThat(ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, bPath))
-        .isEqualTo(ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, bPath));
-    assertThat(
-            ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, aPath)
-                .equals(ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, bPath)))
-        .isFalse();
+  public void equalityWithCollidingExecPathHashes(
+      @TestParameter boolean materializeFirst, @TestParameter boolean materializeSecond) {
+    var factory = new ArtifactFactory(execDir.getParentDirectory(), "blaze-out");
+    PathFragment a = PathFragment.create("src/Aa");
+    PathFragment b = PathFragment.create("src/BB");
+    Artifact first = factory.getDerivedArtifact(a, rootDir, ActionsTestUtil.NULL_ARTIFACT_OWNER);
+    Artifact second = factory.getDerivedArtifact(b, rootDir, ActionsTestUtil.NULL_ARTIFACT_OWNER);
+    if (materializeFirst) {
+      assertThat(first.getExecPathString()).isEqualTo("root/src/Aa");
+    }
+    if (materializeSecond) {
+      assertThat(second.getExecPathString()).isEqualTo("root/src/BB");
+    }
+
+    assertThat(first.hashCode()).isEqualTo(second.hashCode());
+    new EqualsTester()
+        .addEqualityGroup(first, ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, a))
+        .addEqualityGroup(second, ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, b))
+        .testEquals();
   }
 
   @Test
-  public void testComparison() {
-    PathFragment aPath = PathFragment.create("src/a");
-    PathFragment bPath = PathFragment.create("src/b");
-    Artifact aArtifact = ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, aPath);
-    Artifact bArtifact = ActionsTestUtil.createArtifactWithRootRelativePath(rootDir, bPath);
-    assertThat(Artifact.EXEC_PATH_COMPARATOR.compare(aArtifact, bArtifact)).isEqualTo(-1);
-    assertThat(Artifact.EXEC_PATH_COMPARATOR.compare(aArtifact, aArtifact)).isEqualTo(0);
-    assertThat(Artifact.EXEC_PATH_COMPARATOR.compare(bArtifact, bArtifact)).isEqualTo(0);
-    assertThat(Artifact.EXEC_PATH_COMPARATOR.compare(bArtifact, aArtifact)).isEqualTo(1);
+  public void execPathOrderIsIndependentOfMaterialization(
+      @TestParameter boolean materializeFirst, @TestParameter boolean materializeSecond) {
+    var factory = new ArtifactFactory(execDir.getParentDirectory(), "blaze-out");
+    var owner = ActionsTestUtil.NULL_ARTIFACT_OWNER;
+    var first = factory.getDerivedArtifact(PathFragment.create("src/Z"), rootDir, owner);
+    var second = factory.getDerivedArtifact(PathFragment.create("src/a"), rootDir, owner);
+    if (materializeFirst) {
+      assertThat(first.getExecPathString()).isEqualTo("root/src/Z");
+    }
+    if (materializeSecond) {
+      assertThat(second.getExecPathString()).isEqualTo("root/src/a");
+    }
+
+    assertThat(Artifact.EXEC_PATH_COMPARATOR.compare(first, second)).isLessThan(0);
+    assertThat(Artifact.EXEC_PATH_COMPARATOR.compare(second, first)).isGreaterThan(0);
+    assertThat(Artifact.EXEC_PATH_COMPARATOR.compare(first, first)).isEqualTo(0);
+    assertThat(first.execPathKey().prefix()).isEqualTo(materializeFirst ? "" : "root/");
+    assertThat(second.execPathKey().prefix()).isEqualTo(materializeSecond ? "" : "root/");
   }
 
   @Test
@@ -328,6 +345,31 @@ public final class ArtifactTest {
     }
 
     tester.runTests();
+  }
+
+  @Test
+  public void derivedArtifactCodecIgnoresExecPathMaterialization() throws Exception {
+    var factory = new ArtifactFactory(execDir.getParentDirectory(), "blaze-out");
+    var relative = PathFragment.create("dir/output");
+    var artifact =
+        factory.getDerivedArtifact(relative, rootDir, ActionsTestUtil.NULL_ARTIFACT_OWNER);
+    artifact.setGeneratingActionKey(ActionsTestUtil.NULL_ACTION_LOOKUP_DATA);
+    var codecs =
+        new ObjectCodecs(
+            AutoRegistry.get().getBuilder().addReferenceConstant(rootDir).build(),
+            ImmutableClassToInstanceMap.of(
+                ArtifactSerializationContext.class, factory::getSourceArtifact));
+
+    var bytes = codecs.serialize(artifact);
+    PathFragment full = artifact.getExecPath();
+    assertThat(codecs.serialize(artifact)).isEqualTo(bytes);
+
+    var decoded = (DerivedArtifact) codecs.deserialize(bytes);
+    assertThat(decoded.getRootRelativePath()).isEqualTo(relative);
+    assertThat(decoded.getExecPath()).isEqualTo(full);
+    assertThat(decoded).isEqualTo(artifact);
+    assertThat(decoded.hashCode()).isEqualTo(artifact.hashCode());
+    assertThat(decoded.getGeneratingActionKey()).isEqualTo(artifact.getGeneratingActionKey());
   }
 
   @Test

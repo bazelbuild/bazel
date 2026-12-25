@@ -3922,6 +3922,7 @@ java_library(
         ":action_artifact_cycle_reporter",
         ":action_environment_function",
         ":action_execution_function",
+        ":action_execution_value",
         ":action_execution_inactivity_watchdog",
         ":action_lookup_conflict_finding_function",
         ":action_lookup_conflict_finding_value",

@@ -188,11 +188,13 @@ public final class ArtifactRoot implements Comparable<ArtifactRoot>, FileRootApi
   private final Root root;
   private final PathFragment execPath;
   private final RootType rootType;
+  private final transient String execPathPrefix;
 
   private ArtifactRoot(Root root, PathFragment execPath, RootType rootType) {
     this.root = Preconditions.checkNotNull(root);
     this.execPath = execPath;
     this.rootType = rootType;
+    this.execPathPrefix = execPath.isEmpty() ? "" : execPath.getPathString() + '/';
   }
 
   @Override
@@ -215,6 +217,10 @@ public final class ArtifactRoot implements Comparable<ArtifactRoot>, FileRootApi
   @Override
   public String getExecPathString() {
     return execPath.getPathString();
+  }
+
+  String execPathPrefix() {
+    return execPathPrefix;
   }
 
   public RootType getRootType() {
