@@ -14,8 +14,11 @@
 package com.google.devtools.build.lib.analysis;
 
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetOwnerScope;
 import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.skyframe.NotComparableSkyValue;
+import javax.annotation.Nullable;
 
 /**
  * Super-interface for {@link ConfiguredTargetValue} and {@link RuleConfiguredObjectValue}
@@ -34,13 +37,22 @@ public interface ConfiguredObjectValue extends NotComparableSkyValue {
    *   <li>building the repo mapping manifest for runfiles
    * </ul>
    *
-   * If the caller has not specified that this map needs to be constructed (via the constructor
-   * argument in {@link
-   * com.google.devtools.build.lib.skyframe.ConfiguredTargetFunction#ConfiguredTargetFunction} or
-   * {@link com.google.devtools.build.lib.skyframe.AspectFunction#AspectFunction}), calling this
-   * will crash.
+   * Returns null when transitive package tracking is disabled or after analysis data is cleared.
    */
   // TODO(b/283125139): Most builds never need to build a repo mapping manifest. Store transitive
   // packages outside of configured object values to save the wasted field.
+  @Nullable
   NestedSet<Package.Metadata> getTransitivePackages();
+
+  /** Returns an owned copy for serialization. The interned package sets have no owner. */
+  @Nullable
+  default NestedSet<Package.Metadata> getOwnedTransitivePackages() {
+    var packages = getTransitivePackages();
+    if (packages == null) {
+      return null;
+    }
+    try (var unused = NestedSetOwnerScope.enterWithoutIdentity()) {
+      return NestedSetBuilder.owned(packages);
+    }
+  }
 }

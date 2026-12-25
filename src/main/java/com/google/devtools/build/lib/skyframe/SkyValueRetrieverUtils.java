@@ -19,6 +19,7 @@ import com.google.devtools.build.lib.actions.ActionLookupData;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.ActionLookupSummaryKey;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.analysis.ConfiguredObjectValue;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.skyframe.serialization.DependOnFutureShim.DefaultDependOnFutureShim;
@@ -47,7 +48,10 @@ import com.google.devtools.build.skyframe.Version;
 public final class SkyValueRetrieverUtils {
 
   public static RetrievalResult retrieveRemoteSkyValue(
-      SkyKey key, Environment env, SkycacheReaderDepsProvider analysisCachingDeps)
+      SkyKey key,
+      Environment env,
+      SkycacheReaderDepsProvider analysisCachingDeps,
+      boolean requireTransitivePackages)
       throws InterruptedException {
     if (env.inErrorBubbling()) {
       // Remote retrieval during error bubbling causes incorrect error propagation. See b/449016469.
@@ -85,7 +89,8 @@ public final class SkyValueRetrieverUtils {
       retrievalResult =
           retriever.tryRetrieve(env, new DefaultDependOnFutureShim(env), client, key, state);
       retrievalResult =
-          maybeUnwrapVersionedSkyValue(key, retrievalResult, env, analysisCachingDeps);
+          validateAndUnwrapAnalysisValue(
+              key, retrievalResult, env, analysisCachingDeps, requireTransitivePackages, state);
       if ((retrievalResult instanceof RetrievedValue || retrievalResult instanceof NoCachedData)
           && state.markResultRecorded()) {
         analysisCachingDeps.recordRetrievalResult(
@@ -115,14 +120,26 @@ public final class SkyValueRetrieverUtils {
     return retrievalResult;
   }
 
-  private static RetrievalResult maybeUnwrapVersionedSkyValue(
+  private static RetrievalResult validateAndUnwrapAnalysisValue(
       SkyKey key,
       RetrievalResult retrievalResult,
       Environment env,
-      SkycacheReaderDepsProvider analysisCachingDeps) {
+      SkycacheReaderDepsProvider analysisCachingDeps,
+      boolean requireTransitivePackages,
+      RetrievalContext state) {
     if (!(key instanceof ActionLookupKey)
         || !(retrievalResult instanceof RetrievedValue(SkyValue value))) {
       return retrievalResult;
+    }
+
+    if (requireTransitivePackages) {
+      var payload = value instanceof AnalysisValueWithMtsv versioned ? versioned.value() : value;
+      if (payload instanceof ConfiguredObjectValue configured
+          && configured.getTransitivePackages() == null) {
+        var miss = NoCachedData.of(MissReason.MISS_REASON_MISSING_TRANSITIVE_PACKAGES);
+        state.rejectRetrievedValue(miss);
+        return miss;
+      }
     }
 
     if (value instanceof AnalysisValueWithMtsv(SkyValue innerValue, Version mtsv)) {

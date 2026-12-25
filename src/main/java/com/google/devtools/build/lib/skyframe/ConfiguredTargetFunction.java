@@ -268,7 +268,8 @@ public final class ConfiguredTargetFunction implements SkyFunction {
 
     SkycacheReaderDepsProvider remoteCachingDependencies = cachingDependenciesSupplier.get();
     if (remoteCachingDependencies.mode().isRetrievalEnabled()) {
-      switch (retrieveRemoteSkyValue(configuredTargetKey, env, remoteCachingDependencies)) {
+      switch (retrieveRemoteSkyValue(
+          configuredTargetKey, env, remoteCachingDependencies, storeTransitivePackages)) {
         case SkyValueRetriever.Restart _ -> {
           return null;
         }
