@@ -16,6 +16,7 @@ java_library(
     srcs = glob(["*.java"]),
     deps = [
         "//third_party/java/grpc:core",
+        "//third_party/java/jsr305_annotations",
         "//third_party/java/zstd_jni",
     ],
 )

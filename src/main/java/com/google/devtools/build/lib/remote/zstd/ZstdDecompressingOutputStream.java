@@ -13,34 +13,40 @@
 // limitations under the License.
 package com.google.devtools.build.lib.remote.zstd;
 
+import com.github.luben.zstd.ZstdDecompressCtx;
+import com.github.luben.zstd.ZstdException;
+import com.github.luben.zstd.ZstdIOException;
 import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
+import javax.annotation.Nullable;
 
 /** An {@link OutputStream} that use zstd to decompress the content. */
 public final class ZstdDecompressingOutputStream extends OutputStream {
+  private static final int SRC_BUFFER_SIZE = (int) ZstdInputStreamNoFinalizer.recommendedDInSize();
+  private static final int DST_BUFFER_SIZE = (int) ZstdInputStreamNoFinalizer.recommendedDOutSize();
+
+  // A decompression context allocates its window buffer when it starts a frame and keeps it for
+  // later frames, so reusing contexts avoids allocating and freeing native memory per download.
+  private static final ArrayBlockingQueue<Decompressor> idleDecompressors =
+      new ArrayBlockingQueue<>(Runtime.getRuntime().availableProcessors());
+
+  private static final class Decompressor {
+    private final ZstdDecompressCtx ctx = new ZstdDecompressCtx();
+    private final ByteBuffer src = ByteBuffer.allocateDirect(SRC_BUFFER_SIZE);
+    private final ByteBuffer dst = ByteBuffer.allocateDirect(DST_BUFFER_SIZE);
+    private final byte[] transfer = new byte[DST_BUFFER_SIZE];
+  }
+
   private final OutputStream out;
-  private ByteArrayInputStream inner;
-  private final ZstdInputStreamNoFinalizer zis;
+  @Nullable private Decompressor decompressor;
+  private boolean closed;
 
-  public ZstdDecompressingOutputStream(OutputStream out) throws IOException {
+  public ZstdDecompressingOutputStream(OutputStream out) {
     this.out = out;
-    zis =
-        new ZstdInputStreamNoFinalizer(
-                new InputStream() {
-                  @Override
-                  public int read() {
-                    return inner.read();
-                  }
-
-                  @Override
-                  public int read(byte[] b, int off, int len) {
-                    return inner.read(b, off, len);
-                  }
-                })
-            .setContinuous(true);
   }
 
   @Override
@@ -49,14 +55,42 @@ public final class ZstdDecompressingOutputStream extends OutputStream {
   }
 
   @Override
-  public void write(byte[] b) throws IOException {
-    write(b, 0, b.length);
+  public synchronized void write(byte[] b, int off, int len) throws IOException {
+    Objects.checkFromIndexSize(off, len, b.length);
+    if (closed) {
+      throw new IOException("Stream closed");
+    }
+    if (decompressor == null) {
+      decompressor = idleDecompressors.poll();
+      if (decompressor == null) {
+        decompressor = new Decompressor();
+      }
+    }
+    while (len > 0) {
+      int n = Math.min(len, SRC_BUFFER_SIZE);
+      decompressor.src.clear();
+      decompressor.src.put(b, off, n).flip();
+      off += n;
+      len -= n;
+      decompress(decompressor);
+    }
   }
 
-  @Override
-  public void write(byte[] b, int off, int len) throws IOException {
-    inner = new ByteArrayInputStream(b, off, len);
-    zis.transferTo(out);
+  private void decompress(Decompressor d) throws IOException {
+    boolean dstFull;
+    do {
+      d.dst.clear();
+      try {
+        d.ctx.decompressDirectByteBufferStream(d.dst, d.src);
+      } catch (ZstdException e) {
+        throw new ZstdIOException(e.getErrorCode(), e.getMessage());
+      }
+      int produced = d.dst.position();
+      d.dst.flip().get(d.transfer, 0, produced);
+      out.write(d.transfer, 0, produced);
+      // The context may still hold decompressed data if it filled the buffer.
+      dstFull = produced == DST_BUFFER_SIZE;
+    } while (d.src.hasRemaining() || dstFull);
   }
 
   @Override
@@ -68,7 +102,15 @@ public final class ZstdDecompressingOutputStream extends OutputStream {
   /**
    * Free resources related to decompression without closing the underlying {@link OutputStream}.
    */
-  public void closeShallow() throws IOException {
-    zis.close();
+  public synchronized void closeShallow() {
+    closed = true;
+    if (decompressor == null) {
+      return;
+    }
+    decompressor.ctx.reset();
+    if (!idleDecompressors.offer(decompressor)) {
+      decompressor.ctx.close();
+    }
+    decompressor = null;
   }
 }
