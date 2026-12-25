@@ -30,6 +30,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -46,6 +47,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -371,8 +373,47 @@ void ExecuteServerJvm(const blaze_util::Path& exe,
   ExecuteProgram(exe, server_jvm_args, run_in_user_cgroup);
 }
 
+// Names the locks that HoldLockForRunRequest took for a program, and so also for
+// the Bazel clients it starts, as space-separated <fd>:<device>:<inode>. With
+// the device and inode, a file descriptor that the program closed and reused
+// isn't mistaken for a lock.
+static const char kRunLocksEnv[] = "BAZEL_RUN_LOCKS";
+
+// The locks that this process took, in the format above.
+static string& RunLocks() {
+  static string* locks = new string();
+  return *locks;
+}
+
+static string DescribeRunLock(int fd, const struct stat& file) {
+  return std::to_string(fd) + ":" +
+         std::to_string(static_cast<uintmax_t>(file.st_dev)) + ":" +
+         std::to_string(static_cast<uintmax_t>(file.st_ino));
+}
+
+// Returns the locks that this process inherited, if a program that `bazel run`
+// executed started it.
+static std::vector<int> InheritedRunLocks() {
+  std::vector<int> result;
+  std::istringstream locks(GetEnv(kRunLocksEnv));
+  string lock;
+  while (locks >> lock) {
+    int fd;
+    struct stat file;
+    if (absl::SimpleAtoi(lock.substr(0, lock.find(':')), &fd) &&
+        fstat(fd, &file) == 0 && DescribeRunLock(fd, file) == lock) {
+      result.push_back(fd);
+    }
+  }
+  return result;
+}
+
 void ExecuteRunRequest(const blaze_util::Path& exe,
                        const std::vector<string>& run_request_args) {
+  if (!RunLocks().empty()) {
+    // This client may itself run in such a program and pass its locks on.
+    SetEnv(kRunLocksEnv, GetEnv(kRunLocksEnv) + RunLocks());
+  }
   ExecuteProgram(exe, run_request_args,
                  /* run_in_user_cgroup= */ false);
 }
@@ -486,6 +527,18 @@ int ExecuteDaemon(
     BAZEL_DIE(blaze_exit_code::INTERNAL_ERROR)
         << "Failed to modify posix_spawn_file_actions: "
         << GetLastErrorString();
+  }
+
+  // The locks are for the program of a `bazel run` command that started this
+  // client. A server would hold them long after that program has exited. Other
+  // inherited files stay open, since flags can name them, as in
+  // --query_file=/dev/fd/9.
+  for (int fd : InheritedRunLocks()) {
+    if (posix_spawn_file_actions_addclose(&file_actions, fd) != 0) {
+      BAZEL_DIE(blaze_exit_code::INTERNAL_ERROR)
+          << "Failed to modify posix_spawn_file_actions: "
+          << GetLastErrorString();
+    }
   }
 
   posix_spawnattr_t attrp;
@@ -804,6 +857,61 @@ std::pair<LockHandle, DurationMillis> AcquireLock(const std::string& name,
     close(fd);
     TrySleep(sleep_ms);
   }
+}
+
+#if defined(__linux__) && !defined(F_OFD_SETLK)
+// Bazel is built against a glibc whose headers are older than these locks. They
+// are the same on all architectures, and Linux has had them since 3.15.
+#define F_OFD_SETLK 37
+#endif
+
+// Like TryLock with LockMode::kShared, but only takes locks that belong to the
+// open file description, so that a process that inherits it holds them too.
+static bool TryLockInheritable(int fd) {
+#ifdef F_OFD_SETLK
+  struct flock lock = {};
+  lock.l_type = F_RDLCK;
+  lock.l_whence = SEEK_SET;
+  lock.l_start = 0;
+  lock.l_len = 1;
+  if (fcntl(fd, F_OFD_SETLK, &lock) == 0) {
+    return true;
+  }
+  if (errno != EINVAL) {
+    return false;
+  }
+#endif
+#ifdef __linux__
+  // The JVM's fcntl() locks don't conflict with flock() on Linux.
+  return false;
+#else
+  return flock(fd, LOCK_SH | LOCK_NB) == 0;
+#endif
+}
+
+bool HoldLockForRunRequest(const blaze_util::Path& path) {
+  int fd = open(path.AsNativePath().c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    return false;
+  }
+  if (!TryLockInheritable(fd)) {
+    int lock_errno = errno;
+    close(fd);
+    errno = lock_errno;
+    return false;
+  }
+  // Shell scripts redirect the single-digit file descriptors as they like,
+  // which would close this one. The copy isn't closed on exec.
+  int inherited_fd = fcntl(fd, F_DUPFD, 10);
+  int dup_errno = errno;
+  close(fd);
+  errno = dup_errno;
+  struct stat file;
+  if (inherited_fd < 0 || fstat(inherited_fd, &file) != 0) {
+    return false;
+  }
+  RunLocks() += " " + DescribeRunLock(inherited_fd, file);
+  return true;
 }
 
 void ReleaseLock(LockHandle lock_handle) {

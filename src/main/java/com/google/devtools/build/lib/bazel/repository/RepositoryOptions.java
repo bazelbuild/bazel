@@ -22,6 +22,7 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.common.options.BoolOrEnumConverter;
 import com.google.devtools.common.options.Converter;
 import com.google.devtools.common.options.Converters;
+import com.google.devtools.common.options.Converters.ByteSizeConverter;
 import com.google.devtools.common.options.Converters.DurationConverter;
 import com.google.devtools.common.options.EnumConverter;
 import com.google.devtools.common.options.Option;
@@ -88,6 +89,28 @@ public abstract class RepositoryOptions extends OptionsBase {
   public abstract Duration getRepoContentsCacheGcMaxAge();
 
   @Option(
+      name = "repo_contents_cache_gc_max_size",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      converter = ByteSizeConverter.class,
+      help =
+          """
+          Specifies the maximum size of the repo contents cache. The least recently used entries are
+          garbage collected until the cache is at most this size, at the end of each command that
+          added an entry and whenever the cache is garbage collected after
+          --repo_contents_cache_gc_idle_delay. Entries that a running command or a program started
+          by `bazel run` uses are kept, so the cache can stay larger. In that case, the size is
+          checked again after each command of this server. The size is the total apparent size of
+          the files in the entries, so files hard-linked into an entry, for example with
+          --experimental_repository_cache_hardlinks, count in full even though they take no extra
+          disk space. Entries of Bazel versions that use the previous layout of the cache count
+          too, except while a command uses them. The limit has no effect with --batch. If set to
+          zero, the size is not limited.
+          """)
+  public abstract long getRepoContentsCacheGcMaxSize();
+
+  @Option(
       name = "repo_contents_cache_gc_idle_delay",
       defaultValue = "5m",
       documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
@@ -99,6 +122,32 @@ public abstract class RepositoryOptions extends OptionsBase {
           to the repo contents cache.
           """)
   public abstract Duration getRepoContentsCacheGcIdleDelay();
+
+  @Option(
+      name = "experimental_repo_contents_cache_read_only",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      metadataTags = {OptionMetadataTag.EXPERIMENTAL},
+      help =
+          """
+          If set, the directories and files of repos added to the repo contents cache are made
+          read-only, so that writes through `external/<repo>` fail instead of changing the cached
+          repo for every workspace that uses the cache. Copies of their files are read-only as
+          well, so actions that copy a source file of such a repo and then modify the copy fail.
+          File permissions don't restrict root, so processes running as root, as in many CI
+          containers, can still write to them. Files with more than one hard link, such as those
+          linked from the repository cache with `--experimental_repository_cache_hardlinks`, stay
+          writable. Repos from the remote repo contents cache aren't made read-only. Has no effect
+          if the cache is on a filesystem without Unix file permissions, as on Windows, where repos
+          then use the same cache entries as without this flag. Read-only and writable copies of a
+          repo are separate cache entries, so workspaces that don't set this flag keep getting
+          writable repos. After a change of the flag, a cached repo is switched to an entry that
+          matches it, which is fetched if there is none, the next time Bazel checks the repo, for
+          example after a server restart. To delete the cache by hand, run `chmod -R u+w` on it
+          before `rm -rf`.
+          """)
+  public abstract boolean getRepoContentsCacheReadOnly();
 
   @Option(
       name = "registry",
