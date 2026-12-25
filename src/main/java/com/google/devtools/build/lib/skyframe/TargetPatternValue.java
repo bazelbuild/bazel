@@ -34,6 +34,7 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -86,17 +87,29 @@ public final class TargetPatternValue implements SkyValue {
     // target patterns that have already been combined with previous patterns as an excluded
     // directory or excluded single target.
     HashSet<Integer> indicesOfNegativePatternsThatNeedToBeIncluded = new HashSet<>();
+    // For each positive pattern, visit only the exclusions that follow it. Keep the input
+    // indices to emit any exclusions that still need to be evaluated separately.
+    List<NegativePattern> negatives = new ArrayList<>();
+    for (int i = 0; i < keys.size(); i++) {
+      TargetPatternKey key = keys.get(i);
+      if (key.isNegative()) {
+        negatives.add(new NegativePattern(i, key.getParsedPattern()));
+      }
+    }
+    int nextNegative = 0;
     boolean positivePatternSeen = false;
     for (int i = 0; i < keys.size(); i++) {
       TargetPatternKey targetPatternKey = keys.get(i);
       if (targetPatternKey.isNegative()) {
+        nextNegative++;
         if (indicesOfNegativePatternsThatNeedToBeIncluded.contains(i) || !positivePatternSeen) {
           builder.add(targetPatternKey);
         }
       } else {
         positivePatternSeen = true;
         TargetPatternKeyWithExclusionsResult result =
-            computeTargetPatternKeyWithExclusions(targetPatternKey, i, keys, excludeSingleTargets);
+            computeTargetPatternKeyWithExclusions(
+                targetPatternKey, nextNegative, negatives, excludeSingleTargets);
         result.targetPatternKeyMaybe.ifPresent(builder::add);
         indicesOfNegativePatternsThatNeedToBeIncluded.addAll(
             result.indicesOfNegativePatternsThatNeedToBeIncluded);
@@ -130,22 +143,21 @@ public final class TargetPatternValue implements SkyValue {
     }
   }
 
+  private record NegativePattern(int index, TargetPattern pattern) {}
+
   private static TargetPatternKeyWithExclusionsResult computeTargetPatternKeyWithExclusions(
       TargetPatternKey targetPatternKey,
-      int position,
-      List<TargetPatternKey> keys,
+      int nextNegative,
+      List<NegativePattern> negatives,
       boolean excludeSingleTargets) {
     TargetPattern targetPattern = targetPatternKey.getParsedPattern();
     ImmutableSet.Builder<PathFragment> excludedDirectoriesBuilder = ImmutableSet.builder();
     ImmutableSet.Builder<Label> excludedSingleTargetsBuilder = ImmutableSet.builder();
     ImmutableList.Builder<Integer> indicesOfNegativePatternsThatNeedToBeIncludedBuilder =
         ImmutableList.builder();
-    for (int j = position + 1; j < keys.size(); j++) {
-      TargetPatternKey laterTargetPatternKey = keys.get(j);
-      TargetPattern laterParsedPattern = laterTargetPatternKey.getParsedPattern();
-      if (!laterTargetPatternKey.isNegative()) {
-        continue;
-      }
+    for (int i = nextNegative; i < negatives.size(); i++) {
+      NegativePattern negative = negatives.get(i);
+      TargetPattern laterParsedPattern = negative.pattern();
       if (laterParsedPattern.getType() == Type.TARGETS_BELOW_DIRECTORY) {
         TargetsBelowDirectory laterParsedTargetsBelowDirectory =
             (TargetsBelowDirectory) laterParsedPattern;
@@ -161,7 +173,7 @@ public final class TargetPatternValue implements SkyValue {
                     laterParsedTargetsBelowDirectory.getDirectory().getPackageFragment());
                 break;
               case DIRECTORY_EXCLUSION_WOULD_BE_TOO_BROAD:
-                indicesOfNegativePatternsThatNeedToBeIncludedBuilder.add(j);
+                indicesOfNegativePatternsThatNeedToBeIncludedBuilder.add(negative.index());
                 break;
               case NOT_CONTAINED:
                 // Nothing to do with this pattern.
@@ -171,7 +183,7 @@ public final class TargetPatternValue implements SkyValue {
       } else if (excludeSingleTargets && laterParsedPattern.getType() == Type.SINGLE_TARGET) {
         excludedSingleTargetsBuilder.add(laterParsedPattern.getSingleTargetLabel());
       } else {
-        indicesOfNegativePatternsThatNeedToBeIncludedBuilder.add(j);
+        indicesOfNegativePatternsThatNeedToBeIncludedBuilder.add(negative.index());
       }
     }
     return new TargetPatternKeyWithExclusionsResult(

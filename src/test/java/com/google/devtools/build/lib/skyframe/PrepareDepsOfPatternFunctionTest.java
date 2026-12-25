@@ -64,6 +64,34 @@ public final class PrepareDepsOfPatternFunctionTest extends BuildViewTestCase {
   }
 
   @Test
+  public void exclusionsApplyOnlyToEarlierPatterns() {
+    var result =
+        createPrepDepsKeysMaybe(
+            ImmutableList.of(
+                "//a/...", "//b/...", "-//a/...", "//a/...", "-//b/...", "//a/...", "//b/..."));
+
+    assertThat(result.getExceptions()).isEmpty();
+    SkyKey a = createPrepDepsKey("//a/...");
+    assertThat(Iterables.transform(result.getValues(), value -> value.getSkyKey()))
+        .containsExactly(a, a, createPrepDepsKey("//b/..."))
+        .inOrder();
+  }
+
+  @Test
+  public void rulesOnlyExclusion_keepsItsPositionWhenPositivePatternIncludesFiles() {
+    var result =
+        createPrepDepsKeysMaybe(ImmutableList.of("//a/...:*", "-//a/sub/...", "//a/sub/..."));
+
+    assertThat(result.getExceptions()).isEmpty();
+    assertThat(Iterables.transform(result.getValues(), value -> value.getSkyKey()))
+        .containsExactly(
+            createPrepDepsKey("//a/...:*"),
+            createPrepDepsKey("-//a/sub/..."),
+            createPrepDepsKey("//a/sub/..."))
+        .inOrder();
+  }
+
+  @Test
   public void testUnparsablePattern() {
     // Given an string that can't be parsed,
     String unparsablePattern = "Not a//parsable/.../pattern/..//";
