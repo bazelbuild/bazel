@@ -526,6 +526,10 @@ public abstract sealed class Artifact
     }
 
     char charAt(int i) {
+      return charAt(prefix, name, i);
+    }
+
+    private static char charAt(String prefix, String name, int i) {
       return i < prefix.length() ? prefix.charAt(i) : name.charAt(i - prefix.length());
     }
 
@@ -541,18 +545,30 @@ public abstract sealed class Artifact
 
     @Override
     public int compareTo(ExecPathKey other) {
-      if (prefix.length() == other.prefix.length()) {
-        int cmp = prefix.compareTo(other.prefix);
-        return cmp != 0 ? cmp : name.compareTo(other.name);
+      return compare(prefix, name, other.prefix, other.name);
+    }
+
+    // Passing the strings lets the JIT eliminate both temporary ExecPathKey instances
+    // even when it doesn't inline this comparison.
+    @SuppressWarnings("ReferenceEquality") // The artifact roots can share a prefix instance.
+    private static int compare(String prefix, String name, String otherPrefix, String otherName) {
+      if (prefix == otherPrefix) {
+        return name.compareTo(otherName);
       }
-      int commonLength = Math.min(length(), other.length());
+      if (prefix.length() == otherPrefix.length()) {
+        int cmp = prefix.compareTo(otherPrefix);
+        return cmp != 0 ? cmp : name.compareTo(otherName);
+      }
+      int length = prefix.length() + name.length();
+      int otherLength = otherPrefix.length() + otherName.length();
+      int commonLength = Math.min(length, otherLength);
       for (int i = 0; i < commonLength; i++) {
-        int cmp = Character.compare(charAt(i), other.charAt(i));
+        int cmp = Character.compare(charAt(prefix, name, i), charAt(otherPrefix, otherName, i));
         if (cmp != 0) {
           return cmp;
         }
       }
-      return Integer.compare(length(), other.length());
+      return Integer.compare(length, otherLength);
     }
   }
 
