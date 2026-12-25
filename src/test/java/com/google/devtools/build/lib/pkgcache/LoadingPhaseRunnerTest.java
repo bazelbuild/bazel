@@ -357,6 +357,35 @@ public final class LoadingPhaseRunnerTest {
   }
 
   @Test
+  public void negativePatterns_recordOnlySelectedTargetsInOrder() throws Exception {
+    tester.addFile(
+        "p/BUILD", "filegroup(name = 'b')", "filegroup(name = 'c')", "filegroup(name = 'd')");
+    tester.addFile(
+        "q/BUILD", "filegroup(name = 'a')", "filegroup(name = 'b')", "filegroup(name = 'x')");
+
+    TargetPatternPhaseValue result =
+        assertNoErrors(
+            tester.load(
+                "//p:c",
+                "//q:a",
+                "//p:b",
+                "//q:b",
+                "//p:d",
+                "-//q:x",
+                "-//p:d",
+                "-//q:a",
+                "//q:a",
+                "-//p:all"));
+
+    assertThat(result.getTargetLabels())
+        .containsExactlyElementsIn(getLabels("//q:b", "//q:a"))
+        .inOrder();
+    assertThat(tester.getFilteredTargets())
+        .containsExactlyElementsIn(getLabels("//p:d", "//p:c", "//p:b"))
+        .inOrder();
+  }
+
+  @Test
   public void testTestMinusAllTests() throws Exception {
     tester.addFile(
         "test/BUILD",
