@@ -46,6 +46,15 @@ public interface ActionApi extends StarlarkValue {
   String getMnemonic();
 
   @StarlarkMethod(
+      name = "progress_message",
+      doc =
+          "The progress message of this action with the placeholders <code>%{label}</code>,"
+              + " <code>%{input}</code> and <code>%{output}</code> expanded. Labels of targets"
+              + " outside the main repository use canonical repository names.",
+      structField = true)
+  String getStarlarkProgressMessage();
+
+  @StarlarkMethod(
       name = "inputs",
       doc = "A set of the input files of this action.",
       structField = true)
