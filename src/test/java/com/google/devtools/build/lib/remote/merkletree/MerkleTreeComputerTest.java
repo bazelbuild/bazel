@@ -789,6 +789,50 @@ public class MerkleTreeComputerTest {
   }
 
   @Test
+  public void fileContainingSerializedDirectorySharesItsBlob(
+      @TestParameter({"SHA-1", "SHA-256", "SHA-512"}) String hashFunction,
+      @TestParameter({"a", "z"}) String copyName)
+      throws Exception {
+    var digestFunction = new DigestHashFunction.DigestFunctionConverter().convert(hashFunction);
+    var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, digestFunction);
+    var child = ActionsTestUtil.createArtifact(artifactRoot, "nested/file");
+    // Sort the copy before or after "nested" so each insertion order prefers the file.
+    var copy = ActionsTestUtil.createArtifact(artifactRoot, copyName);
+    var content = digestUtil.computeAsUtf8("content");
+    var directory =
+        digestUtil.compute(
+            Directory.newBuilder()
+                .addFiles(
+                    FileNode.newBuilder().setName("file").setDigest(content).setIsExecutable(true))
+                .build());
+    var metadata = new FakeActionInputFileCache();
+    metadata.put(child, remoteFile(content));
+    metadata.put(copy, remoteFile(directory));
+    var spawn = new SpawnBuilder().withInputs(child, copy).build();
+    var tree =
+        (MerkleTree.Uploadable)
+            new MerkleTreeComputer(
+                    digestUtil, /* remoteExecutionCache= */ null, "buildRequestId", "commandId")
+                .buildForSpawn(
+                    spawn,
+                    ImmutableSet.of(),
+                    /* scrubber= */ null,
+                    createSpawnExecutionContext(spawn, metadata),
+                    MerkleTreeComputer.BlobPolicy.KEEP);
+
+    var outputs = findDirectory(tree, "outputs");
+    assertThat(outputs.getFiles(0).getDigest()).isEqualTo(directory);
+    assertThat(outputs.getDirectories(0).getDigest()).isEqualTo(directory);
+    assertThat(tree.blobs()).containsEntry(directory, copy);
+    assertThat(tree.allDigests()).isInStrictOrder(DigestUtil.DIGEST_COMPARATOR);
+  }
+
+  private static FileArtifactValue remoteFile(Digest digest) {
+    return FileArtifactValue.createForRemoteFile(
+        DigestUtil.toBinaryDigest(digest), digest.getSizeBytes(), /* locationIndex= */ 0);
+  }
+
+  @Test
   public void duplicateTreeArtifactInput_stagedOnce() throws Exception {
     var fakeFileCache = new FakeActionInputFileCache();
     var treeArtifact =

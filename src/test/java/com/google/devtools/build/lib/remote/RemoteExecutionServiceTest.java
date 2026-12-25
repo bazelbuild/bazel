@@ -884,26 +884,22 @@ public class RemoteExecutionServiceTest {
       Files.writeString(footprintOut, merkleTreeUniqueRetention.toFootprint());
       // Detailed footprint:
       //     COUNT       AVG       SUM   DESCRIPTION
-      //        18       181      3264   [B
-      //         9        32       288   b.b.r.e.v2.Digest
+      //        19       160      3056   [B
       //         2       112       224   [Ljava.lang.Object;
-      //         9        16       144   c.g.p.ByteString$LiteralByteString
+      //         1        32        32   b.b.r.e.v2.Digest
       //         1        24        24   c.g.c.c.ImmutableSortedMap
       //         2        16        32   c.g.c.c.RegularImmutableList
-      //         1        32        32   c.g.d.b.l.r.m.MerkleTree$RootOnly$BlobsUploaded
       //         1        24        24   c.g.c.c.RegularImmutableSortedSet
+      //         9        24       216   c.g.d.b.l.a.FileArtifactValue$RegularFileArtifactValue
+      //         1        32        32   c.g.d.b.l.r.m.MerkleTree$RootOnly$BlobsUploaded
       //         1        16        16   c.g.d.b.l.r.m.MerkleTree$Uploadable
-      //        44                4048   (total)
+      //         1        16        16   c.g.p.ByteString$LiteralByteString
+      //        38                3672   (total)
       //
       // Ignoring objects with constant count, the footprint is made up of:
-      // * the two Object arrays backing the ImmutableSortedMap that tracks a map from digest-like
-      //   object to their backing blob. Assuming that most of these objects are naturally retained
-      //   elsehwere, as is the case for regular files (which are represented as their
-      //   FileArtifactValue mapping to their Artifact), this representation is already optimal at
-      //   8 bytes per blob.
-      // * the Digest objects for non-regular file blobs, in particular Directory protos. These
-      //   could be represented more efficiently by storing their raw hash bytes and the size in a
-      //   a flat byte array, but savings aren't expected to be significant.
+      // * two references per blob in the sorted map (8 bytes). For ordinary files both the
+      //   metadata key and the Artifact are already retained elsewhere.
+      // * binary hash arrays and metadata keys for other blobs. Only the root retains a Digest.
       // * most importantly, the serialized Directory protos, which contain inlined Digest protos
       //   as well as filenames for all files. This is where the largest gains can be made by
       //   introducing a custom representation that is serialized on demand when actually uploading
@@ -914,7 +910,7 @@ public class RemoteExecutionServiceTest {
       // TODO: Get this number down.
       // NOTE: Don't just increase this number if the test fails, it directly corresponds to the
       // memory usage of Bazel's (but not Blaze's) remote execution implementation.
-      assertThat(stableRetainedSize).isEqualTo(4048);
+      assertThat(stableRetainedSize).isEqualTo(3672);
     }
   }
 

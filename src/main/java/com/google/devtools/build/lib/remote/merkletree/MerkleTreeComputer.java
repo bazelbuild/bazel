@@ -55,6 +55,7 @@ import com.google.devtools.build.lib.actions.Artifact.RunfilesArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.UnresolvedSymlinkArtifact;
 import com.google.devtools.build.lib.actions.ArtifactPathResolver;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FileStateType;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.LostInputsExecException;
@@ -588,10 +589,7 @@ public final class MerkleTreeComputer {
     var blobs =
         blobPolicy == BlobPolicy.DISCARD
             ? null
-            : new TreeMap<
-                /* Digest | FileArtifactValue */ Object,
-                /* byte[] | ActionInput | DeterministicWriter */ Object>(
-                MerkleTree.Uploadable.DIGEST_AND_METADATA_COMPARATOR);
+            : new TreeMap<FileArtifactValue, Object>(MerkleTree.Uploadable.BLOB_KEY_COMPARATOR);
     byte[][] discardScratch = blobPolicy == BlobPolicy.DISCARD ? new byte[1][] : null;
     Deque<Directory.Builder> directoryStack = new ArrayDeque<>();
     directoryStack.push(Directory.newBuilder());
@@ -719,8 +717,7 @@ public final class MerkleTreeComputer {
             var digest = DigestUtil.buildDigest(metadata.getDigest(), metadata.getSize());
             addFile(currentDirectory, name, digest, nodeProperties);
             if (blobPolicy != BlobPolicy.DISCARD && digest.getSizeBytes() != 0) {
-              // If there is both a Digest and a FileArtifactValue key for the same content, prefer
-              // the FileArtifactValue as it is retained anyway.
+              // Prefer uploading from the file to retaining a duplicate copy of its bytes.
               blobs.put(metadata, fileOrSourceDirectory);
             }
             inputFiles++;
@@ -731,7 +728,7 @@ public final class MerkleTreeComputer {
           var digest = digestUtil.compute(virtualActionInput);
           addFile(currentDirectory, name, digest, nodeProperties);
           if (blobPolicy != BlobPolicy.DISCARD && digest.getSizeBytes() != 0) {
-            blobs.putIfAbsent(digest, virtualActionInput);
+            blobs.putIfAbsent(MerkleTree.Uploadable.blobKey(digest), virtualActionInput);
           }
           inputFiles++;
           inputBytes += digest.getSizeBytes();
@@ -756,7 +753,7 @@ public final class MerkleTreeComputer {
                   : digestUtil.compute(input.getExecPath(), inputPath, inputPath.stat());
           addFile(currentDirectory, name, digest, nodeProperties);
           if (blobPolicy != BlobPolicy.DISCARD && digest.getSizeBytes() != 0) {
-            blobs.putIfAbsent(digest, input);
+            blobs.putIfAbsent(MerkleTree.Uploadable.blobKey(digest), input);
           }
           inputFiles++;
           inputBytes += digest.getSizeBytes();
@@ -792,7 +789,7 @@ public final class MerkleTreeComputer {
       String currentParentString,
       int targetLength,
       @Nullable byte[][] discardScratch,
-      @Nullable Map<Object, Object> blobs) {
+      @Nullable Map<FileArtifactValue, Object> blobs) {
     long addedBytes = 0;
     for (int end = currentParentString.length(); end > targetLength; ) {
       Digest directoryBlobDigest =
@@ -811,14 +808,17 @@ public final class MerkleTreeComputer {
   }
 
   private Digest computeDirectoryDigest(
-      Directory directory, @Nullable byte[][] discardScratch, @Nullable Map<Object, Object> blobs) {
+      Directory directory,
+      @Nullable byte[][] discardScratch,
+      @Nullable Map<FileArtifactValue, Object> blobs) {
     if (discardScratch == null) {
       byte[] directoryBlob = directory.toByteArray();
-      Digest digest = digestUtil.compute(directoryBlob);
-      if (digest.getSizeBytes() != 0) {
-        blobs.putIfAbsent(digest, directoryBlob);
+      byte[] hash = digestUtil.hash(directoryBlob);
+      int size = directoryBlob.length;
+      if (size != 0) {
+        blobs.putIfAbsent(FileArtifactValue.createForVirtualActionInput(hash, size), directoryBlob);
       }
-      return digest;
+      return DigestUtil.buildDigest(hash, size);
     }
     int size = directory.getSerializedSize();
     if (size == 0) {
