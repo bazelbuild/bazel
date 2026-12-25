@@ -18,14 +18,12 @@ import static com.google.devtools.coverageoutputgenerator.Constants.GCOV_EXTENSI
 import static com.google.devtools.coverageoutputgenerator.Constants.GCOV_JSON_EXTENSION;
 import static com.google.devtools.coverageoutputgenerator.Constants.PROFDATA_EXTENSION;
 import static com.google.devtools.coverageoutputgenerator.Constants.TRACEFILE_EXTENSION;
-import static java.lang.Math.max;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.Lists;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
@@ -329,8 +327,7 @@ public class Main {
   static Coverage parseFilesInParallel(List<File> files, Parser parser, int parallelism)
       throws ExecutionException, InterruptedException {
     ForkJoinPool pool = new ForkJoinPool(parallelism);
-    int partitionSize = max(1, files.size() / parallelism);
-    List<List<File>> partitions = Lists.partition(files, partitionSize);
+    List<List<File>> partitions = partitionBySize(files, parallelism);
     return pool.submit(
             () ->
                 partitions.parallelStream()
@@ -338,6 +335,38 @@ public class Main {
                     .reduce((c1, c2) -> Coverage.merge(c1, c2))
                     .orElse(Coverage.create()))
         .get();
+  }
+
+  /**
+   * Splits the given files into at most {@code count} contiguous partitions of similar total size.
+   */
+  @VisibleForTesting
+  static List<List<File>> partitionBySize(List<File> files, int count) {
+    long[] sizes = new long[files.size()];
+    long remainingSize = 0;
+    for (int i = 0; i < sizes.length; i++) {
+      sizes[i] = files.get(i).length();
+      remainingSize += sizes[i];
+    }
+    List<List<File>> partitions = new ArrayList<>();
+    int start = 0;
+    for (int remainingPartitions = count;
+        remainingPartitions > 1 && start < sizes.length;
+        remainingPartitions--) {
+      long targetSize = remainingSize / remainingPartitions;
+      int end = start;
+      long size = 0;
+      do {
+        size += sizes[end++];
+      } while (end < sizes.length && size < targetSize);
+      partitions.add(files.subList(start, end));
+      remainingSize -= size;
+      start = end;
+    }
+    if (start < sizes.length) {
+      partitions.add(files.subList(start, sizes.length));
+    }
+    return partitions;
   }
 
   /**
