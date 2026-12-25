@@ -35,6 +35,9 @@ import java.io.IOException;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Starlark;
@@ -82,12 +85,21 @@ public class RepositoryUtils {
   /**
    * The result of {@link #replantSymlinks}.
    *
-   * @param safeForLocalCache whether the repo is safe to cache in the local repo contents cache
-   *     after replanting
-   * @param safeForRemoteCache whether the repo is safe to cache in the remote repo contents cache
-   *     after replanting.
+   * @param localCacheObstacle why the repo is not safe to cache in the local repo contents cache
+   *     after replanting, or empty if it is
+   * @param remoteCacheObstacle why the repo is not safe to cache in the remote repo contents cache
+   *     after replanting, or empty if it is
    */
-  public record ReplantSymlinksResult(boolean safeForLocalCache, boolean safeForRemoteCache) {}
+  public record ReplantSymlinksResult(
+      Optional<String> localCacheObstacle, Optional<String> remoteCacheObstacle) {
+    public boolean safeForLocalCache() {
+      return localCacheObstacle.isEmpty();
+    }
+
+    public boolean safeForRemoteCache() {
+      return remoteCacheObstacle.isEmpty();
+    }
+  }
 
   /**
    * Replants the symlinks under the specified repository directory.
@@ -117,16 +129,19 @@ public class RepositoryUtils {
       PathFragment repoDirParentToExternalRoot,
       boolean replantSymlinksIntoMainRepo)
       throws IOException {
-    boolean portableSymlinksOnly = true;
+    // Sorted so that the reported symlink doesn't depend on the order of directory entries. The
+    // targets are recorded since replanting can replace a symlink with a copy of the file it points
+    // to if the file system doesn't support symlinks to files.
+    var nonPortableSymlinks = new TreeMap<Path, PathFragment>();
     // TODO(#30160): Repos with symlinks pointing out of the repo are currently excluded from the
     // remote repo contents cache since cross-FS resolution of symlinks proved tricky to get right.
-    boolean symlinksResolveWithinRepo = true;
+    var symlinksOutOfRepo = new TreeMap<Path, PathFragment>();
     // The contents of a repo retrieved from the remote repo contents cache are served from memory,
     // where a name only matches a directory entry with the exact same spelling. On disk, a symlink
     // can also resolve if its target is spelled differently, e.g. with different case on a
     // case-insensitive file system or as a short name on Windows. Such a symlink would be dangling
     // in a repo retrieved from the cache.
-    boolean symlinkTargetsSpelledExactly = true;
+    var misspelledSymlinks = new TreeMap<Path, PathFragment>();
     var directoryEntries = new HashMap<Path, ImmutableSet<String>>();
     try {
       Collection<Path> symlinks = FileSystemUtils.traverseTree(repoDir, Path::isSymbolicLink);
@@ -138,14 +153,14 @@ public class RepositoryUtils {
         PathFragment target = symlink.readSymbolicLink();
         PathFragment originalTarget = target;
         if (!isSpelledExactly(repoDir, symlink, target, directoryEntries)) {
-          symlinkTargetsSpelledExactly = false;
+          misspelledSymlinks.put(symlink, originalTarget);
         }
         if (target.startsWith(workspace.asFragment())) {
-          symlinksResolveWithinRepo = false;
+          symlinksOutOfRepo.put(symlink, originalTarget);
           if (!replantSymlinksIntoMainRepo) {
             // Symlinks pointing into the main repo can't be replanted to a relative path that
             // stays under the external root. They make the repo unsafe to cache.
-            portableSymlinksOnly = false;
+            nonPortableSymlinks.put(symlink, originalTarget);
             continue;
           }
           target =
@@ -157,8 +172,8 @@ public class RepositoryUtils {
           // A symlink that was created with a relative target by the repo rule. Resolve it
           // against the symlink's parent directory to determine whether it stays within the repo.
           if (!symlink.getParentDirectory().getRelative(target).startsWith(repoDir)) {
-            portableSymlinksOnly = false;
-            symlinksResolveWithinRepo = false;
+            nonPortableSymlinks.put(symlink, originalTarget);
+            symlinksOutOfRepo.put(symlink, originalTarget);
           }
           continue;
         }
@@ -166,7 +181,7 @@ public class RepositoryUtils {
           // This symlink doesn't point into any Bazel repo, including the main repo, and thus its
           // target isn't managed by Bazel. We assume such symlinks are portable across machines
           // on which the repo is relevant (e.g. /lib/ld-linux.so* or /usr/bin/ld)
-          symlinksResolveWithinRepo = false;
+          symlinksOutOfRepo.put(symlink, originalTarget);
           continue;
         }
         PathFragment newTarget;
@@ -184,8 +199,6 @@ public class RepositoryUtils {
           // Junctions can preserve the logical parent on Windows, but relying on that would
           // disagree
           // with FileFunction's resolution and would not work with directory symlinks.
-          portableSymlinksOnly = false;
-          symlinksResolveWithinRepo = false;
           // Rewrite for consistency even if not portable. A mix of absolute and relative symlinks
           // would result in less predictable behavior and reduced test coverage.
           newTarget =
@@ -195,6 +208,8 @@ public class RepositoryUtils {
                               symlink.relativeTo(repoDir.getParentDirectory()).segmentCount() - 1))
                   .getRelative(repoDirParentToExternalRoot)
                   .getRelative(target.relativeTo(externalRepoRoot.asFragment()));
+          nonPortableSymlinks.put(symlink, newTarget);
+          symlinksOutOfRepo.put(symlink, newTarget);
         }
         if (OS.getCurrent() == OS.WINDOWS) {
           // On Windows, FileSystemUtils.ensureSymbolicLink always resolves paths to absolute
@@ -203,8 +218,8 @@ public class RepositoryUtils {
           var symlinkNioPath = symlink.getFileSystem().getNioPath(symlink.asFragment());
           var newTargetNioPath = symlink.getFileSystem().getNioPath(newTarget);
           if (symlinkNioPath == null || newTargetNioPath == null) {
-            portableSymlinksOnly = false;
-            symlinksResolveWithinRepo = false;
+            nonPortableSymlinks.put(symlink, originalTarget);
+            symlinksOutOfRepo.put(symlink, originalTarget);
             continue;
           }
           // The new target resolves to the same file as the original one.
@@ -218,19 +233,44 @@ public class RepositoryUtils {
             // Restore the original symlink/junction and mark as non-portable. The absolute target
             // also doesn't resolve within the repo when restored elsewhere.
             FileSystemUtils.ensureSymbolicLink(symlink, originalTarget);
-            portableSymlinksOnly = false;
-            symlinksResolveWithinRepo = false;
+            nonPortableSymlinks.put(symlink, originalTarget);
+            symlinksOutOfRepo.put(symlink, originalTarget);
           }
         } else {
           FileSystemUtils.ensureSymbolicLink(symlink, newTarget);
         }
       }
+      var remoteCacheObstacle =
+          symlinksOutOfRepo.isEmpty()
+              ? describeFirst(
+                  repoDir, misspelledSymlinks, "doesn't spell its target like the file system does")
+              : describeFirst(repoDir, symlinksOutOfRepo, "doesn't resolve within the repo");
+      return new ReplantSymlinksResult(
+          describeFirst(repoDir, nonPortableSymlinks, "isn't portable"), remoteCacheObstacle);
     } catch (IOException e) {
       throw new IOException(
           String.format("Failed to rewrite symlinks under %s: %s", repoDir, e.getMessage()), e);
     }
-    return new ReplantSymlinksResult(
-        portableSymlinksOnly, symlinksResolveWithinRepo && symlinkTargetsSpelledExactly);
+  }
+
+  /**
+   * Names the first of the given symlinks and their common problem, if there are any.
+   *
+   * @param symlinks the symlinks with their targets
+   */
+  private static Optional<String> describeFirst(
+      Path repoDir, SortedMap<Path, PathFragment> symlinks, String problem) {
+    if (symlinks.isEmpty()) {
+      return Optional.empty();
+    }
+    Path symlink = symlinks.firstKey();
+    String description =
+        "symlink %s -> %s %s"
+            .formatted(symlink.relativeTo(repoDir), symlinks.get(symlink), problem);
+    if (symlinks.size() > 1) {
+      description += " (and %d more)".formatted(symlinks.size() - 1);
+    }
+    return Optional.of(description);
   }
 
   /**

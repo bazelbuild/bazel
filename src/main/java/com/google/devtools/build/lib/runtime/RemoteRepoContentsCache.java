@@ -22,6 +22,9 @@ import java.io.IOException;
 
 /** A remote cache for the contents of external repositories. */
 public interface RemoteRepoContentsCache {
+  /** Returns whether {@link #addToCache} can upload a repository in the given directory. */
+  boolean isUploadEnabled(Path fetchedRepoDir);
+
   /** Adds a repository that has been fetched locally to the remote cache. */
   void addToCache(
       RepositoryName repoName,
@@ -36,6 +39,7 @@ public interface RemoteRepoContentsCache {
    *
    * <p>Callers have to check {@code env.valuesMissing()} after this method returns.
    *
+   * @param predeclaredInputs describes the inputs covered by the hash in explanations of a miss
    * @return true if there was a cache hit and the repository has been fetched into the given
    *     directory.
    */
@@ -43,6 +47,7 @@ public interface RemoteRepoContentsCache {
       RepositoryName repoName,
       Path repoDir,
       String predeclaredInputHash,
+      String predeclaredInputs,
       SkyFunction.Environment env)
       throws IOException, InterruptedException;
 }
