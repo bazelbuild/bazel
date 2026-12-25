@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -49,6 +50,7 @@ import org.junit.Test;
 import org.junit.rules.Timeout;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
+import org.mockito.ArgumentCaptor;
 
 /** Unit tests for {@link HttpConnectorMultiplexer}. */
 @RunWith(JUnit4.class)
@@ -82,14 +84,15 @@ public class HttpConnectorMultiplexerTest {
   @Before
   public void before() throws Exception {
     when(connector.connect(eq(TEST_URL), any(HttpConnector.RequestHeadersProvider.class)))
-        .thenReturn(connection);
+            .thenReturn(connection);
     when(streamFactory.create(
             same(connection),
             any(URI.class),
             any(Optional.class),
             any(Reconnector.class),
+            any(Optional.class),
             any(Optional.class)))
-        .thenReturn(stream);
+            .thenReturn(stream);
   }
 
   @Test
@@ -130,13 +133,54 @@ public class HttpConnectorMultiplexerTest {
     assertThat(toByteArray(multiplexer.connect(TEST_URL, DUMMY_CHECKSUM))).isEqualTo(TEST_DATA);
     verify(connector).connect(eq(TEST_URL), any(HttpConnector.RequestHeadersProvider.class));
     verify(streamFactory)
-        .create(
-            any(URLConnection.class),
-            any(URI.class),
-            eq(DUMMY_CHECKSUM),
-            any(Reconnector.class),
-            any(Optional.class));
+            .create(
+                    same(connection),
+                    eq(TEST_URL),
+                    eq(DUMMY_CHECKSUM),
+                    any(Reconnector.class),
+                    any(Optional.class),
+                    eq(Optional.empty()));
     verifyNoMoreInteractions(connector, streamFactory);
+  }
+
+  @Test
+  public void reconnectWithExistingRangeHeader_replacesOriginalRange() throws Exception {
+    when(connection.getURL()).thenReturn(TEST_URL.toURL());
+
+    ImmutableMap<String, List<String>> originalHeaders =
+            ImmutableMap.of("Range", ImmutableList.of("bytes=1048576-3145727"));
+
+    multiplexer.connect(
+            TEST_URL,
+            Optional.empty(),
+            originalHeaders,
+            StaticCredentials.EMPTY,
+            Optional.empty());
+
+    ArgumentCaptor<Reconnector> reconnectorCaptor =
+            ArgumentCaptor.forClass(Reconnector.class);
+
+    verify(streamFactory)
+            .create(
+                    same(connection),
+                    eq(TEST_URL),
+                    any(Optional.class),
+                    reconnectorCaptor.capture(),
+                    any(Optional.class),
+                    eq(Optional.of("bytes=1048576-3145727")));
+
+    ImmutableMap<String, List<String>> retryHeaders =
+            ImmutableMap.of("Range", ImmutableList.of("bytes=1175936-"));
+
+    reconnectorCaptor.getValue().connect(new IOException("Connection reset"), retryHeaders);
+
+    ArgumentCaptor<HttpConnector.RequestHeadersProvider> headersCaptor =
+            ArgumentCaptor.forClass(HttpConnector.RequestHeadersProvider.class);
+
+    verify(connector, times(2)).connect(eq(TEST_URL), headersCaptor.capture());
+
+    assertThat(headersCaptor.getValue().get(TEST_URL))
+            .containsEntry("Range", ImmutableList.of("bytes=1175936-"));
   }
 
   @Test

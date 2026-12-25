@@ -28,6 +28,7 @@ import java.net.SocketTimeoutException;
 import java.net.URLConnection;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import javax.annotation.Nullable;
 
 /**
@@ -49,9 +50,12 @@ class RetryingInputStream extends InputStream {
 
   private InputStream delegate;
   private final Reconnector reconnector;
+  private final Optional<String> originalRange;
+  private final boolean initialPartialResponse;
   @Nullable private final String contentEncoding;
   @Nullable private final String contentLength;
-  private long toto;
+  @Nullable private final String contentRange;
+  private long bytesRead;
   private int resumes;
   private final ArrayList<Throwable> suppressed = new ArrayList<>();
 
@@ -62,10 +66,21 @@ class RetryingInputStream extends InputStream {
    * @param reconnector used to reconnect after read errors
    */
   RetryingInputStream(InputStream delegate, URLConnection connection, Reconnector reconnector) {
+    this(delegate, connection, reconnector, Optional.empty());
+  }
+
+  RetryingInputStream(
+          InputStream delegate,
+          URLConnection connection,
+          Reconnector reconnector,
+          Optional<String> originalRange) {
     this.delegate = delegate;
     this.reconnector = reconnector;
+    this.originalRange = originalRange;
+    this.initialPartialResponse = connection.getHeaderField("Content-Range") != null;
     this.contentEncoding = connection.getContentEncoding();
     this.contentLength = connection.getHeaderField("Content-Length");
+    this.contentRange = connection.getHeaderField("Content-Range");
   }
 
   @Override
@@ -74,7 +89,7 @@ class RetryingInputStream extends InputStream {
       try {
         int result = delegate.read();
         if (result != -1) {
-          toto++;
+          bytesRead++;
         }
         return result;
       } catch (IOException e) {
@@ -89,7 +104,7 @@ class RetryingInputStream extends InputStream {
       try {
         int amount = delegate.read(buffer, offset, length);
         if (amount != -1) {
-          toto += amount;
+          bytesRead += amount;
         }
         return amount;
       } catch (IOException e) {
@@ -128,50 +143,197 @@ class RetryingInputStream extends InputStream {
   private void reconnectWhereWeLeftOff(IOException cause) throws IOException {
     try {
       URLConnection connection;
-      long amountRead = toto;
+      long amountRead = bytesRead;
+      ByteRange initialResponseRange = null;
+
       if (amountRead == 0) {
         connection = reconnector.connect(cause, ImmutableMap.of());
       } else {
+        long resumeOffset = amountRead;
+        String rangeEnd = "";
+
+        if (initialPartialResponse) {
+          ByteRange requestedRange = parseOriginalRange();
+          initialResponseRange = parseContentRange(contentRange);
+
+          if (initialResponseRange.start != requestedRange.start
+                  || (requestedRange.end != null
+                  && initialResponseRange.end() > requestedRange.end)) {
+            throw new IOException(
+                    "Initial Content-Range does not match the original Range header");
+          }
+
+          try {
+            resumeOffset = Math.addExact(initialResponseRange.start, amountRead);
+          } catch (ArithmeticException e) {
+            throw new IOException("Range resume offset overflow", e);
+          }
+
+          if (resumeOffset > initialResponseRange.end()) {
+            delegate = InputStream.nullInputStream();
+            return;
+          }
+
+          rangeEnd = Long.toString(initialResponseRange.end());
+        }
+
+        String retryRange = String.format("bytes=%d-%s", resumeOffset, rangeEnd);
+
         connection =
-            reconnector.connect(
-                cause,
-                ImmutableMap.of("Range", ImmutableList.of(String.format("bytes=%d-", amountRead))));
-        // Servers and caches may ignore the Range header and send the full body. See RFC 9110
-        // § 14.2.
+                reconnector.connect(
+                        cause, ImmutableMap.of("Range", ImmutableList.of(retryRange)));
+
         boolean fullBody =
-            connection instanceof HttpURLConnection httpConnection
-                ? httpConnection.getResponseCode() == HttpURLConnection.HTTP_OK
-                : connection.getHeaderField("Content-Range") == null;
+                connection instanceof HttpURLConnection httpConnection
+                        ? httpConnection.getResponseCode() == HttpURLConnection.HTTP_OK
+                        : connection.getHeaderField("Content-Range") == null;
+
         if (fullBody) {
-          // We count bytes as sent on the wire, so skipping only lands at the right offset if the
-          // server sent the same representation as before.
+          String expectedLength =
+                  initialPartialResponse ? getInitialRepresentationLength() : contentLength;
+
           if (!Ascii.equalsIgnoreCase(
                   Strings.nullToEmpty(contentEncoding),
                   Strings.nullToEmpty(connection.getContentEncoding()))
-              || (contentLength != null
+                  || (expectedLength != null
                   && connection.getHeaderField("Content-Length") != null
-                  && !contentLength.equals(connection.getHeaderField("Content-Length")))) {
+                  && !expectedLength.equals(connection.getHeaderField("Content-Length")))) {
             throw new IOException(
-                String.format(
-                    "Tried to reconnect at offset %,d but server sent a different representation",
-                    amountRead));
+                    String.format(
+                            "Tried to reconnect at offset %,d but server sent a different representation",
+                            resumeOffset));
           }
-          delegate = new InterruptibleInputStream(connection.getInputStream());
-          ByteStreams.skipFully(delegate, amountRead);
+
+          InputStream resumedDelegate =
+                  new InterruptibleInputStream(connection.getInputStream());
+          ByteStreams.skipFully(resumedDelegate, resumeOffset);
+
+          if (initialPartialResponse) {
+            long remainingBytes = initialResponseRange.end() - resumeOffset + 1;
+            resumedDelegate = ByteStreams.limit(resumedDelegate, remainingBytes);
+          }
+
+          delegate = resumedDelegate;
           return;
         }
-        if (!Strings.nullToEmpty(connection.getHeaderField("Content-Range"))
-            .startsWith(String.format("bytes %d-", amountRead))) {
+
+        if (initialPartialResponse) {
+          ByteRange resumedRange = parseContentRange(connection.getHeaderField("Content-Range"));
+
+          if (resumedRange.start != resumeOffset
+                  || resumedRange.end() != initialResponseRange.end()
+                  || (initialResponseRange.total != null
+                  && !initialResponseRange.total.equals(resumedRange.total))) {
+            throw new IOException(
+                    String.format(
+                            "Tried to reconnect at offset %,d but server returned an inconsistent Content-Range",
+                            resumeOffset));
+          }
+        } else if (!Strings.nullToEmpty(connection.getHeaderField("Content-Range"))
+                .startsWith(String.format("bytes %d-", resumeOffset))) {
           throw new IOException(
-              String.format(
-                  "Tried to reconnect at offset %,d but server didn't support it", amountRead));
+                  String.format(
+                          "Tried to reconnect at offset %,d but server didn't support it", resumeOffset));
         }
       }
+
       delegate = new InterruptibleInputStream(connection.getInputStream());
     } catch (InterruptedIOException e) {
       throw e;
     } catch (IOException e) {
       propagate(e);
+    }
+  }
+
+  private ByteRange parseOriginalRange() throws IOException {
+    if (originalRange.isEmpty()) {
+      throw new IOException(
+              "Cannot resume an initial partial response without an original Range");
+    }
+
+    String[] parts = originalRange.get().trim().split("=", -1);
+    if (parts.length != 2 || !Ascii.equalsIgnoreCase(parts[0].trim(), "bytes")) {
+      throw new IOException("Unsupported original Range header: " + originalRange.get());
+    }
+
+    String[] bounds = parts[1].trim().split("-", -1);
+    if (bounds.length != 2 || bounds[0].isEmpty()) {
+      throw new IOException("Unsupported original byte Range: " + originalRange.get());
+    }
+
+    try {
+      long start = Long.parseLong(bounds[0].trim());
+      Long end = bounds[1].isEmpty() ? null : Long.parseLong(bounds[1].trim());
+
+      if (start < 0 || (end != null && end < start)) {
+        throw new IOException("Invalid original byte Range: " + originalRange.get());
+      }
+
+      return new ByteRange(start, end, null);
+    } catch (NumberFormatException e) {
+      throw new IOException("Invalid original byte Range: " + originalRange.get(), e);
+    }
+  }
+
+  private ByteRange parseContentRange(@Nullable String value) throws IOException {
+    if (value == null) {
+      throw new IOException("Missing Content-Range header");
+    }
+
+    String[] rangeAndTotal = value.trim().split("/", -1);
+    if (rangeAndTotal.length != 2) {
+      throw new IOException("Invalid Content-Range header: " + value);
+    }
+
+    String[] unitAndBounds = rangeAndTotal[0].trim().split("\\s+", 2);
+    if (unitAndBounds.length != 2
+            || !Ascii.equalsIgnoreCase(unitAndBounds[0], "bytes")) {
+      throw new IOException("Invalid Content-Range header: " + value);
+    }
+
+    String[] bounds = unitAndBounds[1].split("-", -1);
+    if (bounds.length != 2 || bounds[0].isEmpty() || bounds[1].isEmpty()) {
+      throw new IOException("Invalid Content-Range header: " + value);
+    }
+
+    try {
+      long start = Long.parseLong(bounds[0]);
+      long end = Long.parseLong(bounds[1]);
+      Long total = rangeAndTotal[1].equals("*")
+              ? null
+              : Long.parseLong(rangeAndTotal[1]);
+
+      if (start < 0
+              || end < start
+              || (total != null && (total <= end || total <= 0))) {
+        throw new IOException("Invalid Content-Range header: " + value);
+      }
+
+      return new ByteRange(start, end, total);
+    } catch (NumberFormatException e) {
+      throw new IOException("Invalid Content-Range header: " + value, e);
+    }
+  }
+
+  @Nullable
+  private String getInitialRepresentationLength() throws IOException {
+    Long total = parseContentRange(contentRange).total;
+    return total == null ? null : Long.toString(total);
+  }
+
+  private static final class ByteRange {
+    private final long start;
+    @Nullable private final Long end;
+    @Nullable private final Long total;
+
+    private ByteRange(long start, @Nullable Long end, @Nullable Long total) {
+      this.start = start;
+      this.end = end;
+      this.total = total;
+    }
+
+    private long end() {
+      return com.google.common.base.Preconditions.checkNotNull(end);
     }
   }
 
