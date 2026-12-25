@@ -305,12 +305,23 @@ public class Printer {
   private Printer appendQuoted(String s) {
     this.append('"');
     int len = s.length();
-    for (int i = 0; i < len; i++) {
-      if (truncated) {
-        return this;
+    int i = 0;
+    if (!truncated && len < maxChars - buffer.length()) {
+      // Strings such as labels often need no escaping.
+      for (; i < len; i++) {
+        char c = s.charAt(i);
+        if (c < ' ' || c == '"' || c == '\\') {
+          break;
+        }
       }
-      char c = s.charAt(i);
-      escapeCharacter(c);
+      if (i > 0) {
+        // Leave room for the closing quote when the whole string fits in the prefix.
+        buffer.ensureCapacity(buffer.length() + i + 1);
+        append(s, 0, i);
+      }
+    }
+    for (; i < len && !truncated; i++) {
+      escapeCharacter(s.charAt(i));
     }
     return this.append('"');
   }

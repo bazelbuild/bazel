@@ -271,6 +271,19 @@ public class PrinterTest {
   }
 
   @Test
+  public void quotedStringRespectsEveryCharacterLimit() {
+    String quoted = "\"ab\\x01c\"";
+    for (int remaining = 0; remaining <= quoted.length(); remaining++) {
+      StringBuilder buffer = new StringBuilder("s=");
+      Printer printer =
+          new Printer(buffer, buffer.length() + remaining, Integer.MAX_VALUE, Integer.MAX_VALUE);
+      printer.repr("ab\u0001c", DEFAULT);
+      String suffix = remaining < quoted.length() ? "..." : "";
+      assertThat(printer.toString()).isEqualTo("s=" + quoted.substring(0, remaining) + suffix);
+    }
+  }
+
+  @Test
   public void testBudgetedPrinter() throws Exception {
     // Character limit test
     Printer charLimited =
