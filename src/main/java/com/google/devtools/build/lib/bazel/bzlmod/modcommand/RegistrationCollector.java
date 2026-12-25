@@ -18,6 +18,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Table;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
+import com.google.devtools.build.lib.bazel.bzlmod.ExternalDepsException;
 import com.google.devtools.build.lib.bazel.bzlmod.Module;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModuleRegistrations.RegisteredTarget;
@@ -44,6 +45,8 @@ import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import com.google.devtools.build.skyframe.SkyframeLookupResult.QueryDepCallback;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import javax.annotation.Nullable;
 
 /**
@@ -57,6 +60,7 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
   private final Environment env;
   protected final BazelDepGraphValue depGraph;
   private final boolean restrictRegistrations;
+  private final Set<ExternalDepsException> externalDepsErrors = new LinkedHashSet<>();
 
   RegistrationCollector(
       Environment env, BazelDepGraphValue depGraph, boolean restrictRegistrations) {
@@ -86,7 +90,7 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
    */
   @Nullable
   ImmutableList<ModuleRegistrations> collect(ImmutableSet<ModuleKey> modules)
-      throws InvalidArgumentException, InterruptedException {
+      throws InvalidArgumentException, ExternalDepsException, InterruptedException {
     var selected = new ArrayList<Module>();
     for (var module : depGraph.getDepGraph().values()) {
       if (modules.isEmpty() ? !patterns(module).isEmpty() : modules.contains(module.getKey())) {
@@ -157,6 +161,14 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
     return env.valuesMissing() ? null : result.build();
   }
 
+  /**
+   * Returns the failures to process external dependencies that {@link #collect} encountered. Their
+   * messages are also part of the registrations.
+   */
+  ImmutableList<ExternalDepsException> externalDepsErrors() {
+    return ImmutableList.copyOf(externalDepsErrors);
+  }
+
   /** Returns the target with the given label, or null if its package hasn't been loaded yet. */
   @Nullable
   protected Target getTarget(Label label) throws ResolutionException, InterruptedException {
@@ -224,14 +236,17 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
    * @throws ResolutionException if the evaluation of the key failed with an exception
    */
   @Nullable
-  private static SkyValue getValue(SkyframeLookupResult result, SkyKey key)
+  private SkyValue getValue(SkyframeLookupResult result, SkyKey key)
       throws ResolutionException {
     var lookup = new Lookup();
     if (!result.queryDep(key, lookup)) {
       return null;
     }
     if (lookup.exception != null) {
-      throw new ResolutionException(lookup.exception.getMessage());
+      if (lookup.exception instanceof ExternalDepsException e) {
+        externalDepsErrors.add(e);
+      }
+      throw new ResolutionException(lookup.exception);
     }
     return lookup.value;
   }
@@ -257,6 +272,10 @@ abstract sealed class RegistrationCollector permits ToolchainCollector, Executio
   static final class ResolutionException extends Exception {
     ResolutionException(String message) {
       super(message);
+    }
+
+    ResolutionException(Exception cause) {
+      super(cause.getMessage(), cause);
     }
   }
 }

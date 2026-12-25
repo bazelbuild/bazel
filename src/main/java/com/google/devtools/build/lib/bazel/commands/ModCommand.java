@@ -39,6 +39,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModTidyValue;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleInspectorValue;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleInspectorValue.AugmentedModule;
+import com.google.devtools.build.lib.bazel.bzlmod.ExternalDepsException;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleExtensionId;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.bazel.bzlmod.RootModuleFileFixup;
@@ -450,12 +451,10 @@ public final class ModCommand implements BlazeCommand {
                   threadsOption.getThreads(),
                   env.getReporter());
           if (result.hasError()) {
-            Exception e = result.getError().getException();
-            return reportAndCreateFailureResult(
+            return reportEvaluationException(
                 env,
-                e != null
-                    ? e.getMessage()
-                    : "Unexpected error during repository mapping evaluation.",
+                result.getError().getException(),
+                "Unexpected error during repository mapping evaluation.",
                 Code.INVALID_ARGUMENTS);
           }
           var baseModuleMapping = result.get(mappingKey).repositoryMapping();
@@ -593,12 +592,11 @@ public final class ModCommand implements BlazeCommand {
         EvaluationResult<SkyValue> result =
             env.getSkyframeExecutor().prepareAndGet(skyKeys, evaluationContext);
         if (result.hasError()) {
-          Exception e = result.getError().getException();
-          String message = "Unexpected error during repository rule evaluation.";
-          if (e != null) {
-            message = e.getMessage();
-          }
-          return reportAndCreateFailureResult(env, message, Code.INVALID_ARGUMENTS);
+          return reportEvaluationException(
+              env,
+              result.getError().getException(),
+              "Unexpected error during repository rule evaluation.",
+              Code.INVALID_ARGUMENTS);
         }
         var resultBuilder =
             ImmutableMap.<String, RepoDefinitionValue>builderWithExpectedSize(argsAsRepos.size());
@@ -664,12 +662,12 @@ public final class ModCommand implements BlazeCommand {
     if (moduleInspector.errors().isEmpty()) {
       return BlazeCommandResult.success();
     } else {
-      return reportAndCreateFailureResult(
+      return reportExternalDepsErrors(
           env,
           String.format(
               "Results may be incomplete as %d extension%s failed.",
               moduleInspector.errors().size(), moduleInspector.errors().size() == 1 ? "" : "s"),
-          Code.ERROR_DURING_GRAPH_INSPECTION);
+          moduleInspector.errors());
     }
   }
 
@@ -808,13 +806,13 @@ public final class ModCommand implements BlazeCommand {
         .print(registrations);
     int errors = registrations.stream().mapToInt(ModuleRegistrations::errorCount).sum();
     if (errors > 0) {
-      return reportAndCreateFailureResult(
+      return reportExternalDepsErrors(
           env,
           String.format(
               "Results are incomplete as %d registered pattern%s or target%s couldn't be"
                   + " analyzed.",
               errors, errors == 1 ? "" : "s", errors == 1 ? "" : "s"),
-          Code.ERROR_DURING_GRAPH_INSPECTION);
+          result.get(key).externalDepsErrors());
     }
     return BlazeCommandResult.success();
   }
@@ -827,12 +825,24 @@ public final class ModCommand implements BlazeCommand {
       new CyclesReporter(new BzlmodRepoCycleReporter(), new BzlLoadCycleReporter())
           .reportCycles(cycleInfo, cycleInfo.getFirst().getTopKey(), env.getReporter());
     }
-    Exception e = error.getException();
-    String message = "Unexpected error during module graph evaluation.";
-    if (e != null) {
-      message = e.getMessage();
+    return reportEvaluationException(
+        env,
+        error.getException(),
+        "Unexpected error during module graph evaluation.",
+        Code.MOD_COMMAND_UNKNOWN);
+  }
+
+  /**
+   * Reports an exception that prevented an evaluation from completing. A failure to process
+   * external dependencies keeps its own failure detail, other failures get the given code.
+   */
+  private static BlazeCommandResult reportEvaluationException(
+      CommandEnvironment env, @Nullable Exception e, String defaultMessage, Code code) {
+    if (e instanceof ExternalDepsException externalDepsException) {
+      env.getReporter().handle(Event.error(e.getMessage()));
+      return BlazeCommandResult.detailedExitCode(externalDepsException.getDetailedExitCode());
     }
-    return reportAndCreateFailureResult(env, message, Code.MOD_COMMAND_UNKNOWN);
+    return reportAndCreateFailureResult(env, e != null ? e.getMessage() : defaultMessage, code);
   }
 
   private BlazeCommandResult runTidy(CommandEnvironment env, BazelModTidyValue modTidyValue) {
@@ -909,13 +919,44 @@ public final class ModCommand implements BlazeCommand {
     if (modTidyValue.errors().isEmpty()) {
       return BlazeCommandResult.success();
     } else {
-      return reportAndCreateFailureResult(
+      return reportExternalDepsErrors(
           env,
           String.format(
               "Failed to process %d extension%s due to errors.",
               modTidyValue.errors().size(), modTidyValue.errors().size() == 1 ? "" : "s"),
-          Code.ERROR_DURING_GRAPH_INSPECTION);
+          modTidyValue.errors());
     }
+  }
+
+  /**
+   * Reports that the result is incomplete due to the given errors, which have already been reported
+   * individually.
+   */
+  private static BlazeCommandResult reportExternalDepsErrors(
+      CommandEnvironment env, String message, ImmutableList<ExternalDepsException> errors) {
+    ExternalDepsException lockfileError = findLockfileError(errors);
+    if (lockfileError != null) {
+      env.getReporter().handle(Event.error(message));
+      return BlazeCommandResult.detailedExitCode(lockfileError.getDetailedExitCode());
+    }
+    return reportAndCreateFailureResult(env, message, Code.ERROR_DURING_GRAPH_INSPECTION);
+  }
+
+  /**
+   * Returns the first error that is due to the lockfile, or null if there is none.
+   *
+   * <p>An outdated lockfile isn't a failure of an extension, so commands that tolerate failing
+   * extensions keep its failure detail instead of using their own.
+   */
+  @Nullable
+  static ExternalDepsException findLockfileError(ImmutableList<ExternalDepsException> errors) {
+    for (ExternalDepsException error : errors) {
+      if (error.getDetailedExitCode().getFailureDetail().getExternalDeps().getCode()
+          == FailureDetails.ExternalDeps.Code.BAD_LOCKFILE) {
+        return error;
+      }
+    }
+    return null;
   }
 
   /** Collects a list of {@link ModuleArg} into a set of {@link ModuleKey}s. */
