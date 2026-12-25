@@ -16,9 +16,12 @@ package com.google.devtools.build.lib.skyframe.serialization.analysis;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateFuture;
+import static com.google.devtools.build.lib.cmdline.Label.parseCanonicalUnchecked;
 import static java.util.concurrent.ForkJoinPool.commonPool;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.ActionLookupData;
@@ -29,17 +32,22 @@ import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutorOwner;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.WorkspaceBuilder;
+import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.skyframe.WorkspaceStatusValue;
+import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.InMemoryFingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.KeyBytesProvider;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationModule;
 import com.google.devtools.build.lib.skyframe.serialization.WriteStatus;
 import com.google.devtools.build.lib.skyframe.serialization.WriteStatuses;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.MissReason;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.versioning.LongVersionGetter;
+import com.google.protobuf.ByteString;
 import java.io.IOException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -53,10 +61,24 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
   private final FailingFingerprintValueStore failingStore = new FailingFingerprintValueStore();
 
   private static class FailingFingerprintValueStore implements FingerprintValueStore {
-    private final FingerprintValueStore delegate = new InMemoryFingerprintValueStore();
+    private final ConcurrentHashMap<ByteString, ByteString> entries = new ConcurrentHashMap<>();
+    private final FingerprintValueStore delegate =
+        new InMemoryFingerprintValueStore(entries, /* useNullForMissingValues= */ false);
     private final AtomicBoolean shouldFail = new AtomicBoolean();
     private final AtomicInteger failCounter = new AtomicInteger();
     private final AtomicReference<KeyBytesProvider> lastFailedKey = new AtomicReference<>();
+
+    // This store assumes no file changes between upload and download.
+    private LookupResult lookup(ByteString key) throws IOException {
+      var bytes = entries.get(key);
+      if (bytes == null) {
+        return LookupResult.forMiss(MissReason.MISS_REASON_SKYVALUE_MISS);
+      }
+      var entry = GraphDumper.parseSkyValueEntry(bytes);
+      var deps = entry.dependencyFingerprint();
+      return LookupResult.forHit(
+          entry.rawValueBytes(), deps == null ? null : ByteString.copyFrom(deps.toBytes()));
+    }
 
     private void failNextPut() {
       shouldFail.set(true);
@@ -109,12 +131,21 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
 
   private static class TestServicesSupplier implements RemoteAnalysisCachingServicesSupplier {
     private final ListenableFuture<FingerprintValueStore> fingerprintValueStore;
+    private final RemoteAnalysisCacheClient client = mock(RemoteAnalysisCacheClient.class);
 
     /** This is safe and does not leak because the underlying commonPool is never shut down. */
     private final SafeExecutorOwner commandExecutor = new SafeExecutorOwner(commonPool());
 
     private TestServicesSupplier(FailingFingerprintValueStore failingStore) {
       this.fingerprintValueStore = immediateFuture(failingStore);
+      when(client.getStats()).thenReturn(RemoteAnalysisCacheClient.EMPTY_STATS);
+      when(client.lookup(any()))
+          .thenAnswer(call -> immediateFuture(failingStore.lookup(call.getArgument(0))));
+    }
+
+    @Override
+    public ListenableFuture<RemoteAnalysisCacheClient> getAnalysisCacheClient() {
+      return immediateFuture(client);
     }
 
     @Override
@@ -148,6 +179,61 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
   }
 
   @Test
+  public void executionAfterPartialDiscard_canAnalyzeBelowSkycacheHit() throws Exception {
+    write(
+        "pkg/copy.bzl",
+        """
+        def _aspect_impl(target, ctx):
+            return []
+        empty_aspect = aspect(implementation = _aspect_impl)
+        def _copy(ctx):
+            ctx.actions.symlink(output = ctx.outputs.out, target_file = ctx.file.src)
+        copy = rule(
+            implementation = _copy,
+            attrs = {"src": attr.label(allow_single_file = True, aspects = [empty_aspect])},
+            outputs = {"out": "%{name}.txt"},
+        )
+        """);
+    write(
+        "pkg/BUILD",
+        """
+        load(":copy.bzl", "copy")
+        genrule(name = "shared", outs = ["shared.txt"], cmd = "echo shared > $@")
+        copy(name = "early", src = ":shared")
+        copy(name = "late", src = ":shared")
+        genrule(name = "app", srcs = [":late"], outs = ["app.txt"], cmd = "cat $< > $@")
+        """);
+    addOptions("--nobuild", "--noexperimental_merged_skyframe_analysis_execution");
+    assertUploadSuccess("//pkg:app");
+
+    // Evict every SkyValue except app. Keep the blobs Bazel needs to deserialize app.
+    var app = parseCanonicalUnchecked("//pkg:app");
+    var deps = getLastSkycacheReaderDeps();
+    for (var key : getSkycacheListener().getSerializedKeys()) {
+      if (key instanceof ConfiguredTargetKey target && target.getLabel().equals(app)) {
+        continue;
+      }
+      var fingerprint =
+          FingerprintValueService.computeFingerprint(
+              deps.getFingerprintValueService(),
+              deps.getObjectCodecs(),
+              key,
+              deps.getSkyValueVersion());
+      failingStore.entries.remove(ByteString.copyFrom(fingerprint.toBytes()));
+    }
+
+    // early needs shared before the discard. The cache hit on app defers analysis of late
+    // until execution, when late needs the same configured target and aspect of shared.
+    getSkyframeExecutor().resetEvaluator();
+    addOptions("--build", "--discard_analysis_cache");
+    assertDownloadSuccess("//pkg:early", "//pkg:app");
+    var hits = getSkycacheListener().getCacheHits();
+    assertThat(getLabels(filterKeys(hits, ConfiguredTargetKey.class))).contains(app);
+    assertThat(readContentAsByteArray(getArtifacts("//pkg:app").getFirst()).toStringUtf8())
+        .isEqualTo("shared\n");
+  }
+
+  @Test
   public void buildCommand_withWriteFailure_reportsErrorAndCompletes() throws Exception {
     setupScenarioWithAspects();
 
@@ -161,6 +247,20 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
 
     assertThat(failingStore.getFailCounter()).isEqualTo(1);
     assertContainsEvent("Simulated write failure for " + failingStore.getFailedKey());
+  }
+
+  @Test
+  public void download_afterReset_hitsUploadedTarget() throws Exception {
+    write("pkg/BUILD", "filegroup(name = 'lib')");
+    addOptions("--nobuild");
+    assertUploadSuccess("//pkg:lib");
+    var uploaded = filterKeys(getSkycacheListener().getSerializedKeys(), ConfiguredTargetKey.class);
+
+    getSkyframeExecutor().resetEvaluator();
+    assertDownloadSuccess("//pkg:lib");
+    var hits = getSkycacheListener().getCacheHits();
+    var roundTrip = uploaded.stream().filter(hits::contains).map(ConfiguredTargetKey::getLabel);
+    assertThat(roundTrip.toList()).contains(parseCanonicalUnchecked("//pkg:lib"));
   }
 
   @Test
