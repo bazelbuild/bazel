@@ -1,4 +1,4 @@
-load("@rules_java//java:defs.bzl", "java_library", "java_test")
+load("@rules_java//java:defs.bzl", "java_binary", "java_library", "java_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -29,6 +29,19 @@ java_library(
     ],
 )
 
+java_binary(
+    name = "StarlarkInfoBenchmark",
+    srcs = ["StarlarkInfoBenchmark.java"],
+    main_class = "org.openjdk.jmh.Main",
+    tags = ["manual"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/packages:provider",
+        "//src/main/java/net/starlark/java/eval",
+        "//src/main/java/net/starlark/java/syntax",
+        "//third_party:jmh",
+    ],
+)
+
 java_test(
     name = "PackagesTests",
     size = "medium",
@@ -36,6 +49,7 @@ java_test(
         include = ["*.java"],
         exclude = [
             "BazelDocumentationTest.java",
+            "StarlarkInfoBenchmark.java",
             "StarlarkProviderCodecTest.java",
         ],
     ),
