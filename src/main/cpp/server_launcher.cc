@@ -663,7 +663,7 @@ map<string, EnvVarValue> PrepareEnvironmentForJvm() {
   if (!blaze::ExistsEnv("MALLOC_ARENA_MAX") &&
       blaze::GetEnv("GLIBC_TUNABLES").find("glibc.malloc.arena_max") ==
           std::string::npos) {
-    result["MALLOC_ARENA_MAX"] = EnvVarValue(EnvVarAction::SET, "4");
+    result["MALLOC_ARENA_MAX"] = EnvVarValue(EnvVarAction::SET, "8");
   }
 #endif
 
