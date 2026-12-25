@@ -35,6 +35,7 @@ import com.google.devtools.build.lib.runtime.WorkspaceBuilder;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.skyframe.WorkspaceStatusValue;
+import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.InMemoryFingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.KeyBytesProvider;
@@ -175,6 +176,61 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
     assertThat(listener.getSerializedKeysCount()).isAtLeast(9); // for Bazel
     assertThat(listener.getSkyfunctionCounts().count(SkyFunctions.CONFIGURED_TARGET))
         .isAtLeast(9); // for Bazel
+  }
+
+  @Test
+  public void executionAfterPartialDiscard_canAnalyzeBelowSkycacheHit() throws Exception {
+    write(
+        "pkg/copy.bzl",
+        """
+        def _aspect_impl(target, ctx):
+            return []
+        empty_aspect = aspect(implementation = _aspect_impl)
+        def _copy(ctx):
+            ctx.actions.symlink(output = ctx.outputs.out, target_file = ctx.file.src)
+        copy = rule(
+            implementation = _copy,
+            attrs = {"src": attr.label(allow_single_file = True, aspects = [empty_aspect])},
+            outputs = {"out": "%{name}.txt"},
+        )
+        """);
+    write(
+        "pkg/BUILD",
+        """
+        load(":copy.bzl", "copy")
+        genrule(name = "shared", outs = ["shared.txt"], cmd = "echo shared > $@")
+        copy(name = "early", src = ":shared")
+        copy(name = "late", src = ":shared")
+        genrule(name = "app", srcs = [":late"], outs = ["app.txt"], cmd = "cat $< > $@")
+        """);
+    addOptions("--nobuild", "--noexperimental_merged_skyframe_analysis_execution");
+    assertUploadSuccess("//pkg:app");
+
+    // Evict every SkyValue except app. Keep the blobs Bazel needs to deserialize app.
+    var app = parseCanonicalUnchecked("//pkg:app");
+    var deps = getLastSkycacheReaderDeps();
+    for (var key : getSkycacheListener().getSerializedKeys()) {
+      if (key instanceof ConfiguredTargetKey target && target.getLabel().equals(app)) {
+        continue;
+      }
+      var fingerprint =
+          FingerprintValueService.computeFingerprint(
+              deps.getFingerprintValueService(),
+              deps.getObjectCodecs(),
+              key,
+              deps.getSkyValueVersion());
+      failingStore.entries.remove(ByteString.copyFrom(fingerprint.toBytes()));
+    }
+
+    // early needs shared before the discard. The cache hit on app defers analysis of late
+    // until execution, when late needs the same configured target and aspect of shared.
+    getSkyframeExecutor().resetEvaluator();
+    addOptions("--build", "--discard_analysis_cache");
+    assertDownloadSuccess("//pkg:early", "//pkg:app");
+    var hits = getSkycacheListener().getCacheHits();
+    assertThat(getLabels(filterKeys(hits, ConfiguredTargetKey.class))).contains(app);
+    assertThat(readContentAsByteArray(getArtifacts("//pkg:app").getFirst()).toStringUtf8())
+        .isEqualTo("shared\n");
   }
 
   @Test
