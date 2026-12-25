@@ -20,14 +20,11 @@ import static java.util.Comparator.comparing;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ConcurrentHashMultiset;
-import com.google.common.collect.ImmutableClassToInstanceMap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Multiset;
 import com.google.common.io.BaseEncoding;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.devtools.build.lib.actions.Artifact.ArtifactSerializationContext;
-import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
@@ -42,7 +39,6 @@ import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.packages.Attribute;
 import com.google.devtools.build.lib.packages.RuleClass;
 import com.google.devtools.build.lib.packages.RuleClassProvider;
-import com.google.devtools.build.lib.pkgcache.PackagePathCodecDependencies;
 import com.google.devtools.build.lib.profiler.memory.AllocationTracker;
 import com.google.devtools.build.lib.profiler.memory.AllocationTracker.RuleBytes;
 import com.google.devtools.build.lib.runtime.BlazeCommand;
@@ -60,7 +56,6 @@ import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.BzlLoadValue;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
-import com.google.devtools.build.lib.skyframe.PrerequisitePackageFunction;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.skyframe.SkyKeyStats;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
@@ -81,6 +76,7 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.GraphDumper
 import com.google.devtools.build.lib.skyframe.serialization.analysis.GraphDumper.InvalidationGraph;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.GraphDumper.Node;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.GraphDumper.SkyValueEntry;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheFactory;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingOptions;
 import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingServicesSupplier;
 import com.google.devtools.build.lib.util.AbruptExitException;
@@ -88,8 +84,6 @@ import com.google.devtools.build.lib.util.MemoryAccountant.Stats;
 import com.google.devtools.build.lib.util.RegexFilter;
 import com.google.devtools.build.lib.util.RegexFilter.RegexFilterConverter;
 import com.google.devtools.build.lib.vfs.PathFragment;
-import com.google.devtools.build.lib.vfs.Root;
-import com.google.devtools.build.lib.vfs.Root.RootCodecDependencies;
 import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.devtools.build.skyframe.IncrementalInMemoryNodeEntry;
 import com.google.devtools.build.skyframe.MemoizingEvaluator;
@@ -1161,28 +1155,13 @@ public class DumpCommand implements BlazeCommand {
     ObjectCodecRegistry registry =
         env.getBlazeWorkspace().getAnalysisObjectCodecRegistrySupplier().get();
 
-    ImmutableClassToInstanceMap.Builder<Object> serializationDeps =
-        ImmutableClassToInstanceMap.builder();
-
+    SkyframeExecutor skyframeExecutor = env.getSkyframeExecutor();
+    var serializationDeps =
+        RemoteAnalysisCacheFactory.commonCodecDependencies(env.getDirectories(), skyframeExecutor);
     RuleClassProvider ruleClassProvider = env.getRuntime().getRuleClassProvider();
     if (ruleClassProvider != null) {
       serializationDeps.put(RuleClassProvider.class, ruleClassProvider);
     }
-
-    BlazeDirectories directories = env.getDirectories();
-    var roots =
-        ImmutableList.<Root>builder()
-            .add(Root.fromPath(directories.getWorkspace()))
-            .add(Root.fromPath(directories.getBlazeExecRoot()));
-    serializationDeps.put(RootCodecDependencies.class, new RootCodecDependencies(roots.build()));
-
-    SkyframeExecutor skyframeExecutor = env.getSkyframeExecutor();
-    serializationDeps
-        .put(PackagePathCodecDependencies.class, () -> skyframeExecutor.getPackagePathEntries())
-        .put(PrerequisitePackageFunction.class, skyframeExecutor::getExistingPackage)
-        .put(
-            ArtifactSerializationContext.class,
-            skyframeExecutor.getSkyframeBuildView().getArtifactFactory()::getSourceArtifact);
 
     BuildConfigurationValue buildConfiguration = env.getSkyframeBuildView().getBuildConfiguration();
     if (buildConfiguration != null) {
