@@ -260,10 +260,7 @@ public class ActionCacheChecker {
         }
       }
     }
-    for (Artifact artifact : actionInputs.toList()) {
-      FileArtifactValue inputMetadata = getInputMetadataMaybe(inputMetadataProvider, artifact);
-      builder.addInputFile(artifact, inputMetadata);
-    }
+    addInputMetadata(action, actionInputs, inputMetadataProvider, builder);
     // Stash the input digest for reuse when the entry is written after execution. Actions that
     // discover inputs are excluded: their input set may still grow during execution, and their
     // discovered exec paths must be recorded individually.
@@ -271,6 +268,25 @@ public class ActionCacheChecker {
       token.setInputDigest(builder.getInputDigest());
     }
     return Arrays.equals(entry.getDigest(), builder.build().getDigest());
+  }
+
+  private static void addInputMetadata(
+      Action action,
+      NestedSet<Artifact> actionInputs,
+      InputMetadataProvider inputMetadataProvider,
+      ActionCache.Entry.Builder builder) {
+    var inputs = actionInputs.toList();
+    if (!action.discoversInputs() && inputMetadataProvider.canProveUniqueExecPaths(inputs)) {
+      builder.setInputDigest(
+          MetadataDigestUtils.fromMetadata(
+              inputs,
+              Artifact::getExecPath,
+              input -> getInputMetadataMaybe(inputMetadataProvider, input)));
+    } else {
+      for (Artifact input : inputs) {
+        builder.addInputFile(input, getInputMetadataMaybe(inputMetadataProvider, input));
+      }
+    }
   }
 
   private static boolean shouldTrustMetadata(
@@ -766,24 +782,25 @@ public class ActionCacheChecker {
       }
     }
 
-    byte[] tokenInputDigest = token.getInputDigest();
-    if (!action.discoversInputs() && tokenInputDigest != null) {
-      builder.setInputDigest(tokenInputDigest);
+    if (!action.discoversInputs()) {
+      byte[] tokenInputDigest = token.getInputDigest();
+      if (tokenInputDigest != null) {
+        builder.setInputDigest(tokenInputDigest);
+      } else {
+        addInputMetadata(action, action.getInputs(), inputMetadataProvider, builder);
+      }
     } else {
       ImmutableSet<Artifact> excludePathsFromActionCache =
-          action.discoversInputs() && !action.prunedInputs()
-              ? action.getMandatoryInputs().toSet()
-              : ImmutableSet.of();
+          action.prunedInputs() ? ImmutableSet.of() : action.getMandatoryInputs().toSet();
       NestedSet<Artifact> schedulingDependencies = action.getSchedulingDependencies();
       boolean canTagSchedulingDeps =
           !discoveredSchedulingDependencies.isEmpty()
-              && action.discoversInputs()
               && !schedulingDependencies.isEmpty()
               && !schedulingDependencies.isSingleton();
 
       for (Artifact input : action.getInputs().toList()) {
         FileArtifactValue metadata = getInputMetadataMaybe(inputMetadataProvider, input);
-        if (action.discoversInputs() && !excludePathsFromActionCache.contains(input)) {
+        if (!excludePathsFromActionCache.contains(input)) {
           boolean isSchedulingDep =
               canTagSchedulingDeps && discoveredSchedulingDependencies.contains(input);
           builder.addDiscoveredInputFile(input, metadata, isSchedulingDep);

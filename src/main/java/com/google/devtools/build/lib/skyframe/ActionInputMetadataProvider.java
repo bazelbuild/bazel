@@ -122,6 +122,11 @@ public final class ActionInputMetadataProvider implements InputMetadataProvider 
     return inputArtifactData.getRunfilesTrees();
   }
 
+  @Override
+  public boolean canProveUniqueExecPaths(ImmutableList<Artifact> distinctArtifacts) {
+    return inputArtifactData.canProveUniqueExecPaths(distinctArtifacts);
+  }
+
   @Nullable
   @Override
   public ActionInput getInput(PathFragment execPath) {

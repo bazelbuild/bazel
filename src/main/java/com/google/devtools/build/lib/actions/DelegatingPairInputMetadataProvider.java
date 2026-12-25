@@ -103,4 +103,9 @@ public final class DelegatingPairInputMetadataProvider implements InputMetadataP
     ActionInput input = primary.getInput(execPath);
     return input != null ? input : secondary.getInput(execPath);
   }
+
+  @Override
+  public boolean canProveUniqueExecPaths(ImmutableList<Artifact> distinctArtifacts) {
+    return primary.canProveUniqueExecPaths(distinctArtifacts);
+  }
 }

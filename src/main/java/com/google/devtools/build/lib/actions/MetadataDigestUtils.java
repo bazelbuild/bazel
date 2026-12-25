@@ -21,7 +21,9 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.util.Collection;
 import java.util.Map;
+import java.util.function.Function;
 
 /** Utility class for digests/metadata relating to the action cache. */
 public final class MetadataDigestUtils {
@@ -53,16 +55,24 @@ public final class MetadataDigestUtils {
    * @param mdMap A collection of (execPath, FileArtifactValue) pairs. Values may be null.
    */
   public static byte[] fromMetadata(Map<PathFragment, FileArtifactValue> mdMap) {
-    if (mdMap.isEmpty()) {
+    return fromMetadata(mdMap.entrySet(), Map.Entry::getKey, Map.Entry::getValue);
+  }
+
+  /** Computes an order-independent digest. Paths must be unique. Metadata may be null. */
+  static <T> byte[] fromMetadata(
+      Collection<T> entries,
+      Function<T, PathFragment> path,
+      Function<T, FileArtifactValue> metadata) {
+    if (entries.isEmpty()) {
       return new byte[1]; // reserve the empty string
     }
     // Reuse Fingerprint and scratch buffer to avoid per-entry allocations.
     Fingerprint fp = new Fingerprint();
     byte[] result = new byte[fp.getDigestLength()];
     byte[] scratch = new byte[result.length];
-    for (Map.Entry<PathFragment, FileArtifactValue> entry : mdMap.entrySet()) {
-      fp.addPath(entry.getKey());
-      FileArtifactValue md = entry.getValue();
+    for (T entry : entries) {
+      fp.addPath(path.apply(entry));
+      FileArtifactValue md = metadata.apply(entry);
       if (md != null) {
         md.addTo(fp);
       }

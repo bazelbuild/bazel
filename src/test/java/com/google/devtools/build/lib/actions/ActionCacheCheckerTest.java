@@ -53,6 +53,7 @@ import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.events.NullEventHandler;
+import com.google.devtools.build.lib.skyframe.ActionInputMetadataProvider;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.testutil.ManualClock;
 import com.google.devtools.build.lib.testutil.Scratch;
@@ -2023,6 +2024,58 @@ public final class ActionCacheCheckerTest {
         "salt",
         OutputPermissions.READONLY,
         /* useArchivedTreeArtifacts= */ false);
+  }
+
+  @Test
+  public void cacheCheckDigestsLastInputForEachExecPath(
+      @TestParameter boolean writeWithDuplicate, @TestParameter boolean lookupChildThroughTree)
+      throws Exception {
+    var file = createArtifact(artifactRoot, "dirAa/file");
+    var tree = createTreeArtifactWithGeneratingAction(artifactRoot, "dirBB");
+    var child = Artifact.TreeFileArtifact.createTreeOutput(tree, "file");
+    assertThat(file.getExecPath().hashCode()).isEqualTo(child.getExecPath().hashCode());
+
+    var map = new ActionInputMap(3);
+    map.put(file, createRemoteMetadata("file"));
+    var childMetadata = createRemoteMetadata("child");
+    if (lookupChildThroughTree) {
+      map.putTreeArtifact(
+          tree, TreeArtifactValue.newBuilder(tree).putChild(child, childMetadata).build());
+    } else {
+      map.put(child, childMetadata);
+    }
+    // Even with room for all three inputs, the index cannot represent two at the same path.
+    map.put(createArtifact(artifactRoot, "unrelated"), childMetadata);
+    var provider = new ActionInputMetadataProvider(map);
+    var forWrite =
+        new DelegatingPairInputMetadataProvider(provider, new FakeInputMetadataHandler());
+
+    var alias =
+        ConstantMetadataArtifact.create(artifactRoot, file.getExecPath(), NULL_ARTIFACT_OWNER);
+    var aliasFirst = ImmutableList.of(alias, file, child);
+    var unique = ImmutableList.of(child, file);
+    assertThat(forWrite.canProveUniqueExecPaths(aliasFirst)).isFalse();
+    if (!lookupChildThroughTree) {
+      assertThat(forWrite.canProveUniqueExecPaths(unique)).isTrue();
+    }
+
+    var output = createArtifact(artifactRoot, "bin/output");
+    writeContentAsLatin1(output.getPath(), "output");
+    var writer = new NullAction(writeWithDuplicate ? aliasFirst : unique, output);
+    var reader = new NullAction(writeWithDuplicate ? unique : aliasFirst, output);
+    runAction(writer, forWrite, new FakeInputMetadataHandler());
+    runAction(reader, provider, new FakeInputMetadataHandler());
+    assertStatistics(1, new MissDetailsBuilder().set(MissReason.NOT_CACHED, 1).build());
+
+    // With alias last, the constant metadata replaces file's metadata at the same exec path.
+    var aliasLast = new NullAction(ImmutableList.of(file, child, alias), output);
+    runAction(aliasLast, provider, new FakeInputMetadataHandler());
+    assertStatistics(
+        1,
+        new MissDetailsBuilder()
+            .set(MissReason.NOT_CACHED, 1)
+            .set(MissReason.DIGEST_MISMATCH, 1)
+            .build());
   }
 
   /**
