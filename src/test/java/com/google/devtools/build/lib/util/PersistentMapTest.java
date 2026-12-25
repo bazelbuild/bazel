@@ -14,11 +14,15 @@
 package com.google.devtools.build.lib.util;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.testutil.TestThread;
 import com.google.devtools.build.lib.testutil.TestUtils;
+import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
@@ -76,7 +80,20 @@ public final class PersistentMapTest {
     }
   }
 
-  private final Scratch scratch = new Scratch();
+  private boolean failRename = false;
+
+  private final Scratch scratch =
+      new Scratch(
+          new InMemoryFileSystem(DigestHashFunction.SHA256) {
+            @Override
+            public void renameTo(PathFragment sourcePath, PathFragment targetPath)
+                throws IOException {
+              if (failRename) {
+                throw new IOException("injected rename failure");
+              }
+              super.renameTo(sourcePath, targetPath);
+            }
+          });
 
   private PersistentStringMap map;
   private Path mapFile;
@@ -185,6 +202,23 @@ public final class PersistentMapTest {
     createMap(); // create a new map
     // both entries are still in the map on disk
     assertThat(map).hasSize(2);
+  }
+
+  @Test
+  public void failedSavePreservesPreviouslySavedEntries() throws Exception {
+    map.put("foo", "bar");
+    map.save();
+
+    // Keep the second entry out of the on-disk journal, so that only the map file is at play.
+    map.flushJournal = false;
+    map.put("baz", "bang");
+    failRename = true;
+    IOException e = assertThrows(IOException.class, () -> map.save());
+    assertThat(e).hasMessageThat().contains("injected rename failure");
+    failRename = false;
+
+    createMap(); // create a new map
+    assertThat(map).containsExactly("foo", "bar");
   }
 
   @Test

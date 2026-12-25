@@ -280,7 +280,6 @@ public abstract class PersistentMap<K, V> extends ForwardingConcurrentMap<K, V> 
           mapFile.getRelative(FileSystemUtils.replaceExtension(mapFile.asFragment(), ".tmp"));
       try {
         saveEntries(mapTemp);
-        mapFile.delete();
         mapTemp.renameTo(mapFile);
       } finally {
         mapTemp.delete();
