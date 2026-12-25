@@ -150,6 +150,30 @@ function test_server_restarted_on_explicit_heap_dump_path_change() {
   assert_not_equals "$PID1" "$PID2"
 }
 
+function test_malloc_arena_max_only_set_for_server() {
+  if ! is_linux; then
+    return 0
+  fi
+
+  local server_pid
+  server_pid=$(bazel info server_pid 2>$TEST_log) || fail "bazel info failed"
+  tr '\0' '\n' < "/proc/${server_pid}/environ" > server_env
+  assert_contains "^MALLOC_ARENA_MAX=4$" server_env
+
+  mkdir -p pkg
+  cat > pkg/BUILD <<'EOF'
+genrule(name = "env", local = True, outs = ["env.txt"], cmd = "env > $@")
+EOF
+  bazel build //pkg:env >& $TEST_log || fail "bazel build failed"
+  assert_not_contains "MALLOC_ARENA_MAX" bazel-bin/pkg/env.txt
+
+  bazel shutdown
+  server_pid=$(MALLOC_ARENA_MAX=2 bazel info server_pid 2>$TEST_log) \
+     || fail "bazel info failed"
+  tr '\0' '\n' < "/proc/${server_pid}/environ" > server_env
+  assert_contains "^MALLOC_ARENA_MAX=2$" server_env
+}
+
 function test_shutdown() {
   local server_pid1=$(bazel info server_pid 2>$TEST_log)
   bazel shutdown >& $TEST_log || fail "Expected success"

@@ -656,6 +656,15 @@ map<string, EnvVarValue> PrepareEnvironmentForJvm() {
   if (want_locale != nullptr) {
     result["LC_ALL"] = EnvVarValue(EnvVarAction::SET, want_locale);
   }
+
+  // glibc's malloc creates an arena per CPU or more and memory freed in an
+  // arena mostly stays there. With the many threads of the server, this keeps
+  // hundreds of MB of free native memory.
+  if (!blaze::ExistsEnv("MALLOC_ARENA_MAX") &&
+      blaze::GetEnv("GLIBC_TUNABLES").find("glibc.malloc.arena_max") ==
+          std::string::npos) {
+    result["MALLOC_ARENA_MAX"] = EnvVarValue(EnvVarAction::SET, "4");
+  }
 #endif
 
   return result;
