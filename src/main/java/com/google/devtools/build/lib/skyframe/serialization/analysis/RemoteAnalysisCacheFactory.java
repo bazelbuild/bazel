@@ -89,7 +89,8 @@ public final class RemoteAnalysisCacheFactory {
     if (options == null
         || !env.getCommand().buildPhase().executes()
         || options.getMode() == RemoteAnalysisCacheMode.OFF
-        || isDisabledForSnapshotWorkspace(env, options)) {
+        || isDisabledForSnapshotWorkspace(env, options)
+        || isDisabledForPackagePath(env)) {
       SkycacheDeps disabledDeps = SkycacheDeps.createDisabled();
       return new AnalysisDeps(
           RemoteAnalysisCacheManager.createDisabled(), disabledDeps, disabledDeps);
@@ -283,6 +284,21 @@ public final class RemoteAnalysisCacheFactory {
           deps::getFingerprintValueStoreStatsIfReady, deps::getAnalysisCacheClientStatsIfReady);
     }
     return new AnalysisDeps(manager, deps, deps);
+  }
+
+  private static boolean isDisabledForPackagePath(CommandEnvironment env) {
+    // FileDependencySerializer addresses files and listings relative to their package root.
+    // Another root can alias these keys or put dependencies outside the versioned workspace.
+    var roots = env.getSkyframeExecutor().getPackagePathEntries();
+    if (roots.equals(ImmutableList.of(Root.fromPath(env.getWorkspace())))) {
+      return false;
+    }
+    env.getReporter()
+        .handle(
+            Event.info(
+                "Skipping Skycache. File invalidation requires --package_path to contain only the"
+                    + " workspace root."));
+    return true;
   }
 
   /**
