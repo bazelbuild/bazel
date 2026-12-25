@@ -358,7 +358,7 @@ public final class ConfiguredTargetFunction implements SkyFunction {
           if (analysisProgress != null) {
             analysisProgress.doneConfigureTarget();
           }
-          return delegated;
+          return TrimmedConfiguredTargetValue.create(configuredTargetKey, delegated);
         }
       }
 

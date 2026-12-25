@@ -28,9 +28,10 @@ import javax.annotation.Nullable;
 /** A configured target in the context of a Skyframe graph. */
 @Immutable
 @ThreadSafe
-public final class RuleConfiguredTargetValue
+public sealed class RuleConfiguredTargetValue
     extends AbstractConfiguredTargetValue<RuleConfiguredTarget>
-    implements RuleConfiguredObjectValue, ConfiguredTargetValue {
+    implements RuleConfiguredObjectValue, ConfiguredTargetValue
+    permits TrimmedConfiguredTargetValue.Rule {
 
   private final ImmutableList<ActionAnalysisMetadata> actions;
 

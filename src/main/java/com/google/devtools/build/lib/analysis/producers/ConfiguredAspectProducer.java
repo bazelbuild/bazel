@@ -52,11 +52,7 @@ final class ConfiguredAspectProducer
   private final AspectCollection aspects;
   private final ConfiguredTargetAndData prerequisite;
 
-  /**
-   * The key the parent requested for {@link #prerequisite}, before the prerequisite's rule
-   * transition. Null if unknown.
-   */
-  @Nullable private final ConfiguredTargetKey requestedKey;
+  @Nullable private final ConfiguredTargetKey keyBeforeTrimming;
 
   // -------------------- Output --------------------
   private final TransitiveDependencyState transitiveState;
@@ -70,13 +66,13 @@ final class ConfiguredAspectProducer
   ConfiguredAspectProducer(
       AspectCollection aspects,
       ConfiguredTargetAndData prerequisite,
-      @Nullable ConfiguredTargetKey requestedKey,
+      @Nullable ConfiguredTargetKey keyBeforeTrimming,
       ResultSink sink,
       int outputIndex,
       TransitiveDependencyState transitiveState) {
     this.aspects = aspects;
     this.prerequisite = prerequisite;
-    this.requestedKey = requestedKey;
+    this.keyBeforeTrimming = keyBeforeTrimming;
     this.sink = sink;
     this.outputIndex = outputIndex;
     this.transitiveState = transitiveState;
@@ -84,7 +80,10 @@ final class ConfiguredAspectProducer
 
   @Override
   public StateMachine step(Tasks tasks) {
-    var baseKey = AspectBaseKeys.forPrerequisite(prerequisite.getConfiguredTarget(), requestedKey);
+    var baseKey =
+        keyBeforeTrimming != null
+            ? keyBeforeTrimming
+            : ConfiguredTargetKey.fromConfiguredTarget(prerequisite.getConfiguredTarget());
     for (AspectDeps deps : aspects.getUsedAspects()) {
       tasks.lookUp(
           buildAspectKey(deps, aspectKeys, baseKey),

@@ -542,7 +542,8 @@ public final class ConfigurationsForTargetsTest extends AnalysisTestCase {
     assertThat(dep1.getConfiguration().checksum()).isNotEqualTo(dep2.getConfiguration().checksum());
 
     // We don't care what order split deps are listed, but it must be deterministic.
-    assertThat(SPLIT_DEP_ORDERING.compare(dep1, dep2)).isLessThan(0);
+    assertThat(SPLIT_DEP_ORDERING.compare(dep1.getConfiguration(), dep2.getConfiguration()))
+        .isLessThan(0);
   }
 
   /**

@@ -116,7 +116,8 @@ final class ConfigConditionsProducer
   }
 
   @Override
-  public void acceptConfiguredTargetAndData(ConfiguredTargetAndData value, int index) {
+  public void acceptConfiguredTargetAndData(
+      ConfiguredTargetAndData value, @Nullable ConfiguredTargetKey keyBeforeTrimming, int index) {
     prerequisites[index] = value;
   }
 

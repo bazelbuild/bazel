@@ -26,6 +26,7 @@ import com.google.devtools.build.lib.analysis.AspectCollection;
 import com.google.devtools.build.lib.analysis.InconsistentAspectOrderException;
 import com.google.devtools.build.lib.analysis.InconsistentNullConfigException;
 import com.google.devtools.build.lib.analysis.InvalidVisibilityDependencyException;
+import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.DependencyEvaluationException;
 import com.google.devtools.build.lib.analysis.configuredtargets.MergedConfiguredTarget.MergingException;
 import com.google.devtools.build.lib.analysis.configuredtargets.PackageGroupConfiguredTarget;
@@ -97,8 +98,8 @@ final class PrerequisitesProducer
   // -------------------- Internal State --------------------
   private ConfiguredTargetAndData[] configuredTargets;
 
-  /** The key requested for each element of {@link #configuredTargets}, aligned by index. */
-  private ConfiguredTargetKey[] requestedKeys;
+  /** Post-transition keys for shared targets in {@link #configuredTargets}. */
+  @Nullable private ConfiguredTargetKey[] keysBeforeTrimming;
 
   private ImmutableList<Aspect> execAspects = ImmutableList.of();
   private boolean hasError;
@@ -124,7 +125,6 @@ final class PrerequisitesProducer
     // size > 0 guaranteed by contract of SplitTransition.
     int size = configuration.count();
     this.configuredTargets = new ConfiguredTargetAndData[size];
-    this.requestedKeys = new ConfiguredTargetKey[size];
   }
 
   @Override
@@ -151,10 +151,9 @@ final class PrerequisitesProducer
                   /* outputIndex= */ 0,
                   baseTargetPrerequisitesSupplier));
       case UNARY -> {
-        requestedKeys[0] = getPrerequisiteKey(configuration.unary());
         tasks.enqueue(
             new ConfiguredTargetAndDataProducer(
-                requestedKeys[0],
+                getPrerequisiteKey(configuration.unary()),
                 /* transitionKeys= */ ImmutableList.of(),
                 parameters.transitiveState(),
                 (ConfiguredTargetAndDataProducer.ResultSink) this,
@@ -164,10 +163,9 @@ final class PrerequisitesProducer
       case SPLIT -> {
         int index = 0;
         for (Map.Entry<String, BuildConfigurationKey> entry : configuration.split().entrySet()) {
-          requestedKeys[index] = getPrerequisiteKey(entry.getValue());
           tasks.enqueue(
               new ConfiguredTargetAndDataProducer(
-                  requestedKeys[index],
+                  getPrerequisiteKey(entry.getValue()),
                   ImmutableList.of(entry.getKey()),
                   parameters.transitiveState(),
                   (ConfiguredTargetAndDataProducer.ResultSink) this,
@@ -181,8 +179,15 @@ final class PrerequisitesProducer
   }
 
   @Override
-  public void acceptConfiguredTargetAndData(ConfiguredTargetAndData value, int index) {
+  public void acceptConfiguredTargetAndData(
+      ConfiguredTargetAndData value, @Nullable ConfiguredTargetKey keyBeforeTrimming, int index) {
     configuredTargets[index] = value;
+    if (keyBeforeTrimming != null) {
+      if (keysBeforeTrimming == null) {
+        keysBeforeTrimming = new ConfiguredTargetKey[configuredTargets.length];
+      }
+      keysBeforeTrimming[index] = keyBeforeTrimming;
+    }
   }
 
   @Override
@@ -226,12 +231,34 @@ final class PrerequisitesProducer
       }
     }
 
-    cleanupValues();
-
     if (parameters.loadExecAspectsKey() != null) {
       tasks.lookUp(parameters.loadExecAspectsKey(), (Consumer<SkyValue>) this::acceptExecAspects);
     }
-    return this::maybeFilterAspects;
+    if (configuredTargets.length == 1) {
+      return this::maybeFilterAspects;
+    }
+
+    if (keysBeforeTrimming == null) {
+      cleanupValues(/* splitConfigurations= */ null);
+      return this::maybeFilterAspects;
+    }
+
+    // Split ordering uses the mnemonic of each branch's configuration. A shared target
+    // only has its owner's mnemonic, so look up the branch's configuration for sorting.
+    var splitConfigurations = new BuildConfigurationValue[configuredTargets.length];
+    for (int i = 0; i < configuredTargets.length; i++) {
+      var key = keysBeforeTrimming[i];
+      if (key != null) {
+        int index = i;
+        tasks.lookUp(
+            key.getConfigurationKey(),
+            v -> splitConfigurations[index] = (BuildConfigurationValue) v);
+      }
+    }
+    return nextTasks -> {
+      cleanupValues(splitConfigurations);
+      return maybeFilterAspects(nextTasks);
+    };
   }
 
   private StateMachine maybeFilterAspects(Tasks tasks) throws InterruptedException {
@@ -285,7 +312,7 @@ final class PrerequisitesProducer
           new ConfiguredAspectProducer(
               aspects,
               target,
-              requestedKeys[i],
+              keysBeforeTrimming != null ? keysBeforeTrimming[i] : null,
               (ConfiguredAspectProducer.ResultSink) this,
               i,
               parameters.transitiveState()));
@@ -371,12 +398,7 @@ final class PrerequisitesProducer
     return key.build();
   }
 
-  private void cleanupValues() {
-    if (configuredTargets.length == 1) {
-      return;
-    }
-    // Otherwise, there was a split transition.
-
+  private void cleanupValues(@Nullable BuildConfigurationValue[] splitConfigurations) {
     if (configuredTargets[0].getConfiguration() == null) {
       // The resulting configurations are null. Aggregates the transition keys.
       var keys = new ImmutableList.Builder<String>();
@@ -391,40 +413,34 @@ final class PrerequisitesProducer
       }
       configuredTargets =
           new ConfiguredTargetAndData[] {configuredTargets[0].copyWithTransitionKeys(keys.build())};
-      requestedKeys = new ConfiguredTargetKey[] {requestedKeys[0]};
       return;
     }
 
     record SplitEntry(
         ConfiguredTargetAndData target,
-        @Nullable ConfiguredTargetKey requestedKey,
-        BuildConfigurationKey effectiveConfigKey) {}
+        @Nullable ConfiguredTargetKey keyBeforeTrimming,
+        BuildConfigurationValue configuration) {}
 
-    // Deduplicates entries with identical effective pre-trimming configurations, keeping only the
-    // first entry for each configuration while preserving split branches that share a trimmed
-    // prerequisite but differ in unrequired Starlark flags (which attached aspects may read).
-    var seenConfigurations = new HashSet<BuildConfigurationKey>();
-    var uniqueEntries = new ArrayList<SplitEntry>(configuredTargets.length);
-    for (int i = 0; i < configuredTargets.length; ++i) {
-      ConfiguredTargetAndData target = configuredTargets[i];
-      ConfiguredTargetKey requestedKey = requestedKeys[i];
-      BuildConfigurationKey effectiveConfigKey =
-          AspectBaseKeys.forPrerequisite(target.getConfiguredTarget(), requestedKey)
-              .getConfigurationKey();
-      if (seenConfigurations.add(effectiveConfigKey)) {
-        uniqueEntries.add(new SplitEntry(target, requestedKey, effectiveConfigKey));
+    // Keep the first branch for each post-transition configuration. Two configurations
+    // can share a target and still give an attached aspect different flag values.
+    var seen = new HashSet<BuildConfigurationKey>();
+    var entries = new ArrayList<SplitEntry>(configuredTargets.length);
+    for (int i = 0; i < configuredTargets.length; i++) {
+      var target = configuredTargets[i];
+      var key = keysBeforeTrimming != null ? keysBeforeTrimming[i] : null;
+      var branch = key != null ? splitConfigurations[i] : target.getConfiguration();
+      if (seen.add(branch.getKey())) {
+        entries.add(new SplitEntry(target, key, branch));
       }
     }
-    uniqueEntries.sort(
-        comparing(SplitEntry::target, SPLIT_DEP_ORDERING)
-            .thenComparing(entry -> entry.effectiveConfigKey().getOptions().checksum()));
-    int count = uniqueEntries.size();
-    configuredTargets = new ConfiguredTargetAndData[count];
-    requestedKeys = new ConfiguredTargetKey[count];
-    for (int i = 0; i < count; ++i) {
-      SplitEntry entry = uniqueEntries.get(i);
+    entries.sort(comparing(SplitEntry::configuration, SPLIT_DEP_ORDERING));
+    configuredTargets = new ConfiguredTargetAndData[entries.size()];
+    for (int i = 0; i < entries.size(); i++) {
+      var entry = entries.get(i);
       configuredTargets[i] = entry.target();
-      requestedKeys[i] = entry.requestedKey();
+      if (keysBeforeTrimming != null) {
+        keysBeforeTrimming[i] = entry.keyBeforeTrimming();
+      }
     }
   }
 }
