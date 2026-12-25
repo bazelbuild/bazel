@@ -23,6 +23,7 @@ import com.google.devtools.build.lib.analysis.platform.ToolchainTypeInfo;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.skyframe.SkyValue;
 import java.util.Set;
+import javax.annotation.Nullable;
 
 /**
  * Represents the state of toolchain resolution once the specific required toolchains have been
@@ -78,6 +79,9 @@ public abstract class UnloadedToolchainContextImpl implements SkyValue, Unloaded
     /** Stores an exception that occurred during resolution of this toolchain. */
     Builder setErrorData(NoMatchingPlatformData errorData);
 
+    /** Sets the forced execution platform that turned out to be unsuitable. */
+    Builder setUnsuitableForcedExecutionPlatform(Label unsuitableForcedExecutionPlatform);
+
     UnloadedToolchainContextImpl build();
   }
 
@@ -88,6 +92,10 @@ public abstract class UnloadedToolchainContextImpl implements SkyValue, Unloaded
 
   @Override
   public abstract ImmutableSet<Label> toolchainResolutionFlags();
+
+  @Override
+  @Nullable
+  public abstract Label unsuitableForcedExecutionPlatform();
 
   protected abstract Builder toBuilder();
 }
