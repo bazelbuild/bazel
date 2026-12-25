@@ -25,6 +25,7 @@ import com.google.common.collect.Maps;
 import com.google.common.collect.Ordering;
 import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.Spawn;
+import com.google.devtools.build.lib.actions.Spawns;
 import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.util.StringEncoding;
@@ -118,6 +119,23 @@ public final class PlatformUtils {
       properties.putAll(platformExecProperties);
     } else {
       properties.putAll(defaultExecProperties);
+    }
+    if (remoteOptions != null
+        && remoteOptions.getRemotePropagateExecutionRequirements() != null
+        && !remoteOptions.getRemotePropagateExecutionRequirements().isEmpty()) {
+      Map<String, String> executionInfo = spawn.getExecutionInfo();
+      for (String requirement : remoteOptions.getRemotePropagateExecutionRequirements()) {
+        if (requirement.equals(ExecutionRequirements.REQUIRES_NETWORK)) {
+          if (Spawns.requiresNetwork(spawn, /* defaultSandboxDisallowNetwork= */ false)) {
+            properties.putIfAbsent(requirement, executionInfo.getOrDefault(requirement, ""));
+          }
+          continue;
+        }
+        String value = executionInfo.get(requirement);
+        if (value != null) {
+          properties.putIfAbsent(requirement, value);
+        }
+      }
     }
     properties.putAll(additionalProperties);
 
