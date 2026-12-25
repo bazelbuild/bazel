@@ -318,6 +318,7 @@ java_library(
         ":action_input_prefetcher",
         ":artifacts",
         ":file_metadata",
+        ":metadata_digest_utils",
         ":output_checker",
         ":output_metadata_store",
         ":package_roots",

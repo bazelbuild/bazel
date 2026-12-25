@@ -108,6 +108,16 @@ public interface InputMetadataProvider {
   /** Returns the runfiles trees in this metadata provider. */
   ImmutableList<RunfilesTree> getRunfilesTrees();
 
+  /**
+   * Given distinct artifacts, returns true only if their exec paths are also distinct. The action
+   * cache can then digest them without first building a map to discard duplicate paths.
+   *
+   * <p>Implementations may return false if they cannot cheaply prove uniqueness.
+   */
+  default boolean canProveUniqueExecPaths(ImmutableList<Artifact> distinctArtifacts) {
+    return distinctArtifacts.size() <= 1;
+  }
+
   /** Looks up an input from its exec path. */
   @Nullable
   ActionInput getInput(PathFragment execPath);
