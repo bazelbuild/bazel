@@ -13,7 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.query2.query.output;
 
-import static com.google.common.collect.ImmutableList.toImmutableList;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
 import com.google.common.collect.ImmutableList;
@@ -41,10 +40,8 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.BiPredicate;
 import javax.annotation.Nullable;
 
 /**
@@ -238,109 +235,38 @@ public final class GraphOutputWriter<T> {
         sortLabels ? nodeComparator.lexicographical() : null);
   }
 
-  /**
-   * Partitions the graph into equivalence classes of topologically equivalent nodes.
-   *
-   * <p>Algorithm: Visit each node, comparing children with each other based on the eq relation to
-   * put them into their eq classes. Compare top-level nodes as well as though they were children of
-   * a fake root node.
-   *
-   * <p>Invariant: Two nodes are in the same equivalence class -> they have the same parents (and
-   * children).
-   *
-   * <p>Contrapositive: If two nodes do not have the same parents (or children) -> they are not in
-   * the same equivalence class.
-   *
-   * <p>Because of the contrapositive, we only need to compare children nodes of each parent node
-   * (rather than each node with every other node). This allows us to significantly reduce the
-   * number of comparisons between nodes.
-   *
-   * @param graph the graph to partition.
-   * @return a collection of equivalence classes (sets of nodes).
-   */
+  private record Neighborhood<T>(
+      ImmutableSet<Node<T>> predecessors, ImmutableSet<Node<T>> successors) {}
+
+  /** Groups nodes with identical sets of predecessors and successors. */
   private ImmutableList<Set<Node<T>>> partitionFactored(Digraph<T> graph) {
-    // Two nodes are equivalent iff they have the same successors and predecessors.
-    BiPredicate<Node<T>, Node<T>> equivalenceRelation =
-        (x, y) -> {
-          if (Objects.equals(x, y)) {
-            return true;
-          }
-
-          if (x.numPredecessors() != y.numPredecessors()
-              || x.numSuccessors() != y.numSuccessors()) {
-            return false;
-          }
-
-          Set<Node<T>> xpred = new HashSet<>(x.getPredecessors());
-          Set<Node<T>> ypred = new HashSet<>(y.getPredecessors());
-          if (!xpred.equals(ypred)) {
-            return false;
-          }
-
-          Set<Node<T>> xsucc = new HashSet<>(x.getSuccessors());
-          Set<Node<T>> ysucc = new HashSet<>(y.getSuccessors());
-          return xsucc.equals(ysucc);
-        };
-
-    // Keep a map of equivalence classes that each node belongs to, so that we know whether a node
-    // already belongs to one.
-    HashMap<Node<T>, Set<Node<T>>> eqClasses = new HashMap<>();
-
-    // Top-level nodes need to be compared amongst each other because they can form an equivalence
-    // class amongst themselves too.
-    processSuccessors(ImmutableList.copyOf(graph.getRoots()), eqClasses, equivalenceRelation);
-
-    // For each node, compare its children with each other to put them into equivalence classes.
+    // The first batch containing a node contains its entire class. Equivalent nodes are either
+    // all roots or all children of the same parents. Visit every parent to cover rootless cycles.
+    Set<Node<T>> assigned = new HashSet<>();
+    ImmutableList.Builder<Set<Node<T>>> partition = ImmutableList.builder();
+    processSuccessors(graph.getRoots(), assigned, partition);
     for (Node<T> node : graph.getNodes()) {
-      processSuccessors(ImmutableList.copyOf(node.getSuccessors()), eqClasses, equivalenceRelation);
+      processSuccessors(node.getSuccessors(), assigned, partition);
     }
-
-    return eqClasses.values().stream().distinct().collect(toImmutableList());
+    return partition.build();
   }
 
-  /**
-   * Compares a list of successors of a parent node amongst each other and adds them to their
-   * equivalence classes.
-   *
-   * @param successors list of successors to compare.
-   * @param eqClasses map containing the equivalence class that a node belongs to.
-   * @param equivalenceRelation the equivalence relation by which the equivalence classes are *
-   *     defined.
-   */
   private void processSuccessors(
-      List<Node<T>> successors,
-      Map<Node<T>, Set<Node<T>>> eqClasses,
-      BiPredicate<Node<T>, Node<T>> equivalenceRelation) {
-    int numSuccessors = successors.size();
-
-    for (int i = 0; i < numSuccessors; i++) {
-      Node<T> child = successors.get(i);
-      if (eqClasses.containsKey(child)) {
-        // This child has already been added to an equivalence class, there is no need to compare
-        // because all members in that equivalence class would have already been added.
+      Collection<Node<T>> siblings,
+      Set<Node<T>> assigned,
+      ImmutableList.Builder<Set<Node<T>>> partition) {
+    Map<Neighborhood<T>, Set<Node<T>>> groups = new HashMap<>();
+    for (Node<T> child : siblings) {
+      if (!assigned.add(child)) {
         continue;
       }
-
-      // Put the child in its own equivalence class and compare with its siblings.
-      Set<Node<T>> eqClass = new HashSet<>();
-      eqClass.add(child);
-      eqClasses.put(child, eqClass);
-
-      // Start at i+1, since j <= i has already been checked.
-      for (int j = i + 1; j < numSuccessors; j++) {
-        Node<T> sibling = successors.get(j);
-        if (eqClasses.containsKey(sibling)) {
-          // The sibling has already been added to another equivalence class, no need to compare.
-          continue;
-        }
-
-        // This is expensive, so we want to minimize this as much as possible.
-        if (equivalenceRelation.test(child, sibling)) {
-          eqClass.add(sibling);
-          eqClasses.put(sibling, eqClass);
-        }
-      }
+      Neighborhood<T> key =
+          new Neighborhood<>(
+              ImmutableSet.copyOf(child.getPredecessors()),
+              ImmutableSet.copyOf(child.getSuccessors()));
+      groups.computeIfAbsent(key, unused -> new HashSet<>()).add(child);
     }
+    partition.addAll(groups.values());
   }
 
   private String getConditionsGraphLabel(
