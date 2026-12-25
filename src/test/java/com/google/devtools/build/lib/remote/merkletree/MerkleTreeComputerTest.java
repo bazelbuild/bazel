@@ -14,7 +14,6 @@
 package com.google.devtools.build.lib.remote.merkletree;
 
 import static com.google.common.base.Preconditions.checkNotNull;
-import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.MoreCollectors.onlyElement;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
@@ -92,7 +91,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import org.junit.Before;
 import org.junit.Test;
@@ -706,29 +704,56 @@ public class MerkleTreeComputerTest {
             MerkleTreeComputer.BlobPolicy.KEEP);
   }
 
-  /** Relative paths covering the empty path, nesting, siblings and segments sharing a prefix. */
-  private static final class PathProvider extends TestParameterValuesProvider {
-    @Override
-    public ImmutableList<?> provideValues(Context context) {
-      return Stream.of("", "a", "ab", "a/b", "a/bc", "ab/c", "a/b/c", "a/b/d", "b/a")
-          .map(PathFragment::create)
-          .collect(toImmutableList());
-    }
-  }
-
   @Test
-  public void isParentDirectory_matchesGetParentDirectory(
-      @TestParameter(valuesProvider = PathProvider.class) PathFragment parent,
-      @TestParameter(valuesProvider = PathProvider.class) PathFragment path) {
-    assertThat(MerkleTreeComputer.isParentDirectory(parent, path))
-        .isEqualTo(parent.equals(path.getParentDirectory()));
+  public void lookupDigestMatchesUploadForLargeDirectories(
+      @TestParameter({"SHA-1", "SHA-256", "SHA-384", "SHA-512", "GITSHA1", "BLAKE3"})
+          String hashFunction)
+      throws Exception {
+    BazelHashFunctions.ensureRegistered();
+    if (hashFunction.equals("BLAKE3")) {
+      assumeNotNull(BazelHashFunctions.BLAKE3);
+    }
+    var digestFunction = new DigestHashFunction.DigestFunctionConverter().convert(hashFunction);
+    var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, digestFunction);
+    var computer =
+        new MerkleTreeComputer(
+            digestUtil, /* remoteExecutionCache= */ null, "buildRequestId", "commandId");
+    var metadata = new FakeActionInputFileCache();
+    var builder = new SpawnBuilder();
+    // Each child Directory exceeds the stream buffer. They share a digester.
+    for (int i = 0; i < 48; i++) {
+      var file = ActionsTestUtil.createArtifact(artifactRoot, (i % 2) + "/header" + i);
+      metadata.put(
+          file,
+          FileArtifactValue.createForInlineFile(
+              new byte[] {(byte) i}, digestFunction.getHashFunction()));
+      builder.withInputs(file);
+    }
+    var spawn = builder.build();
+    var context = createSpawnExecutionContext(spawn, metadata);
+    var upload =
+        computer.buildForSpawn(
+            spawn,
+            ImmutableSet.of(),
+            /* scrubber= */ null,
+            context,
+            MerkleTreeComputer.BlobPolicy.KEEP);
+    var lookup =
+        computer.buildForSpawn(
+            spawn,
+            ImmutableSet.of(),
+            /* scrubber= */ null,
+            context,
+            MerkleTreeComputer.BlobPolicy.DISCARD);
+    assertThat(lookup.digest()).isEqualTo(upload.digest());
+    assertThat(lookup.inputBytes()).isEqualTo(upload.inputBytes());
   }
 
   private static final class DirectoryProvider extends TestParameterValuesProvider {
     @Override
     public ImmutableList<?> provideValues(Context context) {
       return ImmutableList.of(
-          "", "a", "ab", "a/b", "a/bc", "ab/c", "a/b/c", "a/b/d", "z", "a/é", "a/ê");
+          "", "a", "ab", "a/b", "a/bc", "ab/c", "a/b/c", "a/b/d", "file0.dir", "z", "a/é", "a/ê");
     }
   }
 
@@ -788,51 +813,6 @@ public class MerkleTreeComputerTest {
                     MerkleTreeComputer.BlobPolicy.DISCARD)
                 .digest())
         .isEqualTo(merkleTree.digest());
-  }
-
-  @Test
-  public void lookupDigestMatchesUploadForLargeDirectories(
-      @TestParameter({"SHA-1", "SHA-256", "SHA-384", "SHA-512", "GITSHA1", "BLAKE3"})
-          String hashFunction)
-      throws Exception {
-    BazelHashFunctions.ensureRegistered();
-    if (hashFunction.equals("BLAKE3")) {
-      assumeNotNull(BazelHashFunctions.BLAKE3);
-    }
-    var digestFunction = new DigestHashFunction.DigestFunctionConverter().convert(hashFunction);
-    var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, digestFunction);
-    var computer =
-        new MerkleTreeComputer(
-            digestUtil, /* remoteExecutionCache= */ null, "buildRequestId", "commandId");
-    var metadata = new FakeActionInputFileCache();
-    var builder = new SpawnBuilder();
-    // Each child Directory exceeds the stream buffer. They share a digester.
-    for (int i = 0; i < 48; i++) {
-      var file = ActionsTestUtil.createArtifact(artifactRoot, (i % 2) + "/header" + i);
-      metadata.put(
-          file,
-          FileArtifactValue.createForInlineFile(
-              new byte[] {(byte) i}, digestFunction.getHashFunction()));
-      builder.withInputs(file);
-    }
-    var spawn = builder.build();
-    var context = createSpawnExecutionContext(spawn, metadata);
-    var upload =
-        computer.buildForSpawn(
-            spawn,
-            ImmutableSet.of(),
-            /* scrubber= */ null,
-            context,
-            MerkleTreeComputer.BlobPolicy.KEEP);
-    var lookup =
-        computer.buildForSpawn(
-            spawn,
-            ImmutableSet.of(),
-            /* scrubber= */ null,
-            context,
-            MerkleTreeComputer.BlobPolicy.DISCARD);
-    assertThat(lookup.digest()).isEqualTo(upload.digest());
-    assertThat(lookup.inputBytes()).isEqualTo(upload.inputBytes());
   }
 
   @Test
