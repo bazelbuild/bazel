@@ -95,7 +95,7 @@ _bazel__get_workspace_path() {
     fi
     workspace=${workspace%/*}
   done
-  echo $workspace
+  echo "$workspace"
 }
 
 # Find the current piece of the line to complete, but only do word breaks at
@@ -218,7 +218,7 @@ _bazel__expand_rules_in_package() {
       "kind('$pattern rule', '$package_name:*')" 2>/dev/null |
       cut -f2 -d: | "grep" "^$rule_prefix")
   else
-    for root in $(_bazel__package_path "$workspace" "$displacement"); do
+    while IFS= read -r root; do
       buildfile="$root/$package_name/BUILD.bazel"
       if [ ! -f "$buildfile" ]; then
         buildfile="$root/$package_name/BUILD"
@@ -228,7 +228,7 @@ _bazel__expand_rules_in_package() {
                    "$pattern" "$rule_prefix" <"$buildfile")
         break
       fi
-    done
+    done < <(_bazel__package_path "$workspace" "$displacement")
   fi
 
   index=$(echo $result | wc -w)
@@ -254,31 +254,31 @@ _bazel__expand_rules_in_package() {
 # Sets $COMPREPLY array to result.
 _bazel__expand_package_name() {
   local workspace=$1 displacement=$2 current=$3 type=${4:-} root dir index
-  for root in $(_bazel__package_path "$workspace" "$displacement"); do
+  while IFS= read -r root; do
     found=0
-    for dir in $(compgen -d $root$current); do
+    while IFS= read -r dir; do
       [ -L "$dir" ] && continue  # skip symlinks (e.g. bazel-bin)
       [[ "$dir" =~ ^(.*/)?\.[^/]*$ ]] && continue  # skip dotted dir (e.g. .git)
       found=1
       echo "${dir#$root}/"
-      if [ -f $dir/BUILD.bazel -o -f $dir/BUILD ]; then
+      if [[ -f $dir/BUILD.bazel || -f $dir/BUILD ]]; then
         if [ "${type}" = "label-package" ]; then
           echo "${dir#$root} "
         else
           echo "${dir#$root}:"
         fi
       fi
-    done
+    done < <(compgen -d -- "$root$current")
     # The loop over the compgen -d output above does not include the top-level
     # package.
-    if [ -f $root$current/BUILD.bazel -o -f $root$current/BUILD ]; then
+    if [[ -f $root$current/BUILD.bazel || -f $root$current/BUILD ]]; then
       found=1
       if [ "${type}" != "label-package" ]; then
         echo "${current}:"
       fi
     fi
     [ $found -gt 0 ] && break  # Stop searching package path upon first match.
-  done
+  done < <(_bazel__package_path "$workspace" "$displacement")
 }
 
 # Usage: _bazel__filter_repo_mapping <filter> <field>
@@ -730,7 +730,7 @@ _bazel__complete_stdout() {
   command="$(_bazel__get_command)"
 
   workspace="$(_bazel__get_workspace_path)"
-  displacement="$(_bazel__get_displacement ${workspace})"
+  displacement="$(_bazel__get_displacement "$workspace")"
 
   if _bazel__is_after_doubledash && [[ "$command" == "run" ]]; then
     _bazel__complete_pattern "$workspace" "$displacement" "${cur#*=}" "path"
@@ -799,7 +799,7 @@ _bazel__complete_target_stdout() {
   command="$1"
 
   workspace="$(_bazel__get_workspace_path)"
-  displacement="$(_bazel__get_displacement ${workspace})"
+  displacement="$(_bazel__get_displacement "$workspace")"
 
   _bazel__to_compreply "$(_bazel__expand_target_pattern "$workspace" "$displacement" \
       "$cur" "$(_bazel__expansion_for $command)")"
