@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.cmdline;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
+import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
@@ -31,6 +32,7 @@ import net.starlark.java.spelling.SpellChecker;
  * this class are used as markers by {@link
  * com.google.devtools.build.lib.analysis.starlark.StarlarkCustomCommandLine}.
  */
+@AutoCodec(autoRegister = false)
 public class RepositoryMapping {
   /* An empty repo mapping with the main repo as the context repo. */
   public static final RepositoryMapping EMPTY =
@@ -79,6 +81,7 @@ public class RepositoryMapping {
     return String.format("RepositoryMapping{entries=%s, contextRepo=%s}", entries, contextRepo);
   }
 
+  @AutoCodec.Instantiator
   public static RepositoryMapping create(
       ImmutableMap<String, RepositoryName> entries, RepositoryName contextRepo) {
     return createWithKnownEntriesHashCode(

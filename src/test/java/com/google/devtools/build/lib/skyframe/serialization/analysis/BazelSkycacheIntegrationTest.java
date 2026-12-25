@@ -28,14 +28,17 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.actions.ActionLookupData;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
+import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutorOwner;
+import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.WorkspaceBuilder;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.skyframe.WorkspaceStatusValue;
+import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.InMemoryFingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.KeyBytesProvider;
@@ -195,6 +198,40 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
     var target = Iterables.getOnlyElement(getBuildResultListener().getAnalyzedTargets());
     var artifact = Iterables.getOnlyElement(getFilesToBuild(target).toList());
     assertThat(artifact.getPath()).isEqualTo(outputBase.getRelative("external/assets+/data"));
+  }
+
+  @Test
+  public void cachedPackagesInSameRepository_shareMappingWithoutPerPackageBlobs() throws Exception {
+    write("first/BUILD", "filegroup(name = 'lib')");
+    write("second/BUILD", "filegroup(name = 'lib')");
+    addOptions("--nobuild");
+    assertUploadSuccess("//first:lib", "//second:lib");
+
+    // Write each package independently, as when two cache entries contain different packages.
+    var store = new InMemoryFingerprintValueStore();
+    var reader = FingerprintValueService.createForTesting(store);
+    var first = roundTripPackage("first", store, reader);
+    int blobs = store.fingerprintToContents.size();
+    var second = roundTripPackage("second", store, reader);
+    assertThat(second.repositoryMapping()).isSameInstanceAs(first.repositoryMapping());
+    assertThat(store.fingerprintToContents).hasSize(blobs);
+  }
+
+  private Package.Metadata roundTripPackage(
+      String name, InMemoryFingerprintValueStore store, FingerprintValueService reader)
+      throws Exception {
+    var pkg = getSkyframeExecutor().getExistingPackage(PackageIdentifier.createInMainRepo(name));
+    var codecs = getLastSkycacheReaderDeps().getObjectCodecs();
+    var encoded =
+        codecs.serializeMemoizedAndBlocking(
+            FingerprintValueService.createForTesting(store), pkg.getMetadata());
+    if (encoded.getFutureToBlockWritesOn() != null) {
+      encoded.getFutureToBlockWritesOn().get();
+    }
+    var decoded =
+        (Package.Metadata) codecs.deserializeMemoizedAndBlocking(reader, encoded.getObject());
+    assertThat(decoded).isEqualTo(pkg.getMetadata());
+    return decoded;
   }
 
   @Test
