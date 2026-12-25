@@ -1241,8 +1241,8 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
               /* idleTaskResultsSupplier= */ () -> ImmutableList.of(),
               /* commandExtensions= */ ImmutableList.of(),
               /* commandExtensionReporter= */ (ext) -> {});
-      if (result.getExecRequest() == null) {
-        // Simple case: we are given an exit code
+      if (result.getExecRequest() == null || !result.getExecRequest().getShouldExec()) {
+        // No subprocess needs to be run, so return the command's exit code.
         return result.getExitCode().getNumericExitCode();
       }
 
