@@ -24,7 +24,6 @@ import com.google.devtools.build.lib.vfs.FileSystem.NotASymlinkException;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.util.Iterator;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 
@@ -77,8 +76,24 @@ final class PathCanonicalizer {
 
   /** A trie node corresponding to a directory. */
   private static final class DirectoryNode extends ConcurrentHashMap<String, Node> implements Node {
+    // Keep just the directory name to reuse the substring on the next lookup.
+    // Look up the Node each time because clearPrefix can invalidate it.
+    @Nullable private volatile String lastInsertedDirectoryName;
+
     DirectoryNode() {
       super(/* initialCapacity= */ 1);
+    }
+
+    String childName(String path, int start, int end) {
+      String hint = lastInsertedDirectoryName;
+      return hint != null && hint.length() == end - start && path.startsWith(hint, start)
+          ? hint
+          : path.substring(start, end);
+    }
+
+    void invalidate(String segment) {
+      remove(segment);
+      lastInsertedDirectoryName = null;
     }
   }
 
@@ -122,7 +137,6 @@ final class PathCanonicalizer {
     // with hundreds of thousands of files makes for a good benchmark.
 
     DirectoryNode node = getRootNode(path);
-    Iterable<String> segments = path.segments();
     String pathString = path.getPathString();
     int segmentStart = path.getDriveStrLength();
 
@@ -132,8 +146,9 @@ final class PathCanonicalizer {
     //   before the current `segment`.
     // - `node` is the trie node corresponding to the `path` prefix ending before the current
     //   `segment`, or to the root path for the first segment.
-    for (String segment : segments) {
-      int segmentEnd = segmentStart + segment.length();
+    while (segmentStart < pathString.length()) {
+      int segmentEnd = endOfSegment(pathString, segmentStart);
+      String segment = node.childName(pathString, segmentStart, segmentEnd);
       Node nextNode = node.get(segment);
       if (nextNode == null) {
         PathFragment naivePath =
@@ -153,6 +168,9 @@ final class PathCanonicalizer {
           resolvedNode = NonDirectoryNode.INSTANCE;
         }
         nextNode = node.computeIfAbsent(segment, unused -> resolvedNode);
+        if (nextNode == resolvedNode && resolvedNode instanceof DirectoryNode) {
+          node.lastInsertedDirectoryName = segment;
+        }
       }
 
       switch (nextNode) {
@@ -227,43 +245,33 @@ final class PathCanonicalizer {
             : basePath + PathFragment.SEPARATOR_CHAR + suffix);
   }
 
+  private static int endOfSegment(String path, int start) {
+    int slash = path.indexOf(PathFragment.SEPARATOR_CHAR, start);
+    return slash == -1 ? path.length() : slash;
+  }
+
   /** Removes cached information for a path prefix. */
   void clearPrefix(PathFragment pathPrefix) {
-    Node node = getRootNode(pathPrefix);
-    DirectoryNode parent = null;
-    String parentSegment = null;
-    Iterator<String> segments = pathPrefix.segments().iterator();
-    boolean hasNext = segments.hasNext();
-
-    while (node != null && hasNext) {
-      String segment = segments.next();
-      hasNext = segments.hasNext();
-
-      switch (node) {
-        case SymlinkNode symlinkNode -> {
-          // Invalidate all intermediate symlinks.
-          if (parent != null) {
-            parent.remove(parentSegment);
-          }
+    DirectoryNode node = getRootNode(pathPrefix);
+    String path = pathPrefix.getPathString();
+    int start = pathPrefix.getDriveStrLength();
+    while (start < path.length()) {
+      int end = endOfSegment(path, start);
+      String segment = node.childName(path, start, end);
+      if (end < path.length()) {
+        Node child = node.get(segment);
+        if (child == null) {
           return;
         }
-        case NonDirectoryNode ignored -> {
-          if (parent != null) {
-            parent.remove(parentSegment);
-          }
-          return;
-        }
-        case DirectoryNode directoryNode -> {
-          if (!hasNext) {
-            // Found the path prefix.
-            directoryNode.remove(segment);
-          } else {
-            parent = directoryNode;
-            parentSegment = segment;
-            node = directoryNode.get(segment);
-          }
+        if (child instanceof DirectoryNode directory) {
+          node = directory;
+          start = end + 1;
+          continue;
         }
       }
+      // Drop the requested prefix or the first file or symlink on the way to it.
+      node.invalidate(segment);
+      return;
     }
   }
 }
