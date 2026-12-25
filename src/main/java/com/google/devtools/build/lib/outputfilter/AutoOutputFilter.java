@@ -21,6 +21,7 @@ import com.google.devtools.build.lib.analysis.platform.PlatformConstants;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.events.OutputFilter;
 import com.google.devtools.build.lib.events.OutputFilter.RegexOutputFilter;
+import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.common.options.EnumConverter;
 import java.util.ArrayList;
 import java.util.List;
@@ -63,9 +64,27 @@ public enum AutoOutputFilter {
   PACKAGES {
     @Override
     public OutputFilter getFilter(Iterable<Label> targets) {
-      Pattern pattern = Pattern.compile(SYSTEM_ACTION_REGEX + "|"
-          + "^//" + getPkgRegex(getPackages(targets)) + ":");
-      return RegexOutputFilter.forPattern(pattern);
+      SortedSet<String> requested = getPackages(targets);
+      // The empty package expression ^//(): matches the root package.
+      SortedSet<String> packages = requested.isEmpty() ? ImmutableSortedSet.of("") : requested;
+      return new OutputFilter() {
+        @Override
+        public boolean showOutput(String tag) {
+          String text = StringEncoding.internalToUnicode(tag);
+          if (text.startsWith("//")) {
+            int colon = text.indexOf(':', 2);
+            if (colon >= 0 && packages.contains(text.substring(2, colon))) {
+              return true;
+            }
+          }
+          return SYSTEM_ACTION_PATTERN.matcher(text).find();
+        }
+
+        @Override
+        public String toString() {
+          return SYSTEM_ACTION_REGEX + "|^//" + getPkgRegex(packages) + ":";
+        }
+      };
     }
   },
 
@@ -99,8 +118,9 @@ public enum AutoOutputFilter {
 
   private static final String SYSTEM_ACTION_REGEX =
       "(unknown)|" + PlatformConstants.INTERNAL_PLATFORM.getCanonicalForm();
+  private static final Pattern SYSTEM_ACTION_PATTERN = Pattern.compile(SYSTEM_ACTION_REGEX);
 
-  /** Returns an output filter regex for a set of requested targets. */
+  /** Returns an output filter for a set of requested targets. */
   public abstract OutputFilter getFilter(Iterable<Label> targets);
 
   /**
