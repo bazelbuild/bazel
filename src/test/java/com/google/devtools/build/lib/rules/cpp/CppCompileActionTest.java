@@ -2043,6 +2043,40 @@ public final class CppCompileActionTest extends BuildViewTestCase {
   }
 
   @Test
+  public void validateInclusions_returnsUsedDeclaredHeadersInCompilerOrder() throws Exception {
+    AnalysisMock.get().ccSupport().setupCcToolchainConfig(mockToolsConfig);
+    useConfiguration();
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load("@rules_cc//cc:cc_library.bzl", "cc_library")
+        cc_library(
+            name = "lib",
+            srcs = ["lib.cc"],
+            hdrs = ["first.h", "second.h", "unused.h"],
+            additional_compiler_inputs = ["second.h"],
+        )
+        """);
+    CppCompileAction compile = getCompileAction("//pkg:lib", "_objs/lib/lib.o");
+    Artifact first = getSourceArtifact("pkg/first.h");
+    Artifact second = getSourceArtifact("pkg/second.h");
+    var context = new ActionExecutionContextBuilder().build();
+
+    assertThat(compile.getMandatoryInputs().toList()).contains(second);
+    var used = NestedSetBuilder.create(Order.STABLE_ORDER, second, compile.getSourceFile(), first);
+    assertThat(compile.validateInclusions(context, used)).containsExactly(second, first).inOrder();
+
+    var withUndeclared =
+        NestedSetBuilder.create(
+            Order.STABLE_ORDER, getSourceArtifact("pkg/z.h"), second, getSourceArtifact("pkg/a.h"));
+    var error =
+        assertThrows(
+            ActionExecutionException.class,
+            () -> compile.validateInclusions(context, withUndeclared));
+    assertThat(error).hasMessageThat().contains("'pkg/z.h'\n  'pkg/a.h'");
+  }
+
+  @Test
   public void testIncludeDirsMatch() throws Exception {
     // TODO(bazel-team): The current setup requires the system include paths to be passed in via
     // unfiltered_cxx_flags instead of the include_paths feature.

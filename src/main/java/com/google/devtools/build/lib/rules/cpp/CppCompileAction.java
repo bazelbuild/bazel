@@ -66,6 +66,7 @@ import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.analysis.starlark.Args;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
+import com.google.devtools.build.lib.collect.compacthashset.CompactHashSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetOwnerScope;
@@ -104,7 +105,6 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -1181,37 +1181,20 @@ public class CppCompileAction extends AbstractAction
     return mergeMaps(super.getExecutionInfo(), executionInfo);
   }
 
-  private static boolean validateInclude(
-      Set<Artifact> allowedIncludes, Iterable<PathFragment> ignoreDirs, Artifact include) {
-    // Only declared modules are added to an action and so they are always valid.
-    return include.isFileType(CppFileTypes.CPP_MODULE)
-        ||
-        // TODO(b/145253507): Exclude objc module maps from check, due to bad interaction with
-        // local_objc_modules feature.
-        include.isFileType(CppFileTypes.OBJC_MODULE_MAP)
-        ||
-        // It's a declared include/
-        allowedIncludes.contains(include)
-        ||
-        // Ignore headers from built-in include directories.
-        FileSystemUtils.startsWithAny(include.getExecPath(), ignoreDirs);
+  private static void removeValidatedIncludes(
+      Set<Artifact> unvalidated, NestedSet<Artifact> allowed) {
+    if (unvalidated.isEmpty()) {
+      return;
+    }
+    for (Artifact header : allowed.toList()) {
+      if (unvalidated.remove(header) && unvalidated.isEmpty()) {
+        return;
+      }
+    }
   }
 
   /**
-   * Enforce that the includes actually visited during the compile were properly declared in the
-   * rules.
-   *
-   * <p>The technique is to walk through all of the reported includes that gcc emits into the .d
-   * file, and verify that they came from acceptable relative include directories. This is done in
-   * two steps:
-   *
-   * <p>First, each included file is stripped of any include path prefix from {@code
-   * quoteIncludeDirs} to produce an effective relative include dir+name.
-   *
-   * <p>Second, the remaining directory is looked up in {@code declaredIncludeDirs}, a list of
-   * acceptable dirs. This list contains a set of dir fragments that have been calculated by the
-   * configured target to be allowable for inclusion by this source. If no match is found, an error
-   * is reported and an exception is thrown.
+   * Checks that the includes reported by the compiler are allowed for this action.
    *
    * @return the subset of {@code inputsForValidation} found in {@link
    *     CcCompilationContext#getDeclaredIncludeSrcs()}, or empty if inclusion validation is
@@ -1222,25 +1205,37 @@ public class CppCompileAction extends AbstractAction
   public ImmutableSet<Artifact> validateInclusions(
       ActionExecutionContext actionExecutionContext, NestedSet<Artifact> inputsForValidation)
       throws ActionExecutionException {
-    if (!needsIncludeValidation) {
+    if (!needsIncludeValidation || inputsForValidation.isEmpty()) {
       return ImmutableSet.of();
     }
+
+    // The compile action can declare many more headers than the compiler used.
+    var used = inputsForValidation.toList();
+    var unvalidated = CompactHashSet.create(used);
+    removeValidatedIncludes(unvalidated, ccCompilationContext.getDeclaredIncludeSrcs());
+
+    // Record declared headers in compiler order before accepting other categories of inputs.
+    var usedDeclaredHeaders = ImmutableSet.<Artifact>builder();
+    for (Artifact input : used) {
+      if (!unvalidated.contains(input)) {
+        usedDeclaredHeaders.add(input);
+      }
+    }
+    removeValidatedIncludes(unvalidated, mandatoryInputs);
+    removeValidatedIncludes(unvalidated, additionalPrunableHeaders);
+    if (unvalidated.isEmpty()) {
+      return usedDeclaredHeaders.build();
+    }
+
+    var ignoreDirs = getEffectiveValidationIgnoredDirs();
     IncludeProblems errors = new IncludeProblems();
-    Set<Artifact> declaredIncludeSrcs =
-        new HashSet<>(ccCompilationContext.getDeclaredIncludeSrcs().toList());
-    Set<Artifact> allowedIncludes = new HashSet<>();
-    allowedIncludes.addAll(mandatoryInputs.toList());
-    allowedIncludes.addAll(additionalPrunableHeaders.toList());
-
-    Iterable<PathFragment> ignoreDirs = getEffectiveValidationIgnoredDirs();
-
-    ImmutableSet.Builder<Artifact> discoveredDeclaredIncludeSrcs = ImmutableSet.builder();
-    // Copy the nested sets to hash sets for fast contains checking, but do so lazily.
-    // Avoid immutable sets here to limit memory churn.
-    for (Artifact input : inputsForValidation.toList()) {
-      if (declaredIncludeSrcs.contains(input)) {
-        discoveredDeclaredIncludeSrcs.add(input);
-      } else if (!validateInclude(allowedIncludes, ignoreDirs, input)) {
+    for (Artifact input : used) {
+      if (unvalidated.contains(input)
+          // Only declared C++ modules are added to the action.
+          && !input.isFileType(CppFileTypes.CPP_MODULE)
+          // TODO(b/145253507): Exempt Objective-C module maps for local_objc_modules.
+          && !input.isFileType(CppFileTypes.OBJC_MODULE_MAP)
+          && !FileSystemUtils.startsWithAny(input.getExecPath(), ignoreDirs)) {
         errors.add(input.getExecPath().toString());
       }
     }
@@ -1253,7 +1248,7 @@ public class CppCompileAction extends AbstractAction
             + getSourceFile().prettyPrint()
             + "':",
         this);
-    return discoveredDeclaredIncludeSrcs.build();
+    return usedDeclaredHeaders.build();
   }
 
   private Iterable<PathFragment> getEffectiveValidationIgnoredDirs() {
