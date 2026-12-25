@@ -15,7 +15,7 @@ package com.google.devtools.build.lib.starlark;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.NULL_ACTION_OWNER;
-import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.ensureMemoizedIsInitializedIsSet;
+import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.prepareActionForSerializationDump;
 import static com.google.devtools.build.lib.skyframe.serialization.testutils.Dumper.dumpStructureWithEquivalenceReduction;
 
 import com.google.devtools.build.lib.actions.Artifact;
@@ -56,7 +56,7 @@ public final class StarlarkActionTest extends BuildViewTestCase {
                 .addOutput(output)
                 .build(NULL_ACTION_OWNER, targetConfig);
 
-    ensureMemoizedIsInitializedIsSet(starlarkAction);
+    prepareActionForSerializationDump(starlarkAction);
     String originalStructure = dumpStructureWithEquivalenceReduction(starlarkAction);
 
     starlarkAction.updateInputs(NestedSetBuilder.create(Order.STABLE_ORDER, discoveredInput));

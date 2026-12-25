@@ -659,6 +659,7 @@ public final class ConfiguredTargetFunction implements SkyFunction {
     Preconditions.checkNotNull(configuredTarget, target);
 
     if (configuredTarget instanceof RuleConfiguredTarget ruleConfiguredTarget) {
+      view.shareOutputNames(ruleConfiguredTarget);
       return new RuleConfiguredTargetValue(ruleConfiguredTarget, transitivePackages);
     } else {
       // Expected 4 args, but got 3.

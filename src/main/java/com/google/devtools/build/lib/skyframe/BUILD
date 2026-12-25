@@ -304,6 +304,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/concurrent",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -3922,6 +3923,7 @@ java_library(
         ":action_artifact_cycle_reporter",
         ":action_environment_function",
         ":action_execution_function",
+        ":action_execution_value",
         ":action_execution_inactivity_watchdog",
         ":action_lookup_conflict_finding_function",
         ":action_lookup_conflict_finding_value",
@@ -4159,6 +4161,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/rules/genquery:genquery_package_providers",
         "//src/main/java/com/google/devtools/build/lib/runtime:keep_going_option",
         "//src/main/java/com/google/devtools/build/lib/runtime:keep_state_after_build_option",
+        "//src/main/java/com/google/devtools/build/lib/runtime:memory_optimizations",
         "//src/main/java/com/google/devtools/build/lib/skyframe/config",
         "//src/main/java/com/google/devtools/build/lib/skyframe/config:platform_mapping_key",
         "//src/main/java/com/google/devtools/build/lib/skyframe/config:sky_functions",

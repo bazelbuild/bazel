@@ -51,8 +51,11 @@ import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.skyframe.ExecutionPhaseSkyKey;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.UnaryOperator;
@@ -145,7 +148,7 @@ public abstract sealed class Artifact
         } else if (b == null) {
           return 1;
         } else {
-          return a.execPath.compareTo(b.execPath);
+          return a.execPathKey().compareTo(b.execPathKey());
         }
       };
 
@@ -209,18 +212,27 @@ public abstract sealed class Artifact
 
   private final ArtifactRoot root;
 
-  private final int hashCode;
-  private final PathFragment execPath;
+  private final int execPathHash;
+  // A full PathFragment, or a name relative to storedPathPrefix(). Tree files store only
+  // their name within the parent tree. A consumer needing a full path owns that allocation.
+  // Other derived artifacts may store a root-relative name until the first full-path request.
+  private volatile Object execPath;
 
-  private Artifact(ArtifactRoot root, PathFragment execPath, int hashCodeWithOwner) {
+  private static final VarHandle PATH;
+
+  static {
+    try {
+      PATH = MethodHandles.lookup().findVarHandle(Artifact.class, "execPath", Object.class);
+    } catch (ReflectiveOperationException e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
+
+  private Artifact(ArtifactRoot root, Object path, int execPathHash) {
     Preconditions.checkNotNull(root);
-    // Use a precomputed hashcode since there tends to be massive hash-based collections of
-    // artifacts. Importantly, the hashcode ought to incorporate the artifact's owner to prevent a
-    // hash collision on the same exec path but a different owner (this is the common case for
-    // multiple aspects that produce the same output file).
-    this.hashCode = hashCodeWithOwner;
+    this.execPathHash = execPathHash;
     this.root = root;
-    this.execPath = execPath;
+    this.execPath = path;
   }
 
   @Override
@@ -255,10 +267,49 @@ public abstract sealed class Artifact
 
     @VisibleForSerialization
     DerivedArtifact(ArtifactRoot root, PathFragment execPath, Object owner) {
-      super(root, execPath, HashCodes.hashObjects(execPath, getOwnerToUseForHashCode(owner)));
+      this(root, execPath, owner, null);
+    }
+
+    DerivedArtifact(
+        ArtifactRoot root,
+        PathFragment execPath,
+        Object owner,
+        @Nullable PathFragment uncachedRelativePath) {
+      this(root, execPath, owner, uncachedRelativePath, /* parent= */ null);
+    }
+
+    DerivedArtifact(
+        ArtifactRoot root,
+        PathFragment execPath,
+        Object owner,
+        @Nullable PathFragment relative,
+        @Nullable TreeArtifact parent) {
+      super(root, storedPath(root, execPath, relative, parent), execPath.hashCode());
       Preconditions.checkState(
           !root.getExecPath().isEmpty(), "Derived root has no exec path: %s, %s", root, execPath);
       this.owner = Preconditions.checkNotNull(owner);
+    }
+
+    private static Object storedPath(
+        ArtifactRoot root,
+        PathFragment full,
+        @Nullable PathFragment relative,
+        @Nullable TreeArtifact parent) {
+      if (relative != null && !relative.isEmpty() && !full.isAbsolute()) {
+        // Both strings must round-trip through createAlreadyNormalized as relative paths.
+        // For example, relativeTo("pkg") can produce a relative fragment "C:/file" on Windows.
+        String name = relative.getPathString();
+        String path = full.getPathString();
+        String prefix = parent != null ? parent.childrenPathPrefix() : root.execPathPrefix();
+        if (!PathFragment.isAbsolute(name)
+            && !PathFragment.isAbsolute(path)
+            && path.length() == prefix.length() + name.length()
+            && path.startsWith(prefix)
+            && path.endsWith(name)) {
+          return name;
+        }
+      }
+      return full;
     }
 
     /**
@@ -295,19 +346,15 @@ public abstract sealed class Artifact
 
     @Override
     public final ActionLookupKey getArtifactOwner() {
-      return owner instanceof ActionLookupKey lookupKey
-          ? lookupKey
-          : getGeneratingActionKey().getActionLookupKey();
-    }
-
-    /**
-     * Returns the object to use for the hash code for this artifact's owner, with the goal of being
-     * consistent across calls to {@link #setGeneratingActionKey} and also serialization.
-     */
-    private static Object getOwnerToUseForHashCode(Object owner) {
-      return owner instanceof ActionLookupData actionLookupData
-          ? actionLookupData.getActionLookupKey()
-          : owner;
+      // A reader may see either side of setGeneratingActionKey.
+      Object current = owner;
+      if (current instanceof ActionLookupKey key) {
+        return key;
+      }
+      if (current instanceof ActionLookupData data) {
+        return data.getActionLookupKey();
+      }
+      throw new IllegalStateException("Bad owner: " + current);
     }
 
     @Override
@@ -325,7 +372,14 @@ public abstract sealed class Artifact
 
     @Override
     public final PathFragment getRootRelativePath() {
-      return getExecPath().relativeTo(getRoot().getExecPath());
+      Object current = super.execPath;
+      if (current instanceof String relative) {
+        var name = PathFragment.createAlreadyNormalized(relative);
+        return this instanceof TreeFileArtifact child
+            ? child.parent.getRootRelativePath().getRelative(name)
+            : name;
+      }
+      return ((PathFragment) current).relativeTo(getRoot().getExecPath());
     }
 
     @Override
@@ -402,7 +456,7 @@ public abstract sealed class Artifact
    * <p>The directory name is always a relative path to the execution directory.
    */
   public final String getDirname() {
-    return getDirname(execPath);
+    return getDirname(getExecPath());
   }
 
   private static String getDirname(PathFragment execPath) {
@@ -412,18 +466,18 @@ public abstract sealed class Artifact
 
   @Override
   public final String getDirnameForStarlark(StarlarkSemantics semantics) {
-    return getDirname(PathMapper.loadFrom(semantics).map(execPath));
+    return getDirname(PathMapper.loadFrom(semantics).map(getExecPath()));
   }
 
   /** Returns the base file name of this artifact, similar to basename(1). */
   @Override
   public final String getFilename() {
-    return execPath.getBaseName();
+    return pathTail().getBaseName();
   }
 
   @Override
   public final String getExtension() {
-    return execPath.getFileExtension();
+    return pathTail().getFileExtension();
   }
 
   /**
@@ -444,7 +498,7 @@ public abstract sealed class Artifact
 
   @Override
   public final String filePathForFileTypeMatcher() {
-    return execPath.filePathForFileTypeMatcher();
+    return getExecPath().filePathForFileTypeMatcher();
   }
 
   @Override
@@ -481,9 +535,125 @@ public abstract sealed class Artifact
     return PathMapper.loadFrom(semantics).mapRoot(this);
   }
 
+  // A snapshot of the path for conflict checks. A relative output and a materialized path must
+  // compare equal even if their artifact roots differ.
+  record ExecPathKey(String prefix, String name, int hash) implements Comparable<ExecPathKey> {
+    int length() {
+      return prefix.length() + name.length();
+    }
+
+    char charAt(int i) {
+      return charAt(prefix, name, i);
+    }
+
+    private static char charAt(String prefix, String name, int i) {
+      return i < prefix.length() ? prefix.charAt(i) : name.charAt(i - prefix.length());
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof ExecPathKey other && length() == other.length() && compareTo(other) == 0;
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+
+    @Override
+    public int compareTo(ExecPathKey other) {
+      return compare(prefix, name, other.prefix, other.name);
+    }
+
+    // Passing the strings lets the JIT eliminate both temporary ExecPathKey instances
+    // even when it doesn't inline this comparison.
+    @SuppressWarnings("ReferenceEquality") // The artifact roots can share a prefix instance.
+    private static int compare(String prefix, String name, String otherPrefix, String otherName) {
+      if (prefix == otherPrefix) {
+        return name.compareTo(otherName);
+      }
+      if (prefix.length() == otherPrefix.length()) {
+        int cmp = prefix.compareTo(otherPrefix);
+        return cmp != 0 ? cmp : name.compareTo(otherName);
+      }
+      int length = prefix.length() + name.length();
+      int otherLength = otherPrefix.length() + otherName.length();
+      int commonLength = Math.min(length, otherLength);
+      for (int i = 0; i < commonLength; i++) {
+        int cmp = Character.compare(charAt(prefix, name, i), charAt(otherPrefix, otherName, i));
+        if (cmp != 0) {
+          return cmp;
+        }
+      }
+      return Integer.compare(length, otherLength);
+    }
+  }
+
+  private String storedPathPrefix() {
+    return this instanceof TreeFileArtifact child
+        ? child.parent.childrenPathPrefix()
+        : root.execPathPrefix();
+  }
+
+  final ExecPathKey execPathKey() {
+    Object current = execPath;
+    // A single construction site lets the JIT eliminate short-lived lookup keys.
+    String prefix;
+    String name;
+    if (current instanceof String relative) {
+      prefix = storedPathPrefix();
+      name = relative;
+    } else {
+      prefix = "";
+      name = ((PathFragment) current).getPathString();
+    }
+    return new ExecPathKey(prefix, name, execPathHash);
+  }
+
+  /** Returns {@code getExecPath().hashCode()} without materializing the full path. */
+  public final int getExecPathHashCode() {
+    return execPathHash;
+  }
+
+  final boolean hasAbsoluteExecPath() {
+    return execPath instanceof PathFragment p && p.isAbsolute();
+  }
+
+  private PathFragment pathTail() {
+    Object current = execPath;
+    return current instanceof String relative
+        ? PathFragment.createAlreadyNormalized(relative)
+        : (PathFragment) current;
+  }
+
   @Override
   public final PathFragment getExecPath() {
-    return execPath;
+    Object current = execPath;
+    if (current instanceof PathFragment full) {
+      return full;
+    }
+    PathFragment full = PathFragment.createAlreadyNormalized(storedPathPrefix() + (String) current);
+    if (this instanceof TreeFileArtifact) {
+      return full;
+    }
+    // Preserve the same path instance for all readers, including the execution interner.
+    while (!PATH.compareAndSet(this, current, full)) {
+      // A configuration sharing this output's name can replace one String with an equal String.
+      current = execPath;
+      if (current instanceof PathFragment existing) {
+        return existing;
+      }
+    }
+    return full;
+  }
+
+  final void shareRelativeNameIfEqual(Artifact other) {
+    if (execPath instanceof String name
+        && other.execPath instanceof String shared
+        && name.equals(shared)) {
+      // Leave any full path that a concurrent getExecPath() has already cached.
+      PATH.compareAndSet(this, name, shared);
+    }
   }
 
   @Override
@@ -527,7 +697,7 @@ public abstract sealed class Artifact
   /** Returns this.getExecPath().getPathString(). */
   @Override
   public final String getExecPathString() {
-    return execPath.getPathString();
+    return getExecPath().getPathString();
   }
 
   public final String getRootRelativePathString() {
@@ -636,7 +806,7 @@ public abstract sealed class Artifact
   public final PathFragment getRunfilesPath() {
     if (root.isSourceRoot() && root.isExternal()) {
       // Keep the repository segment instead of stripping and rebuilding it.
-      return LabelConstants.EXTERNAL_RUNFILES_PATH_PREFIX.getRelative(execPath.subFragment(1));
+      return LabelConstants.EXTERNAL_RUNFILES_PATH_PREFIX.getRelative(getExecPath().subFragment(1));
     }
     PathFragment relativePath = getRootRelativePath();
     if (!root.isSourceRoot() && relativePath.startsWith(LabelConstants.EXTERNAL_PATH_PREFIX)) {
@@ -691,18 +861,23 @@ public abstract sealed class Artifact
   }
 
   private int hashCodeWithoutOwner() {
-    return HashCodes.hashObjects(execPath, root);
+    return HashCodes.hashInts(execPathHash, root.hashCode());
   }
 
   final boolean equalsWithoutOwner(Artifact other) {
-    return execPath.equals(other.execPath) && root.equals(other.root);
+    return execPathHash == other.execPathHash
+        && root.equals(other.root)
+        && execPathKey().equals(other.execPathKey());
   }
 
   abstract boolean ownersEqual(Artifact other);
 
   @Override
   public final int hashCode() {
-    return hashCode;
+    // Include the owner to distinguish the common case of aspects producing the same path.
+    return this instanceof DerivedArtifact derived
+        ? HashCodes.hashInts(execPathHash, derived.getArtifactOwner().hashCode())
+        : execPathHash;
   }
 
   @Override
@@ -737,7 +912,7 @@ public abstract sealed class Artifact
   }
 
   public String toDebugString() {
-    if (getOwner() == null || getOwner().toPathFragment().equals(execPath)) {
+    if (getOwner() == null || getOwner().toPathFragment().equals(getExecPath())) {
       return toDetailString();
     }
     return toDetailString() + " (" + getArtifactOwner() + ")";
@@ -805,6 +980,17 @@ public abstract sealed class Artifact
 
   /** A derived artifact representing a directory tree containing multiple files and directories. */
   public static final class TreeArtifact extends DerivedArtifact {
+    @Nullable private transient volatile String childrenPathPrefix;
+
+    private String childrenPathPrefix() {
+      String prefix = childrenPathPrefix;
+      if (prefix == null) {
+        prefix = getExecPathString() + PathFragment.SEPARATOR_CHAR;
+        childrenPathPrefix = prefix;
+      }
+      return prefix;
+    }
+
     @VisibleForTesting
     public static TreeArtifact create(
         ArtifactRoot root, PathFragment execPath, ActionLookupKey owner) {
@@ -1101,9 +1287,35 @@ public abstract sealed class Artifact
       return createTemplateExpansionOutput(parent, PathFragment.create(parentRelativePath), owner);
     }
 
+    /** Orders children by exec path without materializing the prefix shared by siblings. */
+    public static int compareExecPaths(TreeFileArtifact a, TreeFileArtifact b) {
+      return a.execPathKey().compareTo(b.execPathKey());
+    }
+
+    /** Returns a child's index in exec-path order, or a negative value if absent. */
+    public static int indexOfExecPath(List<TreeFileArtifact> children, PathFragment path) {
+      if (children.isEmpty()) {
+        return -1;
+      }
+      // Split the lookup key like the first child. Sibling comparisons can then skip the
+      // entire prefix. The comparison does not require the children to have a common parent.
+      String name = path.getPathString();
+      String prefix = children.getFirst().execPathKey().prefix();
+      if (!name.startsWith(prefix)) {
+        prefix = "";
+      }
+      var key = new ExecPathKey(prefix, name.substring(prefix.length()), path.hashCode());
+      return Collections.binarySearch(Lists.transform(children, Artifact::execPathKey), key);
+    }
+
     @VisibleForSerialization
     TreeFileArtifact(TreeArtifact parent, PathFragment parentRelativePath, Object owner) {
-      super(parent.getRoot(), parent.getExecPath().getRelative(parentRelativePath), owner);
+      super(
+          parent.getRoot(),
+          parent.getExecPath().getRelative(parentRelativePath),
+          owner,
+          parentRelativePath,
+          parent);
       Preconditions.checkArgument(
           !parentRelativePath.containsUplevelReferences() && !parentRelativePath.isAbsolute(),
           "%s is not a proper normalized relative path",
@@ -1124,9 +1336,10 @@ public abstract sealed class Artifact
 
     @Override
     public String getTreeRelativePathString() {
-      // The constructor concatenates the parent's exec path and the parent-relative path, so we can
-      // skip the checks in PathFragment#relativeTo and just take a substring.
-      return getExecPathString().substring(parent.getExecPathString().length() + 1);
+      if (((Artifact) this).execPath instanceof String relative) {
+        return relative;
+      }
+      return getExecPath().relativeTo(parent.getExecPath()).getPathString();
     }
 
     @Override

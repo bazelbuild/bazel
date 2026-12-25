@@ -21,10 +21,12 @@ import com.google.devtools.build.lib.actions.Artifact.FilesetArtifact;
 import com.google.devtools.build.lib.actions.Artifact.RunfilesArtifact;
 import com.google.devtools.build.lib.actions.Artifact.SourceArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.Artifact.UnresolvedSymlinkArtifact;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.lib.concurrent.PooledInterner;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.vfs.Path;
@@ -50,6 +52,15 @@ public class ArtifactFactory implements ArtifactResolver {
 
   /** Cache of source artifacts. */
   private final SourceArtifactCache sourceArtifactCache = new SourceArtifactCache();
+
+  // Index only paths already retained by execution results.
+  private final PooledInterner<PathFragment> executedPaths =
+      new PooledInterner<>() {
+        @Override
+        protected Pool<PathFragment> getPool() {
+          return null;
+        }
+      };
 
   private volatile UnaryOperator<PathFragment> execPathCanonicalizer = UnaryOperator.identity();
 
@@ -279,8 +290,22 @@ public class ArtifactFactory implements ArtifactResolver {
     this.execPathCanonicalizer = execPathCanonicalizer;
   }
 
+  /** Allows reanalysis to reuse a path already retained by an execution result. */
+  public void rememberExecutedOutput(Artifact output) {
+    // A tree file produced by an action template does not retain its expanded exec path.
+    if (!(output instanceof TreeFileArtifact)) {
+      executedPaths.weakIntern(output.getExecPath());
+    }
+  }
+
   private PathFragment execPath(ArtifactRoot root, PathFragment rootRelativePath) {
-    return execPathCanonicalizer.apply(root.getExecPath().getRelative(rootRelativePath));
+    return canonicalize(root.getExecPath().getRelative(rootRelativePath));
+  }
+
+  @SuppressWarnings("ReferenceEquality") // Prefer a path supplied by the action cache.
+  private PathFragment canonicalize(PathFragment execPath) {
+    PathFragment cached = execPathCanonicalizer.apply(execPath);
+    return cached == execPath ? executedPaths.weakInternIfPresent(execPath) : cached;
   }
 
   @Override
@@ -337,10 +362,14 @@ public class ArtifactFactory implements ArtifactResolver {
    * computed as {@code root.getRelative(rootRelativePath).relativeTo(root.execRoot)}.
    */
   // TODO(bazel-team): Don't allow root == execRootParent.
+  @SuppressWarnings("ReferenceEquality") // Keep a full path if the cache already retains it.
   public DerivedArtifact getDerivedArtifact(
       PathFragment rootRelativePath, ArtifactRoot root, ArtifactOwner owner) {
     validatePath(rootRelativePath, root);
-    return DerivedArtifact.create(root, execPath(root, rootRelativePath), (ActionLookupKey) owner);
+    PathFragment full = root.getExecPath().getRelative(rootRelativePath);
+    PathFragment cached = canonicalize(full);
+    return new DerivedArtifact(
+        root, cached, (ActionLookupKey) owner, cached == full ? rootRelativePath : null);
   }
 
   /**
