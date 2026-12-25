@@ -18,6 +18,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
 import com.google.devtools.build.lib.actions.ActionGraph;
+import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.PackageRoots;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
@@ -42,6 +43,7 @@ public class AnalysisResult {
   @Nullable private final TopLevelArtifactContext topLevelContext;
   private final ImmutableMap<AspectKey, ConfiguredAspect> aspects;
   private final PackageRoots packageRoots;
+  private final Iterable<ActionLookupKey> requestedKeys;
   private final Collection<TargetAndConfiguration> topLevelTargetsWithConfigs;
   @Nullable private final CoverageReportArtifacts coverageReportArtifacts;
 
@@ -59,6 +61,7 @@ public class AnalysisResult {
       ImmutableSet<ConfiguredTarget> exclusiveIfLocalTests,
       TopLevelArtifactContext topLevelContext,
       PackageRoots packageRoots,
+      Iterable<ActionLookupKey> requestedKeys,
       Collection<TargetAndConfiguration> topLevelTargetsWithConfigs,
       @Nullable CoverageReportArtifacts coverageReportArtifacts) {
     this.configuration = configuration;
@@ -74,6 +77,7 @@ public class AnalysisResult {
     this.exclusiveIfLocalTests = exclusiveIfLocalTests;
     this.topLevelContext = topLevelContext;
     this.packageRoots = packageRoots;
+    this.requestedKeys = requestedKeys;
     this.topLevelTargetsWithConfigs = topLevelTargetsWithConfigs;
     this.coverageReportArtifacts = coverageReportArtifacts;
   }
@@ -155,6 +159,11 @@ public class AnalysisResult {
     return topLevelContext;
   }
 
+  /** Original evaluation keys, including targets and aspects that failed analysis. */
+  public Iterable<ActionLookupKey> getRequestedKeys() {
+    return requestedKeys;
+  }
+
   public Collection<TargetAndConfiguration> getTopLevelTargetsWithConfigs() {
     return topLevelTargetsWithConfigs;
   }
@@ -188,6 +197,7 @@ public class AnalysisResult {
         exclusiveIfLocalTests,
         topLevelContext,
         packageRoots,
+        requestedKeys,
         topLevelTargetsWithConfigs,
         coverageReportArtifacts);
   }
@@ -211,6 +221,7 @@ public class AnalysisResult {
         exclusiveIfLocalTests,
         topLevelContext,
         packageRoots,
+        requestedKeys,
         topLevelTargetsWithConfigs,
         coverageReportArtifacts);
   }
@@ -234,6 +245,7 @@ public class AnalysisResult {
         /* exclusiveIfLocalTests= */ ImmutableSet.of(),
         topLevelContext,
         packageRoots,
+        requestedKeys,
         topLevelTargetsWithConfigs,
         coverageReportArtifacts);
   }
