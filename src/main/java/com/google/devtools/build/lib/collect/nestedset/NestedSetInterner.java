@@ -15,14 +15,13 @@
 package com.google.devtools.build.lib.collect.nestedset;
 
 import static com.google.common.base.Preconditions.checkArgument;
-import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
-import com.google.common.base.Equivalence;
+import com.google.common.base.Suppliers;
 import com.google.devtools.build.lib.runtime.MemoryOptimizations;
-import java.util.Arrays;
-import javax.annotation.Nullable;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.Supplier;
 import net.starlark.java.eval.StarlarkValue;
 
 /**
@@ -36,91 +35,24 @@ import net.starlark.java.eval.StarlarkValue;
  * evictions (b/544770151). Interning only the backing arrays achieves most of the memory savings
  * while maintaining deterministic instance identity.
  *
- * <p>{@link #internUnowned} interns whole sets for callers that never wrap them in a {@link
+ * <p>{@link #internUnowned} interns singleton sets for callers that never wrap them in a {@link
  * Depset}.
  */
 public final class NestedSetInterner {
-  private final Cache<Equivalence.Wrapper<Object[]>, Object[]> cache;
-  private final Equivalence<Object[]> equivalence;
+  // Distinct hashes that collide in the recent region can still use different slots in
+  // the reused region. These coprime sizes need under 512 KiB of compressed references.
+  private static final int RECENT_SLOTS = 30_011;
+  private static final int REUSED_SLOTS = 90_001;
+  private static volatile Supplier<AtomicReferenceArray<Object[]>> childrenTable = newTable();
 
-  private NestedSetInterner(int size, Equivalence<Object[]> equivalence) {
-    this.cache = Caffeine.newBuilder().maximumSize(size).build();
-    this.equivalence = equivalence;
-  }
-
-  private Object[] internImpl(Object[] sample) {
-    checkNotNull(sample);
-    return cache.get(equivalence.wrap(sample), Equivalence.Wrapper::get);
-  }
-
-  private void clearImpl() {
-    cache.invalidateAll();
-  }
-
-  // Use a duo of strong interners to dedupe some NestedSet children arrays at low cost. For most
-  // builds this saves memory, and for some builds this saves CPU and wall time too (due to fewer
-  // duplicate expansions, due to getting sharing via #cached).
-  //
-  // We use equality-based interning for a few types where it both makes sense and profiling showed
-  // there were sufficient duplicates for interning to be worth it.
-  //
-  // We use identity-based interning for Starlark values (such as Artifact and other types
-  // wrapped by Depsets, with the exception of the above types). Profiling showed this was worth it.
-  //
-  // Motivation for identity-based interning of NestedSet<Artifact>: Artifacts get mutated via
-  // setGeneratingActionKey during ConfiguredTargetFunction. This is problematic for equality-based
-  // global interning of NestedSet<Artifact>. If a children array from before a CTF restart for the
-  // node is used on the subsequent CTF computation for the node, then we would have an
-  // inconsistency due to setGeneratingActionKey being called on the new Artifact instance, but the
-  // original Artifact instance in the interned array actually getting used. There are various ways
-  // to work around this, but for the sake of simplicity and low cost, we went with identity-based
-  // interning for StarlarkValue types, which uses a separate interner.
-  private static final NestedSetInterner identityInterner =
-      new NestedSetInterner(
-          /* size= */ 25000,
-          new Equivalence<>() {
-            @Override
-            @SuppressWarnings("ReferenceEquality") // Cares about identity of children elements.
-            protected boolean doEquivalent(Object[] arrayA, Object[] arrayB) {
-              if (arrayA == arrayB) {
-                return true;
-              }
-              if (arrayA.length != arrayB.length) {
-                return false;
-              }
-              for (int i = 0; i < arrayA.length; i++) {
-                if (arrayA[i] != arrayB[i]) {
-                  return false;
-                }
-              }
-              return true;
-            }
-
-            @Override
-            protected int doHash(Object[] array) {
-              int result = 0;
-              for (Object element : array) {
-                result = 31 * result + System.identityHashCode(element);
-              }
-              return result;
-            }
-          });
-  private static final NestedSetInterner equalityInterner =
-      new NestedSetInterner(
-          /* size= */ 10000,
-          new Equivalence<>() {
-            @Override
-            protected boolean doEquivalent(Object[] arrayA, Object[] arrayB) {
-              return Arrays.equals(arrayA, arrayB);
-            }
-
-            @Override
-            protected int doHash(Object[] array) {
-              return Arrays.hashCode(array);
-            }
-          });
-  private static final Cache<Object, NestedSet<?>> unownedSets =
+  private static final Cache<NestedSetsShouldBeInternedByEquality, NestedSet<?>> unownedSingletons =
       Caffeine.newBuilder().maximumSize(10000).build();
+
+  private NestedSetInterner() {}
+
+  private static Supplier<AtomicReferenceArray<Object[]>> newTable() {
+    return Suppliers.memoize(() -> new AtomicReferenceArray<>(RECENT_SLOTS + REUSED_SLOTS));
+  }
 
   private static boolean enabled() {
     // Since we use bounded caches, the efficacy of nested set interning is non-deterministic.
@@ -130,20 +62,73 @@ public final class NestedSetInterner {
         && MemoryOptimizations.allowNonDeterministicSerialization.get();
   }
 
-  /** Interns a {@link NestedSet} children array. */
+  /** Interns the backing array without changing the NestedSet's identity. */
   static Object[] intern(Object[] children) {
-    if (!enabled()) {
+    if (!enabled() || children.length == 0 || !worthInterning(children[0])) {
       return children;
     }
-    NestedSetInterner interner = getInterner(children);
-    if (interner == null) {
-      return children;
+
+    var table = childrenTable.get();
+    // Transitive members are already-built arrays. Comparing them by identity lets parents
+    // share as soon as their children do, without walking the nested set.
+    int hash = 0;
+    for (Object member : children) {
+      int memberHash =
+          shareableByValue(member) ? member.hashCode() : System.identityHashCode(member);
+      hash = 31 * hash + memberHash;
     }
-    return interner.internImpl(children);
+    // Give arrays we've seen twice a separate part of the table. A stream of unique
+    // arrays cannot evict an array still in use across configured targets.
+    int reused = RECENT_SLOTS + Integer.remainderUnsigned(hash, REUSED_SLOTS);
+    Object[] previous = table.getAcquire(reused);
+    if (previous != null && equivalent(previous, children)) {
+      return previous;
+    }
+
+    int slot = Integer.remainderUnsigned(hash, RECENT_SLOTS);
+    Object[] recent = table.getAcquire(slot);
+    if (recent != null && equivalent(recent, children)) {
+      table.setRelease(reused, recent);
+      return recent;
+    }
+    // Concurrent misses may each install a copy, just as a collision can lose a cache hit.
+    table.setRelease(slot, children);
+    return children;
+  }
+
+  // Admission is a heuristic. Each member still determines its own equivalence policy.
+  private static boolean worthInterning(Object member) {
+    return member instanceof Object[]
+        || member instanceof StarlarkValue
+        || shareableByValue(member);
+  }
+
+  private static boolean shareableByValue(Object member) {
+    return member instanceof String || member instanceof NestedSetsShouldBeInternedByEquality;
+  }
+
+  @SuppressWarnings("ReferenceEquality") // Only compare opted-in leaves by value.
+  private static boolean equivalent(Object[] a, Object[] b) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (int i = 0; i < a.length; i++) {
+      Object x = a[i];
+      Object y = b[i];
+      // An equal Artifact from a restarted analysis may still lack a generating action key.
+      if (x != y && !(shareableByValue(x) && x.getClass() == y.getClass() && x.equals(y))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
-   * Returns a canonical set with the same order and children as the given unowned set.
+   * Interns the given unowned set if it is a singleton.
+   *
+   * <p>Builders inline and deduplicate singleton leaves by value. For larger sets they deduplicate
+   * unowned transitive sets by identity. Interning those sets would let cache eviction determine
+   * whether a parent collapses into its only child, changing the fingerprint of the same union.
    *
    * <p>Only use this for sets that are never wrapped in a {@link Depset}, since Starlark compares
    * depsets by the identity of their sets.
@@ -152,46 +137,15 @@ public final class NestedSetInterner {
   public static <E extends NestedSetsShouldBeInternedByEquality> NestedSet<E> internUnowned(
       NestedSet<E> set) {
     checkArgument(set.getOwner() == null, "Owned sets can't be interned");
-    if (!enabled() || set.isEmpty()) {
+    if (!set.isSingleton() || !enabled()) {
       return set;
     }
-    // A singleton is keyed by its element, which never equals a wrapped children array.
-    Object key =
-        set.children instanceof Object[] array
-            ? equalityInterner.equivalence.wrap(array)
-            : set.children;
-    NestedSet<?> canonical = unownedSets.get(key, unused -> set);
+    NestedSet<?> canonical = unownedSingletons.get(set.getSingleton(), unused -> set);
     return canonical.getOrder() == set.getOrder() ? (NestedSet<E>) canonical : set;
   }
 
   public static void clear() {
-    identityInterner.clearImpl();
-    equalityInterner.clearImpl();
-    unownedSets.invalidateAll();
-  }
-
-  @Nullable
-  private static NestedSetInterner getInterner(Object[] array) {
-    // Pick the interner, if any, to use based on a representative element of the nested set.
-    while (array.length > 0 && array[0] instanceof Object[]) {
-      array = (Object[]) array[0];
-    }
-    if (array.length == 0) {
-      // Should never happen in practice via calls from NestedSet.create().
-      return null;
-    }
-    return getInterner(array[0].getClass());
-  }
-
-  @Nullable
-  private static NestedSetInterner getInterner(Class<?> elementClass) {
-    if (String.class.isAssignableFrom(elementClass)
-        || NestedSetsShouldBeInternedByEquality.class.isAssignableFrom(elementClass)) {
-      return equalityInterner;
-    }
-    if (StarlarkValue.class.isAssignableFrom(elementClass)) {
-      return identityInterner;
-    }
-    return null;
+    childrenTable = newTable();
+    unownedSingletons.invalidateAll();
   }
 }

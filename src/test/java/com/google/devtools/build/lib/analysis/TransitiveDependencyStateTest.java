@@ -143,14 +143,18 @@ public final class TransitiveDependencyStateTest {
   }
 
   @Test
-  public void transitivePackages_equalSets_areSameInstance() {
+  public void transitivePackages_onlySingletonsShareAnInstance() {
     ImmutableList<Package.Metadata> packages = createFakePackageMetadataList(2);
     var first = newTransitiveState();
     var second = newTransitiveState();
-    packages.forEach(first::updateTransitivePackages);
-    packages.forEach(second::updateTransitivePackages);
 
+    first.updateTransitivePackages(packages.get(0));
+    second.updateTransitivePackages(packages.get(0));
     assertThat(second.transitivePackages()).isSameInstanceAs(first.transitivePackages());
+
+    first.updateTransitivePackages(packages.get(1));
+    second.updateTransitivePackages(packages.get(1));
+    assertThat(second.transitivePackages()).isNotSameInstanceAs(first.transitivePackages());
   }
 
   private static TransitiveDependencyState newTransitiveState() {

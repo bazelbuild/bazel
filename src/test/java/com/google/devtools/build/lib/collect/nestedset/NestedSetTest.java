@@ -806,6 +806,32 @@ public final class NestedSetTest {
   }
 
   @Test
+  public void interning_reusedArraySurvivesCollisionWithSingleUseArray() {
+    NestedSetInterner.clear();
+    var shared = nestedSetBuilder("prefix", "Aa").build().getChildren();
+    assertThat(nestedSetBuilder("prefix", "Aa").build().getChildren()).isSameInstanceAs(shared);
+
+    // "BB" and "Aa" have the same hash.
+    assertThat(nestedSetBuilder("prefix", "BB").build().toList())
+        .containsExactly("prefix", "BB")
+        .inOrder();
+    assertThat(nestedSetBuilder("prefix", "Aa").build().getChildren()).isSameInstanceAs(shared);
+  }
+
+  @Test
+  public void interning_transitiveStringsPreserveDirectArtifactIdentity() {
+    var strings = NestedSetBuilder.<Object>create(Order.STABLE_ORDER, "x", "y");
+    Artifact original = ActionsTestUtil.createArtifact(artifactRoot, "out");
+    Artifact rebuilt = ActionsTestUtil.createArtifact(artifactRoot, "out");
+
+    var first = NestedSetBuilder.stableOrder().addTransitive(strings).add(original).build();
+    var second = NestedSetBuilder.stableOrder().addTransitive(strings).add(rebuilt).build();
+
+    assertThat(second.toList()).isEqualTo(first.toList());
+    assertThat(second.toList().getLast()).isSameInstanceAs(rebuilt);
+  }
+
+  @Test
   public void interning_singletonNestedSetOfString_isNotInterned() {
     NestedSet<String> singletonA = nestedSetBuilder("cat").build();
     NestedSet<String> singletonB = nestedSetBuilder("cat").build();
@@ -823,32 +849,23 @@ public final class NestedSetTest {
   }
 
   @Test
-  public void internUnowned_equalSets_returnsSameInstance() {
-    NestedSet<InternedByEquality> set = internedSet(Order.STABLE_ORDER, "a", "b");
+  public void internUnowned_equalSingletons_shareInstanceUntilEviction() {
     NestedSet<InternedByEquality> singleton = internedSet(Order.STABLE_ORDER, "a");
-    NestedSet<InternedByEquality> union =
-        NestedSetInterner.internUnowned(
-            NestedSetBuilder.<InternedByEquality>stableOrder()
-                .add(new InternedByEquality("c"))
-                .addTransitive(set)
-                .buildUnowned());
-
-    assertThat(internedSet(Order.STABLE_ORDER, "a", "b")).isSameInstanceAs(set);
     assertThat(internedSet(Order.STABLE_ORDER, "a")).isSameInstanceAs(singleton);
-    assertThat(
-            NestedSetInterner.internUnowned(
-                NestedSetBuilder.<InternedByEquality>stableOrder()
-                    .add(new InternedByEquality("c"))
-                    .addTransitive(internedSet(Order.STABLE_ORDER, "a", "b"))
-                    .buildUnowned()))
-        .isSameInstanceAs(union);
-
-    NestedSet<InternedByEquality> compileOrder = internedSet(Order.COMPILE_ORDER, "a", "b");
-    assertThat(compileOrder).isNotSameInstanceAs(set);
-    assertThat(compileOrder.getChildren()).isSameInstanceAs(set.getChildren());
+    assertThat(internedSet(Order.COMPILE_ORDER, "a")).isNotSameInstanceAs(singleton);
 
     NestedSetInterner.clear();
-    assertThat(internedSet(Order.STABLE_ORDER, "a", "b")).isNotSameInstanceAs(set);
+
+    assertThat(internedSet(Order.STABLE_ORDER, "a")).isNotSameInstanceAs(singleton);
+  }
+
+  @Test
+  public void internUnowned_equalNonSingletons_shareOnlyChildren() {
+    NestedSet<InternedByEquality> first = internedSet(Order.STABLE_ORDER, "a", "b");
+    NestedSet<InternedByEquality> second = internedSet(Order.STABLE_ORDER, "a", "b");
+
+    assertThat(first).isNotSameInstanceAs(second);
+    assertThat(first.getChildren()).isSameInstanceAs(second.getChildren());
   }
 
   @Test
