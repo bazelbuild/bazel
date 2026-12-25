@@ -213,10 +213,12 @@ public class RemoteActionInputFetcherTest extends ActionInputPrefetcherTestBase 
                 .setIsExecutable(name.equals("run.sh")));
       }
       var repo = RepositoryName.create("repo");
+      var tree = Tree.newBuilder().setRoot(root).build();
       assertThat(
               overlayFs.injectRemoteRepo(
                   repo,
-                  Tree.newBuilder().setRoot(root).build(),
+                  digestUtil.compute(tree),
+                  tree,
                   "marker",
                   mock(SkyFunction.Environment.class)))
           .isTrue();

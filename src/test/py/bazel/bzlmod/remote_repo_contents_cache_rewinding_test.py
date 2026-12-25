@@ -117,6 +117,58 @@ class RemoteRepoContentsCacheRewindingTest(
     self.assertFalse(os.path.exists(os.path.join(repo_dir, 'sub/BUILD')))
     self.assertTrue(os.path.exists(os.path.join(repo_dir, 'sub/sub.txt')))
 
+  def _loseSubpackage(self):
+    """Loses the BUILD file of the subpackage of a cached repo."""
+    self.UseUnverifiedRemoteCache()
+    self._setupRepoWithSubpackage()
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:root'])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:root'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.DeleteCasEntry(b"filegroup(name='sub', srcs=['sub.txt'])")
+
+  def testLostRemoteFile_unverifiedCache(self):
+    # The cache keeps serving the entry of the repo after losing one of its
+    # files. The retry must not use that entry, but fetch the repo.
+    self._loseSubpackage()
+    _, _, stderr = self.RunBazel(['build', '@my_repo//sub:sub'])
+    self.assertEqual(
+        1,
+        stderr.count(
+            'Found transient remote cache error, retrying the build...'
+        ),
+    )
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    # The fetch has uploaded the lost file, so the entry is used again.
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(['build', '@my_repo//sub:sub'])
+    stderr = '\n'.join(stderr)
+    self.assertNotIn('JUST FETCHED', stderr)
+    self.assertNotIn('retrying the build', stderr)
+
+  def testLostRemoteFile_unverifiedCache_withoutRetriesAndUploads(self):
+    # The next build recovers if the failed one isn't retried, even if it can't
+    # repair the entry.
+    self._loseSubpackage()
+    exit_code, _, stderr = self.RunBazel(
+        [
+            'build',
+            '@my_repo//sub:sub',
+            '--experimental_remote_cache_eviction_retries=0',
+        ],
+        allow_failure=True,
+    )
+    self.AssertExitCode(exit_code, 39, stderr)
+    _, _, stderr = self.RunBazel([
+        'build',
+        '@my_repo//sub:sub',
+        '--noremote_upload_local_results',
+        '--experimental_remote_cache_eviction_retries=0',
+    ])
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
   def testLostRemoteFile_build_evaluatorReplaced(self):
     # The first command that tracks incremental state after one that doesn't
     # replaces the Skyframe evaluator while it is running. The fetch of a repo

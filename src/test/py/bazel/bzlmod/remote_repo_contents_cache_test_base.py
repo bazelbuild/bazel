@@ -29,6 +29,17 @@ class RemoteRepoContentsCacheTestBase(test_base.TestBase):
     test_base.TestBase.tearDown(self)
     self.StopRemoteWorker()
 
+  def UseUnverifiedRemoteCache(self):
+    """Replaces the cache with one that doesn't check action results.
+
+    It serves an action result even if it has lost blobs that this refers to.
+    """
+    self.StopRemoteWorker()
+    self._worker_port = self.StartRemoteWorker(
+        ['--noaction_cache_integrity_check']
+    )
+    self.ScratchFile('.bazelrc', self.BazelrcLines())
+
   def BazelrcLines(self):
     """Returns the lines of the .bazelrc shared by all tests."""
     return [
