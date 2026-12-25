@@ -394,7 +394,7 @@ public class CombinedCache extends AbstractReferenceCounted {
     return diskCacheClient.uploadFile(digest, file);
   }
 
-  private ListenableFuture<Void> uploadBlobToDisk(Digest digest, Blob blob) {
+  ListenableFuture<Void> uploadBlobToDisk(Digest digest, Blob blob) {
     if (digest.getSizeBytes() == 0) {
       return COMPLETED_SUCCESS;
     }
