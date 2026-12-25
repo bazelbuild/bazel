@@ -17,7 +17,6 @@ package com.google.devtools.build.lib.buildtool.util;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableList.toImmutableList;
-import static com.google.devtools.build.lib.runtime.Command.BuildPhase.NONE;
 import static com.google.devtools.build.lib.util.io.CommandExtensionReporter.NO_OP_COMMAND_EXTENSION_REPORTER;
 
 import com.google.common.collect.ImmutableList;
@@ -398,7 +397,7 @@ public class BlazeRuntimeWrapper {
   public void executeCustomCommand() throws Exception {
     checkNotNull(command, "No command created, try calling newCommand()");
     checkState(
-        env.getCommand().buildPhase() == NONE
+        !env.getCommand().buildPhase().analyzes()
             || env.getCommandName().equals("run")
             || env.getCommandName().equals("javahotswap"),
         "%s is a build command, did you mean to call executeBuild()?",
