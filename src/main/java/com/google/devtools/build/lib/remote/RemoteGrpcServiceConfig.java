@@ -40,9 +40,11 @@ import java.io.Reader;
 import java.lang.reflect.Type;
 import java.time.Duration;
 import java.util.Map;
+import javax.annotation.Nullable;
 
 /** Builds Bazel's generated gRPC service config for remote services. */
 public final class RemoteGrpcServiceConfig {
+  private static final PathFragment WORKSPACE_PREFIX = PathFragment.create("%workspace%");
   private static final Gson GSON = new Gson();
   private static final Type MAP_TYPE = new TypeToken<Map<String, ?>>() {}.getType();
   private static final ImmutableSet<String> SUPPORTED_TOP_LEVEL_FIELDS =
@@ -58,11 +60,17 @@ public final class RemoteGrpcServiceConfig {
     return create(options.getRemoteTimeout());
   }
 
-  public static ImmutableMap<String, ?> create(RemoteOptions options, Path workingDirectory)
-      throws IOException {
+  public static ImmutableMap<String, ?> create(
+      RemoteOptions options, Path workingDirectory, @Nullable Path workspace) throws IOException {
     PathFragment serviceConfigPath = options.getRemoteGrpcServiceConfig();
     if (serviceConfigPath == null) {
       return create(options);
+    }
+    if (serviceConfigPath.startsWith(WORKSPACE_PREFIX)) {
+      if (workspace == null) {
+        throw new IOException("Cannot expand %workspace% without a workspace");
+      }
+      return parse(workspace.getRelative(serviceConfigPath.relativeTo(WORKSPACE_PREFIX)));
     }
     return parse(workingDirectory.getRelative(serviceConfigPath));
   }
