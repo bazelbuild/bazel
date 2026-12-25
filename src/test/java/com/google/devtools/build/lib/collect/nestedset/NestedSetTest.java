@@ -806,6 +806,32 @@ public final class NestedSetTest {
   }
 
   @Test
+  public void interning_reusedArraySurvivesCollisionWithSingleUseArray() {
+    NestedSetInterner.clear();
+    var shared = nestedSetBuilder("prefix", "Aa").build().getChildren();
+    assertThat(nestedSetBuilder("prefix", "Aa").build().getChildren()).isSameInstanceAs(shared);
+
+    // "BB" and "Aa" have the same hash.
+    assertThat(nestedSetBuilder("prefix", "BB").build().toList())
+        .containsExactly("prefix", "BB")
+        .inOrder();
+    assertThat(nestedSetBuilder("prefix", "Aa").build().getChildren()).isSameInstanceAs(shared);
+  }
+
+  @Test
+  public void interning_transitiveStringsPreserveDirectArtifactIdentity() {
+    var strings = NestedSetBuilder.<Object>create(Order.STABLE_ORDER, "x", "y");
+    Artifact original = ActionsTestUtil.createArtifact(artifactRoot, "out");
+    Artifact rebuilt = ActionsTestUtil.createArtifact(artifactRoot, "out");
+
+    var first = NestedSetBuilder.stableOrder().addTransitive(strings).add(original).build();
+    var second = NestedSetBuilder.stableOrder().addTransitive(strings).add(rebuilt).build();
+
+    assertThat(second.toList()).isEqualTo(first.toList());
+    assertThat(second.toList().getLast()).isSameInstanceAs(rebuilt);
+  }
+
+  @Test
   public void interning_singletonNestedSetOfString_isNotInterned() {
     NestedSet<String> singletonA = nestedSetBuilder("cat").build();
     NestedSet<String> singletonB = nestedSetBuilder("cat").build();
