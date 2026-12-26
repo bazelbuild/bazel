@@ -101,6 +101,11 @@ public interface PathMapper {
    */
   PathFragment map(PathFragment execPath);
 
+  /** Compares the mapped paths in {@link PathFragment#HIERARCHICAL_COMPARATOR} order. */
+  default int compareMappedPaths(PathFragment a, PathFragment b) {
+    return PathFragment.HIERARCHICAL_COMPARATOR.compare(map(a), map(b));
+  }
+
   /** Returns the exec path of the input with the path mapping applied. */
   default String getMappedExecPathString(ActionInput artifact) {
     return map(artifact.getExecPath()).getPathString();
