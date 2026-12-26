@@ -187,6 +187,8 @@ public abstract class QueryEnvironmentBasedCommand implements BlazeCommand {
         result =
             doQuery(
                 query, env, queryOptions, streamResults, formatter, queryEnv, queryRuntimeHelper);
+      } finally {
+        formatter.clearQueryCaches();
       }
       return result.map(
           Function.identity(),

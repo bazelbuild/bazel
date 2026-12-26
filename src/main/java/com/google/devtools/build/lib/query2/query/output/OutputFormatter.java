@@ -49,6 +49,9 @@ public abstract class OutputFormatter {
   public void verifyCompatible(QueryEnvironment<?> env, QueryExpression expr)
       throws QueryException {}
 
+  /** Releases cached query data before this formatter is reused by another command. */
+  public void clearQueryCaches() {}
+
   /**
    * Format the result (a set of target nodes implicitly ordered according to the graph maintained
    * by the QueryEnvironment), and print it to "out".
