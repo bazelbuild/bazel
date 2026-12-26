@@ -37,24 +37,26 @@ import javax.annotation.Nullable;
 public final class GcAndInternerShrinkingIdleTask implements IdleTask {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
-  // int malloc_trim(size_t pad), only available with glibc.
-  @Nullable private static final MethodHandle MALLOC_TRIM;
+  // Holds int malloc_trim(size_t pad), which is only available with glibc. The lookup takes a few
+  // milliseconds, so it only happens when the task first runs.
+  private static final class MallocTrim {
+    @Nullable private static final MethodHandle HANDLE;
 
-  static {
-    MethodHandle mallocTrim = null;
-    if (OS.getCurrent() == OS.LINUX
-        && GcAndInternerShrinkingIdleTask.class.getModule().isNativeAccessEnabled()) {
-      Linker linker = Linker.nativeLinker();
-      mallocTrim =
-          linker
-              .defaultLookup()
-              .find("malloc_trim")
-              .map(
-                  symbol ->
-                      linker.downcallHandle(symbol, FunctionDescriptor.of(JAVA_INT, JAVA_LONG)))
-              .orElse(null);
+    static {
+      MethodHandle handle = null;
+      if (OS.getCurrent() == OS.LINUX && MallocTrim.class.getModule().isNativeAccessEnabled()) {
+        Linker linker = Linker.nativeLinker();
+        handle =
+            linker
+                .defaultLookup()
+                .find("malloc_trim")
+                .map(
+                    symbol ->
+                        linker.downcallHandle(symbol, FunctionDescriptor.of(JAVA_INT, JAVA_LONG)))
+                .orElse(null);
+      }
+      HANDLE = handle;
     }
-    MALLOC_TRIM = mallocTrim;
   }
 
   private final boolean stateKeptAfterBuild;
@@ -90,10 +92,11 @@ public final class GcAndInternerShrinkingIdleTask implements IdleTask {
         PooledInterner.shrinkAll();
       }
     }
-    // glibc only returns memory freed by malloc to the OS when it is at the end of an arena.
-    if (MALLOC_TRIM != null && !Thread.currentThread().isInterrupted()) {
+    // glibc only returns memory freed by malloc to the OS when it is at the end of an arena. A
+    // command that arrives during the native call waits for it to return.
+    if (!Thread.currentThread().isInterrupted() && MallocTrim.HANDLE != null) {
       try (var p = GoogleAutoProfilerUtils.logged("Idle native heap trimming")) {
-        int unused = (int) MALLOC_TRIM.invokeExact(0L);
+        int unused = (int) MallocTrim.HANDLE.invokeExact(0L);
       } catch (Throwable t) {
         throw new AssertionError(t);
       }

@@ -150,29 +150,61 @@ function test_server_restarted_on_explicit_heap_dump_path_change() {
   assert_not_equals "$PID1" "$PID2"
 }
 
-function test_malloc_arena_max_only_set_for_server() {
-  if ! is_linux; then
-    return 0
-  fi
-
+# Starts a new server and fails unless its MALLOC_ARENA_MAX is $1, or unset if
+# $1 is empty.
+function expect_server_malloc_arena_max() {
+  local -r expected="$1"
+  bazel shutdown >& $TEST_log || fail "bazel shutdown failed"
   local server_pid
   server_pid=$(bazel info server_pid 2>$TEST_log) || fail "bazel info failed"
-  tr '\0' '\n' < "/proc/${server_pid}/environ" > server_env
-  local -r cpus=$(getconf _NPROCESSORS_ONLN)
-  assert_contains "^MALLOC_ARENA_MAX=$(( cpus > 8 ? cpus : 8 ))$" server_env
+  if [[ -n "$expected" ]]; then
+    grep -zqxF "MALLOC_ARENA_MAX=$expected" "/proc/$server_pid/environ" \
+      || fail "server doesn't have MALLOC_ARENA_MAX=$expected"
+  elif grep -zq '^MALLOC_ARENA_MAX=' "/proc/$server_pid/environ"; then
+    fail "server has MALLOC_ARENA_MAX"
+  fi
+}
+
+function test_malloc_arena_max_only_set_for_persistent_server() {
+  local glibc_version
+  if ! is_linux || ! glibc_version=$(getconf GNU_LIBC_VERSION); then
+    return 0
+  fi
+  unset MALLOC_ARENA_MAX GLIBC_TUNABLES
 
   mkdir -p pkg
   cat > pkg/BUILD <<'EOF'
 genrule(name = "env", local = True, outs = ["env.txt"], cmd = "env > $@")
-EOF
-  bazel build //pkg:env >& $TEST_log || fail "bazel build failed"
-  assert_not_contains "MALLOC_ARENA_MAX" bazel-bin/pkg/env.txt
 
-  bazel shutdown
-  server_pid=$(MALLOC_ARENA_MAX=2 bazel info server_pid 2>$TEST_log) \
-     || fail "bazel info failed"
-  tr '\0' '\n' < "/proc/${server_pid}/environ" > server_env
-  assert_contains "^MALLOC_ARENA_MAX=2$" server_env
+genrule(
+    name = "print_env",
+    outs = ["print_env.sh"],
+    cmd = "printf '#!/bin/sh\\nenv\\n' > $@",
+    executable = True,
+)
+EOF
+
+  local -r cpus=$(getconf _NPROCESSORS_ONLN)
+  local expected=$(( cpus > 8 ? cpus : 8 ))
+  # glibc 2.44 and later already use this limit.
+  if (( $(echo "$glibc_version" | cut -d. -f2) >= 44 )); then
+    expected=""
+  fi
+  expect_server_malloc_arena_max "$expected"
+  bazel build //pkg:env >& $TEST_log || fail "bazel build failed"
+  if grep -q '^MALLOC_ARENA_MAX=' bazel-bin/pkg/env.txt; then
+    fail "action has MALLOC_ARENA_MAX"
+  fi
+
+  MALLOC_ARENA_MAX=2 expect_server_malloc_arena_max 2
+  GLIBC_TUNABLES=glibc.malloc.tcache_count=7:glibc.malloc.arena_max=2 \
+    expect_server_malloc_arena_max ""
+
+  bazel --batch run //pkg:print_env > run_env 2>$TEST_log \
+    || fail "bazel run failed"
+  if grep -q '^MALLOC_ARENA_MAX=' run_env; then
+    fail "target run in batch mode has MALLOC_ARENA_MAX"
+  fi
 }
 
 function test_shutdown() {
