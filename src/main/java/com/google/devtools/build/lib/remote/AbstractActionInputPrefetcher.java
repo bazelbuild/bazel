@@ -970,12 +970,8 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
         continue;
       }
 
-      var metadata = outputMetadataStore.getOutputMetadata(output);
-      if (!canDownloadFile(output.getPath(), metadata)) {
-        continue;
-      }
-
       if (output instanceof TreeArtifact treeOutput) {
+        // The tree may have both local and remote children, so each has to be checked by itself.
         outputMetadataStore
             .getTreeArtifactValue(treeOutput)
             .getChildValues()
@@ -986,7 +982,11 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
                   }
                 });
       } else {
-        if (remoteOutputChecker.shouldDownloadOutput(output, metadata)) {
+        var metadata = outputMetadataStore.getOutputMetadata(output);
+        // An in-memory output is never written to disk.
+        if (canDownloadFile(output.getPath(), metadata)
+            && !metadata.isInMemoryOutput()
+            && remoteOutputChecker.shouldDownloadOutput(output, metadata)) {
           outputsToDownload.add(output);
         }
       }
