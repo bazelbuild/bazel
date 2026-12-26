@@ -80,11 +80,11 @@ public final class BulkTransfers {
               for (var transfer : transfers) {
                 IOException error = null;
                 try {
-                  transfer.get();
+                  // Unlike get(), this doesn't fail if the thread that completed the last transfer
+                  // is interrupted, which is unrelated to the callers waiting for the transfers.
+                  Futures.getDone(transfer);
                 } catch (CancellationException e) {
                   return immediateFailedFuture(new InterruptedException());
-                } catch (InterruptedException e) {
-                  return immediateFailedFuture(e);
                 } catch (ExecutionException e) {
                   var cause = e.getCause();
                   if (cause instanceof InterruptedException) {
