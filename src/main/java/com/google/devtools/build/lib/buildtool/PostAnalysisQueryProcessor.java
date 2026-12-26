@@ -42,6 +42,7 @@ import com.google.devtools.build.lib.query2.engine.QueryUtil.AggregateAllOutputF
 import com.google.devtools.build.lib.query2.engine.TargetLiteral;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.ClientOptions;
+import com.google.devtools.build.lib.runtime.ClientOptions.OptionOverride;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.QueryRuntimeHelper;
 import com.google.devtools.build.lib.runtime.QueryRuntimeHelper.QueryRuntimeHelperException;
@@ -203,6 +204,13 @@ public abstract class PostAnalysisQueryProcessor<T> implements BuildTool.Analysi
         external.add(i);
       }
     }
+    // RcFile::OptionMap iteration order varies across invocations. Within each section,
+    // preserve option order because a later option can override an earlier one.
+    var overrides =
+        client.getOptionsOverrides().stream()
+            .filter(override -> external.contains(override.getRcIndex()))
+            .sorted(Comparator.comparing(OptionOverride::getCommand))
+            .toList();
     // Workers attach per-invocation BES headers, including in inactive rc configs. A
     // header-shaped token can still be the value of another option, such as --define.
     var optionValues =
@@ -210,10 +218,9 @@ public abstract class PostAnalysisQueryProcessor<T> implements BuildTool.Analysi
             .map(ParsedOptionDescription::getUnconvertedValue)
             .collect(toSet());
     var defaults = ImmutableList.<String>builder();
-    for (var override : client.getOptionsOverrides()) {
+    for (var override : overrides) {
       String arg = override.getOption();
-      if (external.contains(override.getRcIndex())
-          && (!arg.startsWith("--bes_header=") || optionValues.contains(arg))) {
+      if (!arg.startsWith("--bes_header=") || optionValues.contains(arg)) {
         defaults.add(override.getCommand(), arg);
       }
     }

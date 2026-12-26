@@ -2393,6 +2393,34 @@ EOF
   assert_not_contains "^# complete$" missing.tsv
 }
 
+function test_hash_receipt_preserves_order_within_worker_rc_sections() {
+  local -r pkg=$FUNCNAME left="$TEST_TMPDIR/left.rc" right="$TEST_TMPDIR/right.rc"
+  mkdir -p "$pkg"
+  echo 'filegroup(name = "root")' > "$pkg/BUILD"
+  echo "//$pkg:root" > "$pkg/roots.txt"
+  local -a query=(
+    cquery "--target_pattern_file=$pkg/roots.txt"
+    --experimental_generate_hashes --experimental_cquery_hash_top_level
+    --experimental_cquery_hash_stream_receipt --noline_terminator_null
+    --invocation_id=11111111-1111-1111-1111-111111111111
+  )
+  # One section per file lets us choose which section the launcher sends first.
+  echo 'build --define=choice=left' > "$left"
+  local section
+  for section in common build; do
+    echo "$section --define=choice=right" > "$right"
+    bazel --bazelrc="$left" --bazelrc="$right" "${query[@]}" > left-first 2> "$TEST_log" \
+      || fail "Expected successful cquery"
+    bazel --bazelrc="$right" --bazelrc="$left" "${query[@]}" > right-first 2> "$TEST_log" \
+      || fail "Expected successful cquery"
+    if [[ "$section" == common ]]; then
+      diff -u left-first right-first || fail "Swapping common and build sections changed the receipt"
+    else
+      assert_not_equals "$(head -n 1 left-first)" "$(head -n 1 right-first)"
+    fi
+  done
+}
+
 function test_hash_receipt_ignores_worker_bes_headers() {
   local -r pkg=$FUNCNAME rc="$TEST_TMPDIR/$FUNCNAME.bazelrc"
   mkdir -p "$pkg"
