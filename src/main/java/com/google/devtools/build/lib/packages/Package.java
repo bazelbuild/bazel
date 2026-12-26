@@ -1866,8 +1866,9 @@ public class Package extends Packageoid {
     /**
      * Returns a list of Starlark files transitively loaded by this package.
      *
-     * <p>If transitive loads are not {@linkplain PackageSettings#precomputeTransitiveLoads
-     * precomputed}, performs a traversal over the load graph to compute them.
+     * <p>Packages with one direct load and no extra loads can reuse the loaded module's list. If no
+     * shared or {@linkplain PackageSettings#precomputeTransitiveLoads precomputed} list is
+     * available, traverses the load graph.
      *
      * <p>If only the count of transitively loaded files is needed, use {@link
      * #countTransitivelyLoadedStarlarkFiles}. For a customized online visitation, use {@link
@@ -1882,28 +1883,32 @@ public class Package extends Packageoid {
 
     @Nullable
     private ImmutableList<Label> getOrComputeTransitivelyLoadedStarlarkFilesInternal() {
-      if (transitiveLoads != null) {
-        return transitiveLoads;
-      } else if (directLoads != null) {
-        return computeTransitiveLoads(directLoads, extraLoads);
-      } else {
-        // Declarations not fully initialized.
-        return null;
+      ImmutableList<Label> shared = getSharedTransitiveLoads();
+      if (shared != null || directLoads == null) {
+        return shared; // Null if declarations are not fully initialized.
       }
+      return computeTransitiveLoads(directLoads, extraLoads);
+    }
+
+    @Nullable
+    private ImmutableList<Label> getSharedTransitiveLoads() {
+      if (directLoads != null && directLoads.size() == 1 && extraLoads.isEmpty()) {
+        return BazelModuleContext.of(directLoads.getFirst()).getOrComputeTransitiveLoads();
+      }
+      return transitiveLoads;
     }
 
     /**
-     * Counts the number Starlark files transitively loaded by this package.
-     *
-     * <p>If transitive loads are not {@linkplain PackageSettings#precomputeTransitiveLoads
-     * precomputed}, performs a traversal over the load graph to count them.
+     * Counts the Starlark files transitively loaded by this package. Uses the same shared or
+     * precomputed list as {@link #getOrComputeTransitivelyLoadedStarlarkFiles} when available.
      *
      * <p>This method can only be used after the Package or PackagePiece has been fully initialized
      * (i.e. after {@link TargetDefinitionContext#finishBuild} has been called).
      */
     public int countTransitivelyLoadedStarlarkFiles() {
-      if (transitiveLoads != null) {
-        return transitiveLoads.size();
+      ImmutableList<Label> shared = getSharedTransitiveLoads();
+      if (shared != null) {
+        return shared.size();
       }
       Set<Label> loads = new HashSet<>();
       visitLoadGraph(loads::add);

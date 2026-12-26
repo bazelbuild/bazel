@@ -2087,8 +2087,10 @@ public class PackageFunctionTest extends BuildViewTestCase {
     scratch.file("p/b.bzl", "load(':c.bzl', 'c'); b = c");
     scratch.file("p/c.bzl", "load(':d.bzl', 'd'); c = d");
     scratch.file("p/d.bzl", "d = 0");
+    scratch.file("p/top.bzl", "load(':a.bzl', 'a'); load(':b.bzl', 'b'); top = a + b");
+    scratch.file("q/BUILD", "load('//p:top.bzl', 'top')");
+    scratch.file("r/BUILD", "load('//p:top.bzl', 'top')");
 
-    // load p
     preparePackageLoading(computationMode, rootDirectory);
     Packageoid p = validPackageoidWithoutErrors("p");
 
@@ -2096,12 +2098,33 @@ public class PackageFunctionTest extends BuildViewTestCase {
         .containsExactly("//p:a.bzl", "//p:b.bzl", "//p:c.bzl", "//p:d.bzl");
     assertThat(p.getDeclarations().countTransitivelyLoadedStarlarkFiles()).isEqualTo(4);
 
+    var singleRoot = validPackageoidWithoutErrors("q").getDeclarations();
+    assertThat(singleRoot.countTransitivelyLoadedStarlarkFiles()).isEqualTo(5);
+    var other = validPackageoidWithoutErrors("r").getDeclarations();
+    ImmutableList<Label> labels = singleRoot.getOrComputeTransitivelyLoadedStarlarkFiles();
+    assertThat(other.getOrComputeTransitivelyLoadedStarlarkFiles()).isSameInstanceAs(labels);
+    assertThat(toStrings(labels))
+        .containsExactly("//p:top.bzl", "//p:a.bzl", "//p:c.bzl", "//p:d.bzl", "//p:b.bzl")
+        .inOrder();
+
+    var withExtras =
+        singleRoot.withExtraLoads(
+            ImmutableList.of(
+                Label.parseCanonicalUnchecked("//p:c.bzl"),
+                Label.parseCanonicalUnchecked("//p:extra.bzl")));
+    assertThat(withExtras.countTransitivelyLoadedStarlarkFiles()).isEqualTo(6);
+    assertThat(toStrings(withExtras.getOrComputeTransitivelyLoadedStarlarkFiles()))
+        .containsExactly(
+            "//p:top.bzl", "//p:a.bzl", "//p:c.bzl", "//p:d.bzl", "//p:b.bzl", "//p:extra.bzl")
+        .inOrder();
+
     // Custom visitation: c.bzl is visited twice, but the second time we don't recurse, so d.bzl is
     // only visited once.
     Multiset<Label> loads = HashMultiset.create();
-    p.getDeclarations().visitLoadGraph(load -> loads.add(load, 1) == 0);
+    singleRoot.visitLoadGraph(load -> loads.add(load, 1) == 0);
     assertThat(toStrings(loads))
-        .containsExactly("//p:a.bzl", "//p:b.bzl", "//p:c.bzl", "//p:c.bzl", "//p:d.bzl");
+        .containsExactly(
+            "//p:top.bzl", "//p:a.bzl", "//p:b.bzl", "//p:c.bzl", "//p:c.bzl", "//p:d.bzl");
   }
 
   private static Stream<String> toStrings(Iterable<Label> labels) {
