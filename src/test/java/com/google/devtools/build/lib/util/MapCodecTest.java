@@ -98,6 +98,17 @@ public final class MapCodecTest {
   }
 
   @Test
+  public void writer_appendToExistingFileWithoutHeader() throws IOException {
+    writeByteContents(testPath, "");
+
+    try (var out = TEST_CODEC.createWriter(testPath, 0x42, /* overwrite= */ false)) {
+      out.writeEntry(0x12345678, 0x87654321);
+    }
+
+    assertByteContents(testPath, "00000000 20071105 00000000 00000042 fe 12345678 01 87654321");
+  }
+
+  @Test
   public void writer_appendToExistingEmptyFile() throws IOException {
     writeByteContents(testPath, "00000000 20071105 00000000 00000042");
 

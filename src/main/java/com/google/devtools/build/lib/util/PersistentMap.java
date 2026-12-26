@@ -185,14 +185,16 @@ public abstract class PersistentMap<K, V> extends ForwardingConcurrentMap<K, V> 
 
   /** Flushes the in-memory journal to disk. */
   public synchronized void flushJournal() {
+    LinkedHashSet<K> keys = Sets.newLinkedHashSetWithExpectedSize(journal.size());
     // Append to a preexisting journal file, which may have been left around after the last save()
     // because shouldKeepJournal() was true.
     try (var journalOut = codec.createWriter(journalFile, version, /* overwrite= */ false)) {
       // Journal may have duplicates, we can ignore them.
-      LinkedHashSet<K> keys = Sets.newLinkedHashSetWithExpectedSize(journal.size());
       journal.drainTo(keys);
       writeEntries(journalOut, keys);
     } catch (IOException e) {
+      // Put the keys back so the next flush can try again.
+      journal.addAll(keys);
       this.deferredIOFailure = e.getMessage() + " during journal append";
     }
   }
@@ -218,7 +220,8 @@ public abstract class PersistentMap<K, V> extends ForwardingConcurrentMap<K, V> 
       if (mapFile.exists()) {
         loadEntries(mapFile);
       }
-      if (journalFile.exists()) {
+      // The journal can be empty if the disk was full or the server died before writing to it.
+      if (journalFile.exists() && journalFile.getFileSize() > 0) {
         try {
           loadEntries(journalFile);
         } catch (IOException e) {

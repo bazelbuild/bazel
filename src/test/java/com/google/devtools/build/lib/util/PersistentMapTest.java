@@ -18,10 +18,14 @@ import static com.google.common.truth.Truth.assertThat;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.testutil.TestThread;
 import com.google.devtools.build.lib.testutil.TestUtils;
+import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import org.junit.Before;
@@ -266,6 +270,55 @@ public final class PersistentMapTest {
     createMap(); // create a new map
     // all three entries are still in the map on disk
     assertThat(map).hasSize(3);
+  }
+
+  @Test
+  public void emptyJournal() throws Exception {
+    map.put("foo", "bar");
+    map.save();
+    // the server got killed right after creating the journal
+    journalFile.getOutputStream().close();
+    createMap(); // create a new map
+    assertThat(map).containsExactly("foo", "bar");
+    // the journal still works after that
+    map.put("baz", "bang");
+    createMap(); // create a new map
+    assertThat(map).containsExactly("foo", "bar", "baz", "bang");
+  }
+
+  @Test
+  public void diskFull() throws Exception {
+    var fs =
+        new InMemoryFileSystem(DigestHashFunction.SHA256) {
+          boolean full = true;
+
+          @Override
+          public synchronized OutputStream getOutputStream(
+              PathFragment path, boolean append, boolean internal) throws IOException {
+            OutputStream out = super.getOutputStream(path, append, internal);
+            if (!full) {
+              return out;
+            }
+            // the file gets created anyway, you just can't write to it
+            return new OutputStream() {
+              @Override
+              public void write(int b) throws IOException {
+                throw new IOException("No space left on device");
+              }
+            };
+          }
+        };
+    mapFile = fs.getPath("/map.txt");
+    journalFile = fs.getPath("/journal.txt");
+    createMap();
+    map.put("foo", "bar");
+    assertThat(journalFile.getFileSize()).isEqualTo(0);
+    // now there's space again
+    fs.full = false;
+    map.put("baz", "bang");
+    createMap(); // create a new map
+    // the first entry is still there
+    assertThat(map).containsExactly("foo", "bar", "baz", "bang");
   }
 
   @Test
