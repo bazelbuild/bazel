@@ -1143,7 +1143,8 @@ public final class ActionCacheCheckerTest {
   }
 
   @Test
-  public void saveOutputMetadata_treeMetadata_remoteFileMetadataLoaded() throws Exception {
+  public void saveOutputMetadata_treeMetadata_remoteFileMetadataLoaded(
+      @TestParameter boolean hasResolvedPath) throws Exception {
     cacheChecker = createActionCacheChecker(/*storeOutputMetadata=*/ true);
     TreeArtifact output =
         createTreeArtifactWithGeneratingAction(artifactRoot, PathFragment.create("bin/dummy"));
@@ -1151,6 +1152,10 @@ public final class ActionCacheCheckerTest {
         ImmutableMap.of(
             "file1", createRemoteMetadata("content1"),
             "file2", createRemoteMetadata("content2"));
+    Optional<PathFragment> resolvedPath =
+        hasResolvedPath
+            ? Optional.of(execRoot.getRelative("some/path").asFragment())
+            : Optional.empty();
     Action action =
         new InjectOutputTreeMetadataAction(
             output,
@@ -1158,7 +1163,7 @@ public final class ActionCacheCheckerTest {
                 output,
                 children,
                 /* archivedArtifactValue= */ Optional.empty(),
-                /* resolvedPath= */ Optional.empty()));
+                resolvedPath));
     FakeInputMetadataHandler metadataHandler = new FakeInputMetadataHandler();
 
     runAction(action);
@@ -1180,7 +1185,7 @@ public final class ActionCacheCheckerTest {
             output,
             children,
             /* archivedArtifactValue= */ Optional.empty(),
-            /* resolvedPath= */ Optional.empty());
+            resolvedPath);
     assertThat(token).isNull();
     assertThat(output.getPath().exists()).isFalse();
     ActionCache.Entry entry = cache.get(output.getExecPath());
@@ -1188,6 +1193,50 @@ public final class ActionCacheCheckerTest {
     assertThat(entry.getOutputTree(output))
         .isEqualTo(SerializableTreeArtifactValue.create(expectedMetadata));
     assertThat(metadataHandler.getTreeArtifactValue(output)).isEqualTo(expectedMetadata);
+  }
+
+  @Test
+  public void saveOutputMetadata_treeMetadata_localDirectoryOverridesResolvedPath()
+      throws Exception {
+    cacheChecker = createActionCacheChecker(/*storeOutputMetadata=*/ true);
+    TreeArtifact output =
+        createTreeArtifactWithGeneratingAction(artifactRoot, PathFragment.create("bin/dummy"));
+    ImmutableMap<String, FileArtifactValue> children =
+        ImmutableMap.of(
+            "file1", createRemoteMetadata("content1"),
+            "file2", createRemoteMetadata("content2"));
+    Action action =
+        new InjectOutputTreeMetadataAction(
+            output,
+            createTreeMetadata(
+                output,
+                children,
+                /* archivedArtifactValue= */ Optional.empty(),
+                Optional.of(execRoot.getRelative("some/path").asFragment())));
+    FakeInputMetadataHandler metadataHandler = new FakeInputMetadataHandler();
+
+    runAction(action);
+    writeContentAsLatin1(output.getPath().getRelative("file1"), "content1");
+    Token token =
+        cacheChecker.getTokenIfNeedToExecute(
+            action,
+            /* resolvedCacheArtifacts= */ null,
+            /* clientEnv= */ ImmutableMap.of(),
+            OutputPermissions.READONLY,
+            /* handler= */ null,
+            metadataHandler,
+            metadataHandler,
+            /* actionExecutionSalt= */ "",
+            OutputChecker.TRUST_ALL,
+            /* useArchivedTreeArtifacts= */ false);
+
+    assertThat(token).isNull();
+    TreeArtifactValue metadata = metadataHandler.getTreeArtifactValue(output);
+    assertThat(metadata.getChildren())
+        .containsExactly(
+            Artifact.TreeFileArtifact.createTreeOutput(output, "file1"),
+            Artifact.TreeFileArtifact.createTreeOutput(output, "file2"));
+    assertThat(metadata.getResolvedPath()).isEmpty();
   }
 
   @Test

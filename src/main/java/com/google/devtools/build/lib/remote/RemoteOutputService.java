@@ -179,6 +179,14 @@ public class RemoteOutputService implements OutputService {
   }
 
   @Override
+  public void finalizeActionCacheHit(Action action, OutputMetadataStore outputMetadataStore)
+      throws IOException, LostInputsExecException, InterruptedException {
+    if (actionInputFetcher != null) {
+      actionInputFetcher.finalizeAction(action, outputMetadataStore);
+    }
+  }
+
+  @Override
   public boolean shouldStoreRemoteOutputMetadataInActionCache() {
     return true;
   }
