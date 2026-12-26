@@ -3493,6 +3493,12 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       throws InterruptedException, TargetParsingException {
     Stopwatch timer = Stopwatch.createStarted();
     eventHandler.post(new LoadingPhaseStartedEvent(getPackageProgressReceiver()));
+    // Each completing child checks its parent key. Using the graph's instance avoids comparing
+    // the full pattern list for each child.
+    InMemoryNodeEntry entry = memoizingEvaluator.getInMemoryGraph().getIfPresent(key);
+    if (entry != null) {
+      key = entry.getKey();
+    }
     EvaluationResult<TargetPatternPhaseValue> evalResult =
         evaluate(ImmutableList.of(key), keepGoing, threadCount, eventHandler);
     tryThrowTargetParsingException(eventHandler, targetPatterns, key, evalResult);
