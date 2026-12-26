@@ -505,6 +505,86 @@ public final class PatchUtilTest {
   }
 
   @Test
+  public void testBinaryPatchIsNotSupported() throws IOException {
+    Path logo = scratch.file("/root/my logo.png", "old");
+    ImmutableList<ImmutableList<String>> entries =
+        ImmutableList.of(
+            ImmutableList.of(
+                "index bdc955b..8835708 100644",
+                "GIT binary patch",
+                "literal 2",
+                "JcmZQz00961",
+                "",
+                "literal 2",
+                "JcmZQz00961"),
+            ImmutableList.of(
+                "index bdc955b..8835708 100644",
+                "Binary files a/my logo.png and b/my logo.png differ"),
+            ImmutableList.of(
+                "deleted file mode 100644", "Binary files a/my logo.png and /dev/null differ"));
+    for (ImmutableList<String> entry : entries) {
+      Path patchFile =
+          scratch.overwriteFile(
+              "/root/patchfile",
+              ImmutableList.<String>builder()
+                  .add("diff --git a/my logo.png b/my logo.png")
+                  .addAll(entry)
+                  .build());
+      PatchFailedException expected =
+          assertThrows(PatchFailedException.class, () -> PatchUtil.apply(patchFile, 1, root));
+      assertThat(expected)
+          .hasMessageThat()
+          .contains("Cannot patch my logo.png at line 3, binary patches are not supported.");
+      assertThat(FileSystemUtils.readLines(logo, UTF_8)).containsExactly("old");
+    }
+  }
+
+  @Test
+  public void testCopyIsNotSupported() throws IOException {
+    scratch.file("/root/foo bar", "line one");
+    // Created with `git diff --find-copies-harder`.
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/foo bar b/baz",
+            "similarity index 100%",
+            "copy from foo bar",
+            "copy to baz");
+    PatchFailedException expected =
+        assertThrows(PatchFailedException.class, () -> PatchUtil.apply(patchFile, 1, root));
+    assertThat(expected)
+        .hasMessageThat()
+        .contains("Cannot create baz at line 4, copying a file is not supported.");
+  }
+
+  @Test
+  public void testApplyToSingleFileSkipsUnsupportedEntriesOfOtherFiles()
+      throws IOException, PatchFailedException {
+    Path moduleFile = scratch.file("/root/MODULE.bazel", "module()");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/foo b/bar",
+            "similarity index 100%",
+            "copy from foo",
+            "copy to bar",
+            "diff --git a/logo.png b/logo.png",
+            "index bdc955b..8835708 100644",
+            "Binary files a/logo.png and b/logo.png differ",
+            "diff --git a/MODULE.bazel b/MODULE.bazel",
+            "index 5626abf..814f4a4 100644",
+            "--- a/MODULE.bazel",
+            "+++ b/MODULE.bazel",
+            "@@ -1 +1,2 @@",
+            " module()",
+            "+# patched");
+    PatchUtil.applyToSingleFile(patchFile, 1, root, moduleFile);
+    assertThat(FileSystemUtils.readLines(moduleFile, UTF_8))
+        .containsExactly("module()", "# patched")
+        .inOrder();
+  }
+
+  @Test
   public void testApplyToSingleFileSkipsDeletionOfOtherFile()
       throws IOException, PatchFailedException {
     Path moduleFile = scratch.file("/root/MODULE.bazel", "module()");

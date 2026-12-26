@@ -103,6 +103,8 @@ public class PatchUtil {
     NEW_MODE,
     NEW_FILE_MODE,
     DELETED_FILE_MODE,
+    COPY_TO,
+    BINARY_PATCH,
     OTHER_GIT_LINE,
     CHUNK_NO_NEWLINE,
     UNKNOWN
@@ -113,7 +115,6 @@ public class PatchUtil {
     "new mode ",
     "new file mode ",
     "copy from ",
-    "copy to ",
     "rename old ",
     "rename new ",
     "similarity index ",
@@ -162,6 +163,13 @@ public class PatchUtil {
         }
         if (line.startsWith("deleted file mode ")) {
           return LineType.DELETED_FILE_MODE;
+        }
+        if (line.startsWith("copy to ")) {
+          return LineType.COPY_TO;
+        }
+        if (line.equals("GIT binary patch")
+            || (line.startsWith("Binary files ") && line.endsWith(" differ"))) {
+          return LineType.BINARY_PATCH;
         }
         for (String prefix : GIT_LINE_PREFIXES) {
           if (line.startsWith(prefix)) {
@@ -409,8 +417,8 @@ public class PatchUtil {
     return ImmutableList.of();
   }
 
-  /** Extract the file path from a line starting with "rename from " or "rename to ". */
-  private static String extractRenamePath(String line, String linePrefix, int strip, int loc)
+  /** Extract the file path from a line starting with "rename from ", "rename to " or "copy to ". */
+  private static String extractUnprefixedPath(String line, String linePrefix, int strip, int loc)
       throws PatchFailedException {
     // Unlike in the other lines, the path has no "a/" or "b/" prefix here.
     String path =
@@ -833,14 +841,14 @@ public class PatchUtil {
           hasRenameFrom = true;
           renameFrom = line.substring("rename from ".length());
           if (oldFileStr == null) {
-            oldFileStr = extractRenamePath(line, "rename from ", strip, i + 1);
+            oldFileStr = extractUnprefixedPath(line, "rename from ", strip, i + 1);
             oldFile = getFilePath(oldFileStr, outputDirectory, i + 1);
           }
         }
         case RENAME_TO -> {
           hasRenameTo = true;
           if (newFileStr == null) {
-            newFileStr = extractRenamePath(line, "rename to ", strip, i + 1);
+            newFileStr = extractUnprefixedPath(line, "rename to ", strip, i + 1);
             newFile = getFilePath(newFileStr, outputDirectory, i + 1);
           }
           if (hasRenameFrom) {
@@ -857,6 +865,31 @@ public class PatchUtil {
               newFileStr = Strings.emptyToNull(stripPath(paths.get(1), strip));
               newFile = getFilePath(newFileStr, outputDirectory, i + 1);
             }
+          }
+        }
+        case COPY_TO -> {
+          if (newFileStr == null) {
+            newFileStr = extractUnprefixedPath(line, "copy to ", strip, i + 1);
+            newFile = getFilePath(newFileStr, outputDirectory, i + 1);
+          }
+          if (singleFile == null || singleFile.equals(newFile)) {
+            throw new PatchFailedException(
+                String.format(
+                    "Cannot create %s at line %d, copying a file is not supported.",
+                    newFileStr, i + 1));
+          }
+        }
+        case BINARY_PATCH -> {
+          if (singleFile == null || singleFile.equals(newFile)) {
+            String fileStr = newFileStr != null ? newFileStr : oldFileStr;
+            if (fileStr == null) {
+              // The git header is ambiguous, but it still tells the user which file is meant.
+              fileStr = patchFileLines.get(gitHeaderLocation - 1);
+            }
+            throw new PatchFailedException(
+                String.format(
+                    "Cannot patch %s at line %d, binary patches are not supported.",
+                    fileStr, i + 1));
           }
         }
         case OTHER_GIT_LINE, GIT_HEADER, UNKNOWN -> {}
