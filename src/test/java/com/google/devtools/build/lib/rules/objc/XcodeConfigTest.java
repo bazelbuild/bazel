@@ -1545,6 +1545,22 @@ public class XcodeConfigTest extends BuildViewTestCase {
   }
 
   @Test
+  public void testXcodeWithExtensionOmitsRequirementsByDefault() throws Exception {
+    new BuildFileBuilder()
+        .addRemoteVersion("version0", "0.0", true, "0.0-unstable")
+        .addLocalVersion("version84", "8.4", true)
+        .write(scratch, "xcode/BUILD");
+    useConfiguration("--xcode_version=0.0-unstable");
+    getConfiguredTarget("//xcode:foo");
+
+    assertAvailability("remote");
+    assertDoesNotHaveRequirements(
+        ImmutableList.of(
+            ExecutionRequirements.REQUIRES_XCODE + ":0.0",
+            ExecutionRequirements.REQUIRES_XCODE_LABEL + ":unstable"));
+  }
+
+  @Test
   public void testXcodeVersionWithExtensionMatchingRemoteAndLocal() throws Exception {
     new BuildFileBuilder()
         .addRemoteVersion("version0.x", "0.0", true, "0.0-unstable")
