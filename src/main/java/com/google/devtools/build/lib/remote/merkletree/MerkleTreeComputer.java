@@ -356,9 +356,7 @@ public final class MerkleTreeComputer {
         outputDirectories != null
             ? spawn.getInputFiles().plus(outputDirectories)
             : spawn.getInputFiles();
-    var metadata =
-        TracingMetadataUtils.buildMetadata(
-            buildRequestId, commandId, "subtree", spawn.getResourceOwner());
+    var metadata = TracingMetadataUtils.buildMetadata(buildRequestId, commandId, "subtree", spawn);
     var remoteActionExecutionContext =
         RemoteActionExecutionContext.create(
             spawn,
