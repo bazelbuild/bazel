@@ -28,8 +28,8 @@ import com.google.common.collect.Iterators;
 import com.google.devtools.common.options.OptionPriority.PriorityCategory;
 import com.google.devtools.common.options.OptionValueDescription.ExpansionBundle;
 import com.google.devtools.common.options.OptionsParser.ArgAndFallbackData;
+import com.google.devtools.common.options.OptionsParser.OptionConsumer;
 import com.google.devtools.common.options.OptionsParser.OptionDescription;
-import com.google.devtools.common.options.OptionsParser.RawArgumentConsumer;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.Keep;
 import java.lang.reflect.Constructor;
@@ -419,14 +419,15 @@ class OptionsParserImpl {
     while (optionsIterator.hasNext()) {
       String unparsedFlagExpression = optionsIterator.next();
       identifyOptionAndPossibleArgument(
-              new ArgAndFallbackData(unparsedFlagExpression, /* fallbackData= */ null),
+              /* explicitArg= */ null,
               unparsedFlagExpression,
               optionsIterator,
               nextOptionPriority,
               o -> source,
               implicitDependent,
               expandedFrom,
-              /* rawArgumentConsumer= */ null)
+              /* fallbackData= */ null,
+              /* optionConsumer= */ null)
           .parsedOptionDescription
           .ifPresent(builder::add);
       nextOptionPriority = OptionPriority.nextOptionPriority(nextOptionPriority);
@@ -462,7 +463,7 @@ class OptionsParserImpl {
       PriorityCategory priorityCat,
       Function<OptionDefinition, String> sourceFunction,
       List<ArgAndFallbackData> args,
-      @Nullable RawArgumentConsumer rawArgumentConsumer)
+      @Nullable OptionConsumer optionConsumer)
       throws OptionsParsingException {
     OptionsParserImplResult optionsParserImplResult =
         parse(
@@ -471,7 +472,7 @@ class OptionsParserImpl {
             null,
             null,
             args,
-            rawArgumentConsumer);
+            optionConsumer);
     nextPriorityPerPriorityCategory.put(priorityCat, optionsParserImplResult.nextPriority);
     return optionsParserImplResult;
   }
@@ -490,12 +491,13 @@ class OptionsParserImpl {
       ParsedOptionDescription implicitDependent,
       ParsedOptionDescription expandedFrom,
       List<ArgAndFallbackData> args,
-      @Nullable RawArgumentConsumer rawArgumentConsumer)
+      @Nullable OptionConsumer optionConsumer)
       throws OptionsParsingException {
     List<String> unparsedArgs = new ArrayList<>();
     List<String> unparsedPostDoubleDashArgs = new ArrayList<>();
     List<String> ignoredArgs = new ArrayList<>();
 
+    boolean topLevel = expandedFrom == null && implicitDependent == null;
     Iterator<ArgAndFallbackData> argsAndFallbackDataIterator = args.iterator();
     Iterator<String> argsIterator = Iterators.transform(argsAndFallbackDataIterator, a -> a.arg);
     while (argsAndFallbackDataIterator.hasNext()) {
@@ -504,8 +506,8 @@ class OptionsParserImpl {
       @Nullable OptionsData fallbackData = argAndFallbackData.fallbackData;
 
       if (!arg.startsWith("-")) {
-        if (rawArgumentConsumer != null) {
-          rawArgumentConsumer.accept(arg, null);
+        if (optionConsumer != null) {
+          optionConsumer.acceptResidue(arg, /* afterDoubleDash= */ false);
         }
         unparsedArgs.add(arg);
         continue; // not an option arg
@@ -526,19 +528,17 @@ class OptionsParserImpl {
       arg = swapShorthandAlias(arg);
 
       if (arg.equals("--")) { // "--" means all remaining args aren't options
-        if (rawArgumentConsumer != null) {
-          rawArgumentConsumer.accept(argAndFallbackData.arg, null);
-        }
         while (argsIterator.hasNext()) {
           String residue = argsIterator.next();
-          if (rawArgumentConsumer != null) {
-            rawArgumentConsumer.accept(residue, null);
+          if (optionConsumer != null) {
+            optionConsumer.acceptResidue(residue, /* afterDoubleDash= */ true);
           }
           unparsedPostDoubleDashArgs.add(residue);
         }
         break;
       }
 
+      String explicitArg = topLevel ? argAndFallbackData.arg : null;
       Optional<ParsedOptionDescription> parsedOption;
       if (containsSkippedPrefix(arg)) {
         // Parse the skipped arg into a synthetic allowMultiple option to preserve its order
@@ -557,25 +557,26 @@ class OptionsParserImpl {
                         implicitDependent,
                         expandedFrom),
                     conversionContext));
-        if (rawArgumentConsumer != null) {
-          rawArgumentConsumer.accept(argAndFallbackData.arg, skippedArgsDefinition);
+        if (optionConsumer != null) {
+          optionConsumer.accept(priority, /* nativeDefinition= */ null, arg, explicitArg);
         }
       } else {
         ParsedOptionDescriptionOrIgnoredArgs result =
             identifyOptionAndPossibleArgument(
-                argAndFallbackData,
+                explicitArg,
                 arg,
                 argsIterator,
                 priority,
                 sourceFunction,
                 implicitDependent,
                 expandedFrom,
-                rawArgumentConsumer);
+                fallbackData,
+                optionConsumer);
         result.ignoredArgs.ifPresent(ignoredArgs::add);
         parsedOption = result.parsedOptionDescription;
       }
       if (parsedOption.isPresent()) {
-        handleNewParsedOption(parsedOption.get(), fallbackData);
+        handleNewParsedOption(parsedOption.get(), fallbackData, optionConsumer);
       }
       priority = OptionPriority.nextOptionPriority(priority);
     }
@@ -626,7 +627,7 @@ class OptionsParserImpl {
       ParsedOptionDescription optionToExpand,
       Function<OptionDefinition, String> sourceFunction,
       List<ArgAndFallbackData> args,
-      @Nullable RawArgumentConsumer rawArgumentConsumer)
+      @Nullable OptionConsumer optionConsumer)
       throws OptionsParsingException {
     return parse(
         OptionPriority.getChildPriority(optionToExpand.getPriority()),
@@ -634,7 +635,7 @@ class OptionsParserImpl {
         null,
         optionToExpand,
         args,
-        rawArgumentConsumer);
+        optionConsumer);
   }
 
   /**
@@ -676,7 +677,9 @@ class OptionsParserImpl {
 
   /** Takes care of tracking the parsed option's value in relation to other options. */
   private void handleNewParsedOption(
-      ParsedOptionDescription parsedOption, @Nullable OptionsData fallbackData)
+      ParsedOptionDescription parsedOption,
+      @Nullable OptionsData fallbackData,
+      @Nullable OptionConsumer optionConsumer)
       throws OptionsParsingException {
     OptionDefinition optionDefinition = parsedOption.getOptionDefinition();
     ExpansionBundle expansionBundle = setOptionValue(parsedOption);
@@ -690,7 +693,7 @@ class OptionsParserImpl {
               optionDefinition.hasImplicitRequirements() ? parsedOption : null,
               optionDefinition.isExpansionOption() ? parsedOption : null,
               ArgAndFallbackData.wrapWithFallbackData(expansionBundle.expansionArgs, fallbackData),
-              /* rawArgumentConsumer= */ null);
+              optionConsumer);
       if (!optionsParserImplResult.getResidue().isEmpty()) {
 
         // Throw an assertion here, because this indicates an error in the definition of this
@@ -762,14 +765,15 @@ class OptionsParserImpl {
    * ParsedOptionDescription}, but the ignored arguments is returned.
    */
   private ParsedOptionDescriptionOrIgnoredArgs identifyOptionAndPossibleArgument(
-      ArgAndFallbackData raw,
+      @Nullable String explicitArg,
       String arg,
       Iterator<String> nextArgs,
       OptionPriority priority,
       Function<OptionDefinition, String> sourceFunction,
       ParsedOptionDescription implicitDependent,
       ParsedOptionDescription expandedFrom,
-      @Nullable RawArgumentConsumer rawArgumentConsumer)
+      @Nullable OptionsData fallbackData,
+      @Nullable OptionConsumer optionConsumer)
       throws OptionsParsingException {
 
     // Store the way this option was parsed on the command line.
@@ -779,7 +783,6 @@ class OptionsParserImpl {
     OptionLookupResult lookupResult;
     boolean booleanValue = true;
     String parsedOptionName = "";
-    OptionsData fallbackData = raw.fallbackData;
 
     if (arg.length() == 2) { // -l  (may be nullary or unary)
       lookupResult = getWithFallback(OptionsData::getFieldForAbbrev, arg.charAt(1), fallbackData);
@@ -827,8 +830,8 @@ class OptionsParserImpl {
     // Do not recognize internal options, which are treated as if they did not exist.
     if (lookupResult == null || shouldIgnoreOption(lookupResult.definition)) {
       if (isFirstRoundOfParsing) {
-        if (rawArgumentConsumer != null) {
-          rawArgumentConsumer.accept(raw.arg, null);
+        if (optionConsumer != null) {
+          optionConsumer.accept(priority, /* nativeDefinition= */ null, arg, explicitArg);
         }
         return new ParsedOptionDescriptionOrIgnoredArgs(Optional.empty(), Optional.of(arg));
       }
@@ -842,9 +845,6 @@ class OptionsParserImpl {
       throw new UnrecognizedOptionException(arg, suggestion);
     }
 
-    if (rawArgumentConsumer != null) {
-      rawArgumentConsumer.accept(raw.arg, lookupResult.definition);
-    }
     if (unconvertedValue == null) {
       // Special-case boolean to supply value based on presence of "no" prefix.
       if (lookupResult.definition.usesBooleanValueSyntax()) {
@@ -854,15 +854,15 @@ class OptionsParserImpl {
       } else if (nextArgs.hasNext()) {
         // "--flag value" form
         unconvertedValue = nextArgs.next();
-        if (rawArgumentConsumer != null) {
-          rawArgumentConsumer.accept(unconvertedValue, lookupResult.definition);
-        }
         commandLineForm.append(" ").append(unconvertedValue);
       } else {
         throw new OptionsParsingException("Expected value after " + arg);
       }
     }
 
+    if (optionConsumer != null) {
+      optionConsumer.accept(priority, lookupResult.definition, unconvertedValue, explicitArg);
+    }
     if (lookupResult.fromFallback) {
       // The option was not found on the current command, but is a valid option for some other
       // command. Ignore it.

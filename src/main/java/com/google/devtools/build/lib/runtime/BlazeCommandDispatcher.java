@@ -78,6 +78,7 @@ import com.google.devtools.common.options.OpaqueOptionsData;
 import com.google.devtools.common.options.OptionAndRawValue;
 import com.google.devtools.common.options.OptionPriority.PriorityCategory;
 import com.google.devtools.common.options.OptionsParser;
+import com.google.devtools.common.options.OptionsParsingException;
 import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.devtools.common.options.TriState;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -90,6 +91,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -697,18 +699,11 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
             Profiler.instance().profile(ProfilerTask.BZLMOD, "compute main repo mapping")) {
           RepositoryMapping mainRepoMapping =
               env.getSkyframeExecutor().getMainRepoMapping(reporter);
-          optionsParser = optionsParser.toBuilder().withConversionContext(mainRepoMapping).build();
-          // Collect MODULE.bazel flag_alias(name = "foo", starlark_flag = "//bar") entries, so when
-          // builds set "--foo=1", that maps to "--//bar=1". Inject this as an implicit
-          // "--flag_alias=foo=//bar" flag. This is because select()s and configuration transitions
-          // really on that flag (CoreOptions.getCommandLineFlagAliases()) to properly handle
-          // aliases.
-          optionsParser.parse(
-              PriorityCategory.RC_FILE,
-              "module resolution",
-              env.getSkyframeExecutor().getFlagAliases(reporter).entrySet().stream()
-                  .map(e -> String.format("--flag_alias=%s=%s", e.getKey(), e.getValue()))
-                  .collect(toImmutableList()));
+          optionsParser =
+              newFinalOptionsParser(
+                  optionsParser,
+                  mainRepoMapping,
+                  env.getSkyframeExecutor().getFlagAliases(reporter));
         } catch (InterruptedException e) {
           Thread.currentThread().interrupt();
           String message = "command interrupted while computing main repo mapping";
@@ -766,7 +761,18 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
         }
       }
       options = optionHandler.getOptionsResult();
-      env.setQueryRcOptionsDigest(optionHandler.finishQueryRcOptionsDigest());
+      if (optionHandler.generatesQueryHashes()) {
+        var queryHandler = optionHandler;
+        env.setQueryRcDigestResolver(
+            repoMapping -> {
+              var moduleAliases = env.getSkyframeExecutor().getFlagAliases(env.getReporter());
+              return queryHandler.computeQueryRcDigest(
+                  (projectedCommand, firstPass) ->
+                      firstPass == null
+                          ? createOptionsParser(projectedCommand)
+                          : newFinalOptionsParser(firstPass, repoMapping, moduleAliases));
+            });
+      }
 
       boolean includeResidueInRunBepEvent =
           env.getOptions().getOptions(BuildEventProtocolOptions.class) != null
@@ -1032,6 +1038,20 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
             .withAliasFlag(CoreOptionConverters.BLAZE_ALIASING_FLAG)
             .isFirstRoundOfParsing(annotation.buildPhase().analyzes() && hasModuleDotBazel)
             .build();
+    return parser;
+  }
+
+  /** Carries forward first-pass aliases and adds the aliases declared in MODULE.bazel files. */
+  private static OptionsParser newFinalOptionsParser(
+      OptionsParser firstPass, RepositoryMapping repoMapping, Map<String, String> moduleAliases)
+      throws OptionsParsingException {
+    var parser = firstPass.toBuilder().withConversionContext(repoMapping).build();
+    parser.parse(
+        PriorityCategory.RC_FILE,
+        "module resolution",
+        moduleAliases.entrySet().stream()
+            .map(e -> String.format("--flag_alias=%s=%s", e.getKey(), e.getValue()))
+            .collect(toImmutableList()));
     return parser;
   }
 

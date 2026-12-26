@@ -19,7 +19,6 @@ import com.google.common.collect.Iterables;
 import com.google.common.collect.ListMultimap;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
-import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.common.options.OpaqueOptionsData;
 import com.google.devtools.common.options.OptionDefinition;
@@ -34,6 +33,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
@@ -99,11 +99,11 @@ final class ConfigExpander {
       Consumer<String> rcFileNotesConsumer,
       OptionsParser optionsParser,
       @Nullable OpaqueOptionsData fallbackData,
-      @Nullable Fingerprint queryRcOptions)
+      @Nullable QueryRcDigest queryRcDigest)
       throws OptionsParsingException {
     // Tracks whether the expansion of an option added to the values accumulated by the parser.
     Map<ParsedOptionDescription, Boolean> expansionAccumulatedValues = new HashMap<>();
-    var digest = queryRcOptions == null ? null : new ConfigExpansionDigest(queryRcOptions);
+    ConfigNames configNames = queryRcDigest == null ? null : queryRcDigest.configNames;
 
     OptionValueDescription configValueDescription =
         optionsParser.getOptionValueDescription("config");
@@ -124,17 +124,15 @@ final class ConfigExpander {
                 commandsToParse,
                 configValueToExpand,
                 rcFileNotesConsumer,
-                fallbackData);
+                fallbackData,
+                configNames);
         int unparsedArgs = countUnparsedArgs(optionsParser);
         var ignoredArgs =
             optionsParser.parseArgsAsExpansionOfOption(
                 configInstance,
                 String.format("expanded from --config=%s", configValueToExpand),
                 expansion,
-                digest);
-        if (digest != null) {
-          digest.finishExpansion();
-        }
+                queryRcDigest);
         expansionAccumulatedValues.put(
             configInstance, countUnparsedArgs(optionsParser) > unparsedArgs);
         if (!ignoredArgs.isEmpty()) {
@@ -157,16 +155,17 @@ final class ConfigExpander {
               commandsToParse,
               getPlatformName(),
               rcFileNotesConsumer,
-              fallbackData);
+              fallbackData,
+              configNames);
       ParsedOptionDescription optionToExpand =
           Iterables.getOnlyElement(enablePlatformSpecificConfigDescription.getCanonicalInstances());
       int unparsedArgs = countUnparsedArgs(optionsParser);
       var ignoredArgs =
           optionsParser.parseArgsAsExpansionOfOption(
-              optionToExpand, "enabled by --enable_platform_specific_config", expansion, digest);
-      if (digest != null) {
-        digest.finishPlatformExpansion(optionToExpand, expansionAccumulatedValues.keySet());
-      }
+              optionToExpand,
+              "enabled by --enable_platform_specific_config",
+              expansion,
+              queryRcDigest);
       expansionAccumulatedValues.put(
           optionToExpand, countUnparsedArgs(optionsParser) > unparsedArgs);
       if (!ignoredArgs.isEmpty()) {
@@ -223,43 +222,47 @@ final class ConfigExpander {
     }
   }
 
-  private static final class ConfigExpansionDigest implements OptionsParser.RawArgumentConsumer {
-    private final Fingerprint digest;
-    private final List<String> args = new ArrayList<>();
+  /**
+   * Tracks config names across the independent rc expansions for a query hash. For example, {@code
+   * --config=ci} may expand only for test. Call {@link #validate()} after the last command to check
+   * that at least one command expanded each requested name.
+   */
+  static final class ConfigNames {
+    private final Set<String> expanded = new HashSet<>();
+    private final LinkedHashSet<String> unresolved = new LinkedHashSet<>();
 
-    ConfigExpansionDigest(Fingerprint digest) {
-      this.digest = digest;
-    }
-
-    @Override
-    public void accept(String arg, @Nullable OptionDefinition definition) {
-      if (BlazeOptionHandler.includeInQueryRcDigest(definition)) {
-        args.add(arg);
+    private void record(String name, boolean foundDefinition, Set<String> sections)
+        throws OptionsParsingException {
+      if (foundDefinition) {
+        expanded.add(name);
+        unresolved.remove(name);
+      } else if (!expanded.contains(name)) {
+        // Report a typo immediately if there is no earlier unresolved name to report first.
+        if (unresolved.isEmpty()
+            && !sections.contains("query:" + name)
+            && !sections.contains("build:" + name)
+            && !sections.contains("test:" + name)) {
+          throw undefinedConfig(name);
+        }
+        unresolved.add(name);
       }
     }
 
-    void finishExpansion() {
-      digest.addString("config").addInt(args.size());
-      for (String arg : args) {
-        digest.addString(arg);
-      }
-      args.clear();
+    Optional<OptionsParsingException> firstUndefined() {
+      return unresolved.stream().findFirst().map(ConfigExpander::undefinedConfig);
     }
 
-    void finishPlatformExpansion(
-        ParsedOptionDescription enablePlatformConfig, Set<ParsedOptionDescription> configs) {
-      if (args.isEmpty()) {
-        // Adding a platform section containing only backend flags leaves the digest unchanged.
-        return;
+    void validate() throws OptionsParsingException {
+      var error = firstUndefined();
+      if (error.isPresent()) {
+        throw error.get();
       }
-      long precedingConfigs =
-          configs.stream()
-              .filter(
-                  config -> config.getPriority().compareTo(enablePlatformConfig.getPriority()) < 0)
-              .count();
-      digest.addString("platform-config").addLong(precedingConfigs);
-      finishExpansion();
     }
+  }
+
+  private static OptionsParsingException undefinedConfig(String name) {
+    return new OptionsParsingException(
+        "Config value '" + name + "' is not defined in any .rc file");
   }
 
   /**
@@ -290,7 +293,8 @@ final class ConfigExpander {
       List<String> commandsToParse,
       String configToExpand,
       Consumer<String> rcFileNotesConsumer,
-      @Nullable OpaqueOptionsData fallbackData)
+      @Nullable OpaqueOptionsData fallbackData,
+      @Nullable ConfigNames configNames)
       throws OptionsParsingException {
     LinkedHashSet<String> configAncestorSet = new LinkedHashSet<>();
     configAncestorSet.add(configToExpand);
@@ -303,7 +307,8 @@ final class ConfigExpander {
             configToExpand,
             longestChain,
             rcFileNotesConsumer,
-            fallbackData);
+            fallbackData,
+            configNames);
 
     // In order to prevent warning about a long chain of 13 configs at the 10, 11, 12, and 13
     // point, we identify the longest chain for this 'high-level' --config found and only warn
@@ -337,7 +342,8 @@ final class ConfigExpander {
       String configToExpand,
       List<String> longestChain,
       Consumer<String> rcFileNotesConsumer,
-      @Nullable OpaqueOptionsData fallbackData)
+      @Nullable OpaqueOptionsData fallbackData,
+      @Nullable ConfigNames configNames)
       throws OptionsParsingException {
     List<ArgAndFallbackData> expansion = new ArrayList<>();
     boolean foundDefinition = false;
@@ -397,15 +403,17 @@ final class ConfigExpander {
                     newConfigValue,
                     longestChain,
                     rcFileNotesConsumer,
-                    fallbackData));
+                    fallbackData,
+                    configNames));
           }
         }
       }
     }
 
-    if (!foundDefinition) {
-      throw new OptionsParsingException(
-          "Config value '" + configToExpand + "' is not defined in any .rc file");
+    if (configNames != null) {
+      configNames.record(configToExpand, foundDefinition, commandToRcArgs.keySet());
+    } else if (!foundDefinition) {
+      throw undefinedConfig(configToExpand);
     }
     return expansion;
   }

@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.runtime;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -31,6 +32,7 @@ import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.Target;
+import com.google.devtools.build.lib.query2.query.output.QueryOptions;
 import com.google.devtools.build.lib.runtime.ConfigFlagDefinitions.ConfigDefinition;
 import com.google.devtools.build.lib.runtime.StarlarkOptionsParser.BuildSettingLoader;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.ConfigPolicy;
@@ -59,7 +61,7 @@ import com.google.devtools.common.options.OptionMetadataTag;
 import com.google.devtools.common.options.OptionPriority.PriorityCategory;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsParser;
-import com.google.devtools.common.options.OptionsParser.RawArgumentConsumer;
+import com.google.devtools.common.options.OptionsParser.OptionConsumer;
 import com.google.devtools.common.options.OptionsParsingException;
 import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.devtools.common.options.UnrecognizedOptionException;
@@ -109,11 +111,6 @@ public final class BlazeOptionHandler {
   private static final ImmutableSet<String> BUILD_COMMAND_ANCESTORS =
       ImmutableSet.of("build", COMMON_PSEUDO_COMMAND, ALWAYS_PSEUDO_COMMAND);
 
-  // Backend selection and authentication do not describe the build configuration. Keep their
-  // options out of query's configuration digest, without changing option parsing or execution.
-  private static final ImmutableSet<String> QUERY_RC_BACKEND_OPTIONS =
-      ImmutableSet.of("remote_cache", "remote_executor", "remote_downloader", "credential_helper");
-
   // Marks an event to indicate a parsing error.
   static final String BAD_OPTION_TAG = "invalidOption";
   // Separates the invalid tag from the full error message for easier parsing.
@@ -121,7 +118,8 @@ public final class BlazeOptionHandler {
 
   private final BlazeRuntime runtime;
   private final OptionsParser optionsParser;
-  @Nullable private final Fingerprint queryRcOptions;
+  @Nullable private final QueryRcDigest queryRcOptions;
+  @Nullable private ListMultimap<String, RcChunkOfArgs> queryRcDefinitions;
   private final BlazeWorkspace workspace;
   private final BlazeCommand command;
   private final Command commandAnnotation;
@@ -143,7 +141,7 @@ public final class BlazeOptionHandler {
     this.optionsParser = optionsParser;
     this.queryRcOptions =
         commandAnnotation.name().equals("query")
-            ? new Fingerprint().addString("query-rc-options-v1")
+            ? new QueryRcDigest(new ConfigExpander.ConfigNames())
             : null;
     this.invocationPolicy = invocationPolicy;
     this.allOptionsClasses =
@@ -166,13 +164,71 @@ public final class BlazeOptionHandler {
     return optionsParser;
   }
 
-  @Nullable
-  byte[] finishQueryRcOptionsDigest() {
-    return queryRcOptions == null ? null : queryRcOptions.digestAndReset();
+  private BlazeOptionHandler(
+      BlazeOptionHandler query, BlazeCommand command, OptionsParser parser, QueryRcDigest digest) {
+    this.runtime = query.runtime;
+    this.workspace = query.workspace;
+    this.invocationPolicy = query.invocationPolicy;
+    this.allOptionsClasses = query.allOptionsClasses;
+    this.command = command;
+    this.commandAnnotation = command.getClass().getAnnotation(Command.class);
+    this.optionsParser = parser;
+    this.queryRcOptions = digest;
   }
 
-  static boolean includeInQueryRcDigest(@Nullable OptionDefinition definition) {
-    return definition == null || !QUERY_RC_BACKEND_OPTIONS.contains(definition.getOptionName());
+  @FunctionalInterface
+  interface QueryRcParserFactory {
+    /** If firstPass is supplied, starts the final parse with repo mapping and aliases. */
+    OptionsParser create(BlazeCommand command, @Nullable OptionsParser firstPass)
+        throws OptionsParsingException;
+  }
+
+  boolean generatesQueryHashes() {
+    if (queryRcOptions == null) {
+      return false;
+    }
+    var query = optionsParser.getOptions(QueryOptions.class);
+    return query != null && query.getGenerateHashes();
+  }
+
+  byte[] computeQueryRcDigest(QueryRcParserFactory factory) throws OptionsParsingException {
+    var names = checkNotNull(queryRcOptions).configNames;
+    var digest =
+        new Fingerprint().addString("query-rc-options-v2").addBytes(queryRcOptions.finish());
+    for (String name : ImmutableList.of("build", "test")) {
+      BlazeCommand command = runtime.getCommandMap().get(name);
+      if (command == null) {
+        continue;
+      }
+      // As in dispatch, the final parser starts with the first parse's flag aliases.
+      // Only the final parse contributes to the hash and config name validation.
+      try {
+        OptionsParser firstPass = factory.create(command, /* firstPass= */ null);
+        parseRcForHash(command, firstPass, new ConfigExpander.ConfigNames());
+        var options = parseRcForHash(command, factory.create(command, firstPass), names);
+        digest.addString(name).addBytes(options.finish());
+      } catch (OptionsParsingException e) {
+        throw new OptionsParsingException(
+            "Error including " + name + " rc options in query hashes. " + e.getMessage(), e);
+      }
+    }
+    names.validate();
+    return digest.digestAndReset();
+  }
+
+  private QueryRcDigest parseRcForHash(
+      BlazeCommand command, OptionsParser parser, ConfigExpander.ConfigNames names)
+      throws OptionsParsingException {
+    var digest = new QueryRcDigest(names);
+    var handler = new BlazeOptionHandler(this, command, parser, digest);
+    var definitions = checkNotNull(queryRcDefinitions);
+    EventHandler discard = event -> {};
+    handler.parseRcOptions(discard, definitions);
+    checkNotNull(queryRcOptions)
+        .parseCommandLineFor(
+            parser, OptionsParser.getFallbackOptionsData(allOptionsClasses), digest);
+    handler.expandConfigOptions(discard, definitions);
+    return digest;
   }
 
   public List<String> getRcfileNotes() {
@@ -245,14 +301,10 @@ public final class BlazeOptionHandler {
       boolean isCommon = commandToParse.equals(COMMON_PSEUDO_COMMAND);
       // Get all args defined for this command (or "common"), grouped by rc chunk.
       for (RcChunkOfArgs rcArgs : commandToRcArgs.get(commandToParse)) {
-        RawArgumentConsumer digestConsumer =
-            queryRcOptions != null && !rcArgs.getRcFile().equals("client")
-                ? (arg, definition) -> {
-                  if (includeInQueryRcDigest(definition)) {
-                    queryRcOptions.addString(commandToParse).addString(arg);
-                  }
-                }
-                : null;
+        OptionConsumer digestConsumer = queryRcOptions;
+        if (queryRcOptions != null && rcArgs.getRcFile().equals("client")) {
+          digestConsumer = queryRcOptions::nonRcOption;
+        }
         if (!rcArgs.getArgs().isEmpty()) {
           String inherited = commandToParse.equals(commandAnnotation.name()) ? "" : "Inherited ";
           String source =
@@ -269,7 +321,7 @@ public final class BlazeOptionHandler {
         // For common options, pass in options data for all commands so flags supported by some
         // other command can be parsed and ignored. getFallbackOptionsData checks that flags shared
         // by multiple commands parse unambiguously, including whether they consume a value. Their
-        // raw tokens still contribute to the query digest unless explicitly excluded above.
+        // values contribute to the query digest unless QueryRcDigest excludes the option.
         ImmutableList<String> ignoredArgs =
             optionsParser.parseWithSourceFunction(
                 PriorityCategory.RC_FILE,
@@ -346,12 +398,22 @@ public final class BlazeOptionHandler {
     // below and appear in the original command line exactly as if the user had passed them.
     ImmutableList<String> prependedConfigs = getPolicyConfigArgs(ConfigPolicy.Order.PREPEND);
     ImmutableList<String> appendedConfigs = getPolicyConfigArgs(ConfigPolicy.Order.APPEND);
+    OptionConsumer consumer = null;
+    if (queryRcOptions != null) {
+      queryRcDefinitions = commandToRcArgs;
+      queryRcOptions.startCommandLine();
+      consumer = queryRcOptions::commandLineOption;
+    }
     if (!prependedConfigs.isEmpty()) {
       rcfileNotes.add(
           String.format(
               "Invocation policy prepended options: %s", Joiner.on(' ').join(prependedConfigs)));
-      optionsParser.parse(
-          PriorityCategory.COMMAND_LINE, GlobalRcUtils.INVOCATION_POLICY_SOURCE, prependedConfigs);
+      optionsParser.parseWithSourceFunction(
+          PriorityCategory.COMMAND_LINE,
+          o -> GlobalRcUtils.INVOCATION_POLICY_SOURCE,
+          prependedConfigs,
+          null,
+          consumer);
     }
 
     // Parses the remaining command-line options.
@@ -359,14 +421,19 @@ public final class BlazeOptionHandler {
         PriorityCategory.COMMAND_LINE,
         commandOptionSourceFunction,
         remainingCmdLine.build(),
-        /* fallbackData= */ null);
+        /* fallbackData= */ null,
+        consumer);
 
     if (!appendedConfigs.isEmpty()) {
       rcfileNotes.add(
           String.format(
               "Invocation policy appended options: %s", Joiner.on(' ').join(appendedConfigs)));
-      optionsParser.parse(
-          PriorityCategory.COMMAND_LINE, GlobalRcUtils.INVOCATION_POLICY_SOURCE, appendedConfigs);
+      optionsParser.parseWithSourceFunction(
+          PriorityCategory.COMMAND_LINE,
+          o -> GlobalRcUtils.INVOCATION_POLICY_SOURCE,
+          appendedConfigs,
+          null,
+          consumer);
     }
 
     if (commandAnnotation.buildPhase().analyzes()) {
@@ -622,6 +689,11 @@ public final class BlazeOptionHandler {
       // to improve the user experience, but not required for safety or correctness.
       optionsPolicyEnforcer.enforce(
           optionsParser, commandAnnotation.name(), invocationPolicyFlagListBuilder);
+      // A hashing query can activate a config defined only for build or test.
+      // Check the final mode since an rc expansion or invocation policy may set it.
+      if (queryRcOptions != null && !generatesQueryHashes()) {
+        queryRcOptions.configNames.validate();
+      }
       // Print warnings for odd options usage
       for (String warning : optionsParser.getWarnings()) {
         eventHandler.handle(Event.warn(warning));
@@ -632,6 +704,10 @@ public final class BlazeOptionHandler {
       }
       exitCode = DetailedExitCode.success();
     } catch (OptionsParsingException e) {
+      if (queryRcOptions != null && !generatesQueryHashes()) {
+        // A non-hashing query would have stopped at the first undefined config.
+        e = queryRcOptions.configNames.firstUndefined().orElse(e);
+      }
       String logMessage = "Error parsing options";
       logger.atInfo().withCause(e).log("%s", logMessage);
       exitCode =

@@ -56,9 +56,14 @@ public abstract class QueryOptions extends CommonQueryOptions {
           "If set, prints each target in the query result followed by a hash of the target and"
               + " its transitive dependencies (attribute values, rule definitions, source file"
               + " contents and the toolchains registered for the toolchain types it uses)."
-              + " Each hash includes the rc arguments resolved for query, including active"
-              + " --config expansions. Arguments that query parses as --remote_cache,"
-              + " --remote_executor, --remote_downloader or --credential_helper are excluded."
+              + " Each hash includes active rc options for query, build and test."
+              + " Each command expands named and platform configs independently. A config"
+              + " selected on the command line may be defined for any of the three commands."
+              + " Only the expanded options and their order contribute. The rc digest omits"
+              + " explicit command-line values, inactive configs and the native options"
+              + " --remote_cache, --remote_executor, --remote_downloader and --credential_helper."
+              + " Query uses its own repository mapping and module aliases to parse build and"
+              + " test sections. Settings specific to those commands do not affect query execution."
               + " With --output=streamed_proto, each length-delimited Target contains its raw"
               + " transitive_hash when available."
               + " With --output=streamed_jsonproto, each JSON record contains the usual target"
@@ -66,8 +71,9 @@ public abstract class QueryOptions extends CommonQueryOptions {
               + " unresolved). Other output formats print only label and hash pairs."
               + " Two targets with equal hashes are expected to build"
               + " the same, given the same Bazel version, build options and host. Edits inside"
-              + " fetched external repos that don't cause a refetch, --extra_toolchains and"
-              + " build-only options are excluded. Use cquery --experimental_generate_hashes for"
+              + " fetched external repos that don't cause a refetch are excluded."
+              + " Query does not evaluate selects, per-target project configs or the toolchains"
+              + " specified by --extra_toolchains. Use cquery --experimental_generate_hashes for"
               + " configured target hashes.")
   public abstract boolean getGenerateHashes();
 
@@ -104,7 +110,6 @@ public abstract class QueryOptions extends CommonQueryOptions {
           "When displaying rule kind, whether to display the short rule name, or the full name for"
               + " Starlark rules.")
   public abstract boolean getDisplayFullKind();
-
 
   @Option(
       name = "order_results",

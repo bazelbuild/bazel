@@ -1074,6 +1074,7 @@ java_library(
         "InstrumentationOutputBuilder.java",
         "InstrumentationOutputFactory.java",
         "LocalInstrumentationOutput.java",
+        "QueryRcDigest.java",
         "QueryRuntimeHelper.java",
         "ServerBuilder.java",
         "WorkspaceBuilder.java",

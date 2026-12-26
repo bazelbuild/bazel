@@ -1687,23 +1687,26 @@ EOF
 
   echo '# comment' >> hash_config.rc
   echo 'common:unused --//hash_config:mode=unused' >> hash_config.rc
-  echo 'build:ci --//hash_config:mode=build_only' >> hash_config.rc
-  echo 'test:ci --define=test_mode=test_only' >> hash_config.rc
+  echo 'build:unused --//hash_config:mode=build_only' >> hash_config.rc
+  echo 'test:unused --define=test_mode=test_only' >> hash_config.rc
   HASH_CONFIG_CONTEXT=head bazel "${query[@]}" > after 2> "$TEST_log" \
     || fail "Configured query failed"
   diff before after || fail "An inactive rc change or inherited CI context changed the hash"
 
-  echo 'common:ci --//hash_config:mode=after' >> hash_config.rc
-  bazel "${query[@]}" > after-build 2> "$TEST_log" || fail "Configured query failed"
-  if cmp -s before after-build; then
-    fail "A changed common Starlark flag did not change the hash"
-  fi
-
-  echo 'query:ci --order_output=no' >> hash_config.rc
-  bazel "${query[@]}" > after-test 2> "$TEST_log" || fail "Configured query failed"
-  if cmp -s after-build after-test; then
-    fail "A changed query flag did not change the hash"
-  fi
+  cp hash_config.rc baseline.rc
+  local setting
+  for setting in 'common:ci --//hash_config:mode=after' \
+      'query:ci --order_output=no' \
+      'build:ci --//hash_config:mode=build_only' \
+      'test:ci --define=test_mode=test_only'; do
+    echo "$setting" >> hash_config.rc
+    HASH_CONFIG_CONTEXT=head bazel "${query[@]}" > active 2> "$TEST_log" \
+      || fail "Configured query failed"
+    if cmp -s after active; then
+      fail "Activating $setting did not change the hash"
+    fi
+    cp baseline.rc hash_config.rc
+  done
 }
 
 function test_generate_hashes_build_configuration_ignores_backend_flags() {
@@ -1746,9 +1749,15 @@ common --remote_executor grpc://localhost:12345
 common:backend --experimental_remote_downloader grpc://localhost:12345
 common:backend --credential_helper example.invalid=%workspace%/helper
 common:backend --experimental_credential_helper=other.invalid=%workspace%/helper
+build --remote_cache=grpc://localhost:12345
+build:backend --remote_executor grpc://localhost:12345
+test --remote_downloader=grpc://localhost:12345
+test:ci --credential_helper test.invalid=%workspace%/helper
 EOF
   for platform in linux macos windows freebsd openbsd; do
     echo "common:$platform --remote_http_cache=grpc://localhost:12345" >> hash_config.rc
+    echo "build:$platform --remote_cache=grpc://localhost:12345" >> hash_config.rc
+    echo "test:$platform --remote_executor grpc://localhost:12345" >> hash_config.rc
   done
   bazel "${query[@]}" > after 2> "$TEST_log" || fail "Query with backend flags failed"
   grep 'Query build configuration digest:' "$TEST_log" > after.digest
@@ -1776,6 +1785,247 @@ EOF
   if cmp -s changed changed-again; then
     fail "A different value of a non-excluded option did not change the hash"
   fi
+}
+
+function write_rc_priority_workspace() {
+  mkdir -p hash_config
+  echo 'filegroup(name = "target")' > hash_config/BUILD
+  cat > hash_config/repo.bzl <<'EOF'
+def _impl(ctx):
+    ctx.file("BUILD", "filegroup(name = %r)" % ctx.getenv("RC_VALUE", "default"))
+
+winner = repository_rule(implementation = _impl)
+EOF
+  cat >> MODULE.bazel <<'EOF'
+winner = use_repo_rule("//hash_config:repo.bzl", "winner")
+winner(name = "winner")
+EOF
+}
+
+# Check which --repo_env won, then record the hash of an unrelated filegroup.
+function record_query_result() {
+  local output=$1 winner=$2
+  cp configs.rc hash_config.rc
+  echo "$3" >> hash_config.rc
+  shift 3
+  bazel --bazelrc="$PWD/hash_config.rc" query "$@" \
+    '//hash_config:target + @winner//:all' > hashes.out 2> "$TEST_log" || fail "Query failed"
+  grep -q "//:$winner " hashes.out || fail "Expected RC_VALUE=$winner, got $(<hashes.out)"
+  grep -E '^//hash_config:target [0-9a-f]{64}$' hashes.out > "$output" || fail "Missing hash"
+}
+
+function record_rc_hash() {
+  record_query_result "$@" --experimental_generate_hashes
+}
+
+function test_generate_hashes_build_configuration_equivalent_configs() {
+  write_rc_priority_workspace
+  # Query ignores --test_arg, but its value still belongs to the test configuration.
+  local arg='--test_arg --enable_platform_specific_config'
+  local options="--repo_env RC_VALUE=ci --test_arg bare $arg"
+  cat > configs.rc <<EOF
+common:ci $options
+common:renamed $options
+common:cache --remote_cache=
+common:args $arg
+common:nested --repo_env RC_VALUE=ci --test_arg bare --config=cache --config=args
+EOF
+  record_rc_hash direct ci "common $options"
+  record_rc_hash named ci 'common --config ci'
+  record_rc_hash renamed ci 'common --config=renamed'
+  record_rc_hash nested ci 'common --config=nested' --config=cache
+  record_rc_hash reversed ci 'common --repo_env RC_VALUE=ci --config=args --test_arg bare'
+  assert_not_equals "$(<direct)" "$(<reversed)"
+  diff direct named || fail "Moving common options into a config changed the hash"
+  diff named renamed || fail "Renaming a config changed the hash"
+  diff direct nested || fail "Nesting the config with backend flags changed the hash"
+
+  # Only query reads this config. Preserve the operand even though query ignores --test_arg.
+  echo 'query --repo_env RC_VALUE=ci --config=ignored' >> configs.rc
+  record_rc_hash operand ci "common:ignored $arg"
+  record_rc_hash other ci 'common:ignored --test_arg --noenable_platform_specific_config'
+  assert_not_equals "$(<operand)" "$(<other)"
+}
+
+function test_generate_hashes_build_configuration_mixed_scopes() {
+  write_rc_priority_workspace
+  cat > configs.rc <<'EOF'
+test:ci --repo_env RC_VALUE=test
+build:ci --repo_env RC_VALUE=build
+query:ci --repo_env RC_VALUE=query
+common:ci --repo_env RC_VALUE=common
+common:base --repo_env RC_VALUE=common
+build:base --repo_env RC_VALUE=build
+test:base --repo_env RC_VALUE=test
+common:tail --repo_env RC_VALUE=query
+common:nested --remote_cache= --config=base
+query:nested --config=tail
+common:all --config=base --config=tail
+EOF
+  record_rc_hash mixed query '' --config=ci
+  record_rc_hash nested query '' --config=nested
+  record_rc_hash all_common query '' --config=all
+  record_rc_hash common_selector query 'common --config=ci'
+  record_rc_hash query_selector query 'query --config=ci'
+  # Only the query activates ci. Its build and test definitions are inactive.
+  echo 'build:ci --runs_per_test 2' >> configs.rc
+  echo 'test:ci --runs_per_test 3' >> configs.rc
+  record_rc_hash inactive query 'query --config=ci'
+  diff query_selector inactive || fail "The query selector activated build or test options"
+  assert_not_equals "$(<all_common)" "$(<mixed)"
+  assert_not_equals "$(<common_selector)" "$(<query_selector)"
+  diff mixed nested || fail "Nesting the query options changed the hash"
+}
+
+function test_generate_hashes_build_configuration_command_sections() {
+  write_rc_priority_workspace
+  unset RC_VALUE
+  cat > configs.rc <<'EOF'
+build --repo_env RC_VALUE=direct_build
+test --repo_env RC_VALUE=direct_test
+build:build_only --repo_env RC_VALUE=build
+test:test_only --repo_env RC_VALUE=test
+query:query_only --repo_env RC_VALUE=query
+query:hashes --experimental_generate_hashes
+build:nested --config=build_only
+test:nested --config=test_only
+EOF
+  # Build and test configs affect the hash without setting RC_VALUE for query.
+  local hash=--config=hashes
+  record_query_result baseline default '' "$hash"
+  record_query_result build_active default '' --config=build_only "$hash"
+  record_query_result hash_first default '' "$hash" --config=build_only
+  record_query_result test_active default '' "$hash" --config=test_only
+  record_query_result query_active query '' "$hash" --config=query_only
+  record_rc_hash both default '' --config=build_only --config=test_only
+  record_rc_hash nested default '' --config=nested
+  assert_not_equals "$(<baseline)" "$(<build_active)"
+  assert_not_equals "$(<baseline)" "$(<test_active)"
+  assert_not_equals "$(<baseline)" "$(<query_active)"
+  diff build_active hash_first || fail "The build config was affected by the query config"
+  diff both nested || fail "Nesting the build and test configs changed the hash"
+
+  local section
+  for section in build test; do
+    echo "$section:$section-twice --runs_per_test 2" >> configs.rc
+    echo "query:$section-twice --repo_env RC_VALUE=query" >> configs.rc
+    record_rc_hash once default "$section --runs_per_test 1"
+    record_rc_hash "$section.hash" default "$section --runs_per_test 2"
+    record_rc_hash active default "$section --config=$section-twice"
+    diff "$section.hash" active || fail "Activating $section-twice changed the hash"
+    if cmp -s once "$section.hash"; then
+      fail "Changing $section --runs_per_test did not change the hash"
+    fi
+  done
+  assert_not_equals "$(<build.hash)" "$(<test.hash)"
+}
+
+function test_generate_hashes_requires_active_config_definition() {
+  cat > configs.rc <<'EOF'
+query:outer --config=inner
+test:inner --runs_per_test=2
+query:cycle --config=cycle
+EOF
+
+  # The test command does not expand outer, so it never reaches inner.
+  bazel --bazelrc=configs.rc query --experimental_generate_hashes --config=outer //... \
+    >& "$TEST_log" && fail "Expected inner to be undefined"
+  expect_log "Config value 'inner' is not defined"
+
+  # With hashes off, query must still report the first error.
+  bazel --bazelrc=configs.rc query --config=outer --config=cycle //... \
+    >& "$TEST_log" && fail "Expected inner to be undefined"
+  expect_log "Config value 'inner' is not defined"
+}
+
+function test_generate_hashes_build_configuration_alias_priority() {
+  mkdir -p hash_config
+  cat > hash_config/flavor.bzl <<'EOF'
+def _impl(ctx):
+    out = ctx.actions.declare_file("flavor.txt")
+    ctx.actions.write(out, ctx.build_setting_value)
+    return [DefaultInfo(files = depset([out]))]
+
+flavor = rule(implementation = _impl, build_setting = config.string(flag = True))
+EOF
+  cat > hash_config/BUILD <<'EOF'
+load(":flavor.bzl", "flavor")
+flavor(name = "mode", build_setting_default = "")
+EOF
+
+  # Query parses --order_output as a native option. In build it sets //hash_config:mode.
+  local -a args=(--config=first --order_output=no --config=last)
+  # A query filename must never activate a config when parsed for build.
+  echo //hash_config:mode > ./--config=undefined
+  local section rc="$PWD/flavor.rc"
+  for section in first last; do
+    cat > "$rc" <<EOF
+common:first --remote_cache=
+common:last --remote_cache=
+build --flag_alias=query_file=//hash_config:mode
+build --flag_alias=order_output=//hash_config:mode
+build:$section --order_output=full
+EOF
+    bazel --bazelrc="$rc" build "${args[@]}" //hash_config:mode > "$TEST_log" 2>&1 || fail "Build failed"
+    cp bazel-bin/hash_config/flavor.txt "$section.value"
+    bazel --bazelrc="$rc" query --experimental_generate_hashes "${args[@]}" --query_file --config=undefined \
+      > "$section.hash" 2> "$TEST_log" || fail "Query failed"
+    grep -qE '^//hash_config:mode [0-9a-f]{64}$' "$section.hash" || fail "Missing hash"
+  done
+
+  assert_equals no "$(<first.value)"
+  assert_equals full "$(<last.value)"
+  if cmp -s first.hash last.hash; then
+    fail "The build wrote different flavor.txt contents for the same query hash"
+  fi
+}
+
+function test_generate_hashes_build_configuration_cli_priority() {
+  write_rc_priority_workspace
+  cat > configs.rc <<'EOF'
+common:first --remote_cache=
+common:last --remote_cache=
+common:ci --repo_env RC_VALUE=ci
+EOF
+  local -a cli=(--config=first --repo_env RC_VALUE=bare --config=last)
+  record_rc_hash direct bare 'common --repo_env RC_VALUE=ci' "${cli[@]}"
+  record_rc_hash from_rc bare 'common --config=ci' "${cli[@]}"
+  record_rc_hash cli_first bare 'common:first --config=ci' "${cli[@]}"
+  record_rc_hash cli_last ci 'common:last --config=ci' "${cli[@]}"
+  record_rc_hash unrelated bare 'common:first --config=ci' --output=label "${cli[@]}"
+  assert_not_equals "$(<from_rc)" "$(<cli_first)"
+  assert_not_equals "$(<cli_first)" "$(<cli_last)"
+  diff cli_first unrelated || fail "An unrelated CLI option changed the hash"
+  diff direct from_rc || fail "Equivalent rc options changed the hash"
+}
+
+function test_generate_hashes_build_configuration_selector_order() {
+  write_rc_priority_workspace
+  local section activation last platform
+  local bare='--repo_env RC_VALUE=bare' enable=--enable_platform_specific_config
+  for section in query build test; do
+    # Test inherits build's selectors and can activate configs defined in build.
+    case "$section" in
+      query) activation=common ;;
+      build) activation=test ;;
+      test) activation=build ;;
+    esac
+    echo "common $bare" > configs.rc
+    echo 'common:cache --remote_cache=' >> configs.rc
+    echo "$section:ci --repo_env RC_VALUE=$section" >> configs.rc
+    for platform in linux macos windows freebsd openbsd; do
+      echo "$section:$platform --config=ci" >> configs.rc
+    done
+    last=bare
+    if [[ "$section" == query ]]; then last=query; fi
+    record_rc_hash named_first bare "$activation --config=ci $bare"
+    record_rc_hash named_last "$last" "$activation $bare --config=ci"
+    record_rc_hash platform_first bare "$activation --config=cache $enable $bare"
+    record_rc_hash platform_last "$last" "$activation $bare $enable --config=cache"
+    assert_not_equals "$(<named_first)" "$(<named_last)"
+    diff named_first platform_first || fail "The $section platform options should precede $bare"
+    diff named_last platform_last || fail "The $section platform options should follow $bare"
+  done
 }
 
 function test_generate_hashes_build_configuration_rc_import() {

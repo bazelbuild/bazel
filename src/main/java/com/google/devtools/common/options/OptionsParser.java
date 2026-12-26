@@ -592,23 +592,43 @@ public class OptionsParser implements OptionsParsingResult {
   }
 
   /**
-   * Observes the original tokens consumed by a parse, including values supplied as separate tokens,
-   * options recognized only by the fallback parser, and residue (with a null definition). Implicit
-   * requirements and expansions of native options are not visited.
+   * Receives each option occurrence in parse order, including options recognized by fallback data.
    */
   @FunctionalInterface
-  public interface RawArgumentConsumer {
-    void accept(String arg, @Nullable OptionDefinition definition);
+  public interface OptionConsumer {
+    /**
+     * Receives an option's definition, priority and value before type conversion. For example,
+     * {@code --nofoo} and {@code --foo=0} both supply {@code "0"}. A void option without a value
+     * supplies null. After reporting the option, the parser reports its native expansion or
+     * implicit requirements at their child priorities.
+     *
+     * <p>For skipped arguments and first-round unknown options, the definition is null and the
+     * value is the entire token after alias substitution.
+     *
+     * <p>{@code explicitArg} is the original option token before alias substitution. For example,
+     * if {@code short} is an alias for {@code foo}, parsing {@code --short=x} supplies the
+     * definition of {@code foo}, the value {@code "x"} and the token {@code "--short=x"}. Parsing
+     * {@code --short x} instead supplies {@code "--short"} as the token. For options introduced by
+     * an expansion or implicit requirement, {@code explicitArg} is null.
+     */
+    void accept(
+        OptionPriority priority,
+        @Nullable OptionDefinition nativeDefinition,
+        @Nullable String value,
+        @Nullable String explicitArg);
+
+    /** Receives residue on either side of {@code --}. The delimiter itself is omitted. */
+    default void acceptResidue(String arg, boolean afterDoubleDash) {}
   }
 
-  /** Like {@link #parseWithSourceFunction} but also visits the original argument tokens. */
+  /** Like {@link #parseWithSourceFunction} but also reports options and residue to a consumer. */
   @CanIgnoreReturnValue
   public ImmutableList<String> parseWithSourceFunction(
       OptionPriority.PriorityCategory priority,
       Function<OptionDefinition, String> sourceFunction,
       List<String> args,
       @Nullable OpaqueOptionsData fallbackData,
-      @Nullable RawArgumentConsumer rawArgumentConsumer)
+      @Nullable OptionConsumer optionConsumer)
       throws OptionsParsingException {
     Preconditions.checkNotNull(priority);
     Preconditions.checkArgument(priority != OptionPriority.PriorityCategory.DEFAULT);
@@ -617,7 +637,7 @@ public class OptionsParser implements OptionsParsingResult {
             priority,
             sourceFunction,
             ArgAndFallbackData.wrapWithFallbackData(args, fallbackData),
-            rawArgumentConsumer);
+            optionConsumer);
     addResidueFromResult(optionsParserImplResult);
     aliases.putAll(optionsParserImplResult.aliases);
     return optionsParserImplResult.ignoredArgs;
@@ -644,13 +664,15 @@ public class OptionsParser implements OptionsParsingResult {
     return parseArgsAsExpansionOfOption(optionToExpand, source, args, null);
   }
 
-  /** Like {@link #parseArgsAsExpansionOfOption} but also visits the original argument tokens. */
+  /**
+   * Like {@link #parseArgsAsExpansionOfOption} but also reports options and residue to a consumer.
+   */
   @CanIgnoreReturnValue
   public ImmutableList<String> parseArgsAsExpansionOfOption(
       ParsedOptionDescription optionToExpand,
       String source,
       List<ArgAndFallbackData> args,
-      @Nullable RawArgumentConsumer rawArgumentConsumer)
+      @Nullable OptionConsumer optionConsumer)
       throws OptionsParsingException {
     Preconditions.checkNotNull(
         optionToExpand, "Option for expansion not specified for arglist %s", args);
@@ -660,7 +682,7 @@ public class OptionsParser implements OptionsParsingResult {
         "Priority cannot be default, which was specified for arglist %s",
         args);
     OptionsParserImplResult optionsParserImplResult =
-        impl.parseArgsAsExpansionOfOption(optionToExpand, o -> source, args, rawArgumentConsumer);
+        impl.parseArgsAsExpansionOfOption(optionToExpand, o -> source, args, optionConsumer);
     addResidueFromResult(optionsParserImplResult);
     return optionsParserImplResult.ignoredArgs;
   }

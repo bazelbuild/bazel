@@ -15,6 +15,7 @@
 package com.google.devtools.common.options;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.util.Objects.requireNonNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
@@ -23,6 +24,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.devtools.common.options.Converters.CommaSeparatedOptionListConverter;
 import com.google.devtools.common.options.OptionPriority.PriorityCategory;
 import com.google.devtools.common.options.OptionsParser.ArgAndFallbackData;
+import com.google.devtools.common.options.OptionsParser.OptionConsumer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -398,50 +400,128 @@ public final class OptionsParserTest {
   }
 
   @Test
-  public void rawArgumentConsumerVisitsOriginalTokensWithCanonicalDefinitions() throws Exception {
+  public void optionConsumerDistinguishesParsedOptionsFromResidue() throws Exception {
     OptionsParser parser =
         OptionsParser.builder()
-            .optionsClasses(ExampleFoo.class, OldNameExample.class, ExpansionOptions.class)
+            .optionsClasses(
+                ExampleFoo.class, OldNameExample.class, ExampleAliasOptions.class, Yesterday.class)
+            .withAliasFlag("flag_alias")
+            .withAliases(ImmutableMap.of("short", "foo", "setting", "//p:s", "unknown", "missing"))
+            .isFirstRoundOfParsing(true)
+            .skipStarlarkOptionPrefixes()
             .allowResidue(true)
             .build();
     OpaqueOptionsData fallbackData =
         OptionsParser.getFallbackOptionsData(ImmutableList.of(ExampleBaz.class));
-    List<String> visited = new ArrayList<>();
+    record Occurrence(
+        @Nullable String option, @Nullable String value, @Nullable String explicitArg) {}
+    record Residue(String value, boolean afterDoubleDash) {}
+    var visited = new ArrayList<Record>();
+    var consumer =
+        new OptionConsumer() {
+          @Override
+          public void accept(
+              OptionPriority priority,
+              @Nullable OptionDefinition nativeDefinition,
+              @Nullable String value,
+              @Nullable String explicitArg) {
+            visited.add(
+                new Occurrence(
+                    nativeDefinition == null ? null : nativeDefinition.getOptionName(),
+                    value,
+                    explicitArg));
+          }
+
+          @Override
+          public void acceptResidue(String arg, boolean afterDoubleDash) {
+            visited.add(new Residue(arg, afterDoubleDash));
+          }
+        };
     parser.parseWithSourceFunction(
         PriorityCategory.RC_FILE,
         o -> ".bazelrc",
         ImmutableList.of(
-            "--foo",
-            "--old_name=literal",
+            "--short",
+            "--config=filename",
             "--old_name",
             "actual",
             "--baz",
             "--foo=ignored",
-            "--expands",
+            "--short",
+            "--",
+            "--short=",
+            "--c",
+            "--e=value",
+            "--setting=a=b",
+            "--unknown=value",
             "residue",
             "--",
-            "--old_name=also-residue"),
+            "--short=also-residue"),
         fallbackData,
-        (arg, definition) ->
-            visited.add((definition == null ? "residue" : definition.getOptionName()) + ":" + arg));
+        consumer);
 
     assertThat(visited)
         .containsExactly(
-            "foo:--foo",
-            "foo:--old_name=literal",
-            "new_name:--old_name",
-            "new_name:actual",
-            "baz:--baz",
-            "baz:--foo=ignored",
-            "expands:--expands",
-            "residue:residue",
-            "residue:--",
-            "residue:--old_name=also-residue")
+            new Occurrence("foo", "--config=filename", "--short"),
+            new Occurrence("new_name", "actual", "--old_name"),
+            new Occurrence("baz", "--foo=ignored", "--baz"),
+            new Occurrence("foo", "--", "--short"),
+            new Occurrence("foo", "", "--short="),
+            new Occurrence("c", null, "--c"),
+            new Occurrence("a", "cExpansion", null),
+            new Occurrence("e", "value", "--e=value"),
+            new Occurrence("a", "eRequirement", null),
+            new Occurrence(null, "--//p:s=a=b", "--setting=a=b"),
+            new Occurrence(null, "--missing=value", "--unknown=value"),
+            new Residue("residue", false),
+            new Residue("--short=also-residue", true))
         .inOrder();
-    assertThat(parser.getOptions(ExampleFoo.class).getFoo()).isEqualTo("--old_name=literal");
+    assertThat(parser.getOptions(ExampleFoo.class).getFoo()).isEmpty();
     assertThat(parser.getOptions(OldNameExample.class).getFlag()).isEqualTo("actual");
-    assertThat(parser.getOptions(ExpansionOptions.class).getUnderlying())
-        .isEqualTo("from_expansion");
+  }
+
+  @Test
+  public void optionConsumerUsesUnconvertedBooleanValues() throws Exception {
+    var parser = OptionsParser.builder().optionsClasses(Yesterday.class).allowResidue(true).build();
+    var values = new ArrayList<String>();
+    parser.parseWithSourceFunction(
+        PriorityCategory.COMMAND_LINE,
+        o -> "cli",
+        ImmutableList.of("--g", "-h", "--nog", "-h-", "--g=true", "--", "--g"),
+        null,
+        (priority, definition, value, explicitArg) -> values.add(value));
+
+    assertThat(values).containsExactly("1", "1", "0", "0", "true").inOrder();
+  }
+
+  @Test
+  public void optionConsumerReceivesExpansionsAndImplicitRequirementsAtChildPriorities()
+      throws Exception {
+    var parser = OptionsParser.builder().optionsClasses(Yesterday.class).build();
+    parser.parse("--b=parent");
+    var parent = parser.getOptionValueDescription("b").getCanonicalInstances().get(0);
+    record Occurrence(String name, @Nullable String value, OptionPriority priority) {}
+    var seen = new ArrayList<Occurrence>();
+    parser.parseArgsAsExpansionOfOption(
+        parent,
+        "rc",
+        ArgAndFallbackData.wrapWithFallbackData(ImmutableList.of("--c", "--e=value"), null),
+        (p, def, value, explicitArg) -> {
+          assertThat(explicitArg).isNull();
+          seen.add(new Occurrence(requireNonNull(def).getOptionName(), value, p));
+        });
+
+    var expansion =
+        OptionPriority.getChildPriority(
+            OptionPriority.lowestOptionPriorityAtCategory(PriorityCategory.COMMAND_LINE));
+    var implicit = OptionPriority.nextOptionPriority(expansion);
+    assertThat(seen)
+        .containsExactly(
+            new Occurrence("c", null, expansion),
+            new Occurrence("a", "cExpansion", OptionPriority.getChildPriority(expansion)),
+            new Occurrence("e", "value", implicit),
+            new Occurrence("a", "eRequirement", OptionPriority.getChildPriority(implicit)))
+        .inOrder();
   }
 
   @Test

@@ -727,7 +727,7 @@ function cleanup_workspace() {
     shopt -s dotglob nullglob
     for i in *; do
       if ! is_tools_directory "$i"; then
-        try_with_timeout rm -fr "$i"
+        try_with_timeout rm -fr "./$i"
       fi
     done
     shopt -u dotglob nullglob
