@@ -324,10 +324,7 @@ public abstract class CommonPrerequisiteValidator implements PrerequisiteValidat
     if (declaringMacro != null) {
       // Don't conflate an alias with its target.
       Label prereqLabel = AliasProvider.getDependencyLabel(prerequisite.getConfiguredTarget());
-      boolean[] declaringMacroWasGivenPrereqByCaller = {false};
-      declaringMacro.visitExplicitAttributeLabels(
-          label -> declaringMacroWasGivenPrereqByCaller[0] |= label.equals(prereqLabel));
-      if (declaringMacroWasGivenPrereqByCaller[0]) {
+      if (declaringMacro.hasExplicitAttributeLabel(prereqLabel)) {
         delegatedThrough.add(declaringMacro);
         return isVisibleToConsumer(
             prerequisite, declaringMacro, checkExperimental, checkPrototypes, delegatedThrough);
