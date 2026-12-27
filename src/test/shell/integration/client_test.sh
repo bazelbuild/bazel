@@ -173,13 +173,28 @@ function test_malloc_arena_max_only_set_for_persistent_server() {
   unset MALLOC_ARENA_MAX GLIBC_TUNABLES
 
   mkdir -p pkg
+  cat > pkg/check_unset.sh <<'EOF'
+#!/bin/sh
+if [ -n "${MALLOC_ARENA_MAX+x}" ]; then
+  echo "MALLOC_ARENA_MAX is set" >&2
+  exit 1
+fi
+EOF
+  chmod +x pkg/check_unset.sh
   cat > pkg/BUILD <<'EOF'
-genrule(name = "env", local = True, outs = ["env.txt"], cmd = "env > $@")
+genrule(
+    name = "check_action",
+    srcs = ["check_unset.sh"],
+    outs = ["check_action.txt"],
+    cmd = "$< && touch $@",
+    local = True,
+)
 
 genrule(
-    name = "print_env",
-    outs = ["print_env.sh"],
-    cmd = "printf '#!/bin/sh\\nenv\\n' > $@",
+    name = "check_run",
+    srcs = ["check_unset.sh"],
+    outs = ["check_run.sh"],
+    cmd = "cp $< $@",
     executable = True,
 )
 EOF
@@ -191,20 +206,13 @@ EOF
     expected=""
   fi
   expect_server_malloc_arena_max "$expected"
-  bazel build //pkg:env >& $TEST_log || fail "bazel build failed"
-  if grep -q '^MALLOC_ARENA_MAX=' bazel-bin/pkg/env.txt; then
-    fail "action has MALLOC_ARENA_MAX"
-  fi
+  bazel build //pkg:check_action >& $TEST_log || fail "bazel build failed"
 
   MALLOC_ARENA_MAX=2 expect_server_malloc_arena_max 2
   GLIBC_TUNABLES=glibc.malloc.tcache_count=7:glibc.malloc.arena_max=2 \
     expect_server_malloc_arena_max ""
 
-  bazel --batch run //pkg:print_env > run_env 2>$TEST_log \
-    || fail "bazel run failed"
-  if grep -q '^MALLOC_ARENA_MAX=' run_env; then
-    fail "target run in batch mode has MALLOC_ARENA_MAX"
-  fi
+  bazel --batch run //pkg:check_run >& $TEST_log || fail "bazel run failed"
 }
 
 function test_shutdown() {

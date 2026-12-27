@@ -37,7 +37,7 @@ import javax.annotation.Nullable;
 public final class GcAndInternerShrinkingIdleTask implements IdleTask {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
-  // Holds int malloc_trim(size_t pad), which is only available with glibc. The lookup takes a few
+  // Calls int malloc_trim(size_t pad), which is only available with glibc. The lookup takes a few
   // milliseconds, so it only happens when the task first runs.
   private static final class MallocTrim {
     @Nullable private static final MethodHandle HANDLE;
@@ -56,6 +56,18 @@ public final class GcAndInternerShrinkingIdleTask implements IdleTask {
                 .orElse(null);
       }
       HANDLE = handle;
+    }
+
+    static void runUnlessInterrupted() {
+      // A command may have arrived during the lookup.
+      if (HANDLE == null || Thread.currentThread().isInterrupted()) {
+        return;
+      }
+      try (var p = GoogleAutoProfilerUtils.logged("Idle native heap trimming")) {
+        int unused = (int) HANDLE.invokeExact(0L);
+      } catch (Throwable t) {
+        throw new AssertionError(t);
+      }
     }
   }
 
@@ -94,12 +106,8 @@ public final class GcAndInternerShrinkingIdleTask implements IdleTask {
     }
     // glibc only returns memory freed by malloc to the OS when it is at the end of an arena. A
     // command that arrives during the native call waits for it to return.
-    if (!Thread.currentThread().isInterrupted() && MallocTrim.HANDLE != null) {
-      try (var p = GoogleAutoProfilerUtils.logged("Idle native heap trimming")) {
-        int unused = (int) MallocTrim.HANDLE.invokeExact(0L);
-      } catch (Throwable t) {
-        throw new AssertionError(t);
-      }
+    if (!Thread.currentThread().isInterrupted()) {
+      MallocTrim.runUnlessInterrupted();
     }
     MemoryUsage after = memBean.getHeapMemoryUsage();
 
