@@ -31,6 +31,7 @@ java_library(
         "//src/main/java/net/starlark/java/eval",
         "//src/main/java/net/starlark/java/syntax",
         "//src/test/java/com/google/devtools/build/lib/bazel/bzlmod:util",
+        "//third_party/java/gson",
         "//third_party/java/guava:collect",
         "//third_party/java/junit",
         "//third_party/java/truth",

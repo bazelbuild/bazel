@@ -28,7 +28,9 @@ import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.bazel.bzlmod.Version;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModExecutor.ResultNode;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModOptions.OutputFormat;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import java.io.PrintWriter;
+import java.util.function.BiFunction;
 import javax.annotation.Nullable;
 
 /**
@@ -38,15 +40,16 @@ import javax.annotation.Nullable;
 public final class OutputFormatters {
 
   private static final OutputFormatter textFormatter = new TextOutputFormatter();
-  private static final OutputFormatter jsonFormatter = new JsonOutputFormatter();
   private static final OutputFormatter graphvizFormatter = new GraphvizOutputFormatter();
 
   private OutputFormatters() {}
 
-  static OutputFormatter getFormatter(OutputFormat format) {
+  static OutputFormatter getFormatter(
+      OutputFormat format,
+      BiFunction<ModuleExtensionId, String, RepositoryName> canonicalRepoNames) {
     return switch (format) {
       case TEXT -> textFormatter;
-      case JSON -> jsonFormatter;
+      case JSON -> new JsonOutputFormatter(canonicalRepoNames);
       case GRAPH -> graphvizFormatter;
       case null -> throw new IllegalArgumentException("Output format cannot be null.");
       default -> throw new IllegalArgumentException("Unsupported output format: " + format);

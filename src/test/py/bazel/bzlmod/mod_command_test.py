@@ -313,6 +313,31 @@ class ModCommandTest(test_base.TestBase):
     # The usage is reproduced as written in the module file.
     self.assertIn('  my_repo1="repo1",', stdout)
 
+  def testCanonicalRepoNamesJson(self):
+    with open(self.Path('MODULE.bazel'), 'a+') as f:
+      f.write('override_repo(ext, repo3 = "ext2")\n')
+      f.write('use_repo(ext, "repo3")\n')
+
+    args = [
+        'mod',
+        'graph',
+        '--extension_info=repos',
+        '--extension_filter=@ext//:ext.bzl%ext',
+        '--output=json',
+    ]
+    _, stdout, _ = self.RunBazel(args)
+    graph = json.loads(''.join(stdout))
+    [usage] = graph['extensionUsages']
+    self.assertEqual(usage['used_repos'], ['repo1', 'repo3'])
+    self.assertNotIn('unused_repos', usage)
+    self.assertEqual(
+        usage['canonical_repo_names'],
+        {'repo1': 'ext++ext+repo1', 'repo3': 'ext2+'},
+    )
+
+    _, stdout, _ = self.RunBazel(args + ['--canonical_repo_names'])
+    self.assertEqual(json.loads(''.join(stdout)), graph)
+
   def testGraphWithFailingExtensions(self):
     # Force ext2 to fail.
     with open(self.Path('MODULE.bazel'), 'a+') as f:

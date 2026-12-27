@@ -45,6 +45,7 @@ import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.util.MaybeCompleteSet;
+import com.google.gson.JsonParser;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -62,7 +63,6 @@ import org.junit.runners.JUnit4;
 /** Tests for {@link ModExecutor}. */
 @RunWith(JUnit4.class)
 public class ModExecutorTest {
-  // TODO(andreisolo): Add a Json output test
   // TODO(andreisolo): Add a PATH query test
 
   private final OutputStream outputStream = new ByteArrayOutputStream();
@@ -309,7 +309,7 @@ public class ModExecutorTest {
     options.setVerbose(true);
     options.setIncludeUnused(true);
 
-    OutputFormatter formatter = OutputFormatters.getFormatter(OutputFormat.TEXT);
+    OutputFormatter formatter = new TextOutputFormatter();
     assertThat(formatter.getExtraResolutionExplanation(ModuleKey.ROOT, null, depGraph, options))
         .isNull();
     assertThat(
@@ -882,10 +882,23 @@ public class ModExecutorTest {
             options,
             json)
         .graph(ImmutableSet.of(ModuleKey.ROOT));
-    assertThat(json.toString(UTF_8).replaceAll("\\s", ""))
-        .contains(
-            "\"used_repos\":[\"@@+maven+repo1\",\"@@other+\"],"
-                + "\"unused_repos\":[\"@@+maven+unused\"]");
+    var graphJson = JsonParser.parseString(json.toString(UTF_8)).getAsJsonObject();
+    assertThat(graphJson.get("extensionUsages"))
+        .isEqualTo(
+            JsonParser.parseString(
+                """
+                [{
+                  "key": "@@//extensions:extensions%maven",
+                  "unexpanded": false,
+                  "used_repos": ["overridden", "repo1"],
+                  "unused_repos": ["unused"],
+                  "canonical_repo_names": {
+                    "overridden": "other+",
+                    "repo1": "+maven+repo1",
+                    "unused": "+maven+unused"
+                  }
+                }]
+                """));
 
     var graph = new ByteArrayOutputStream();
     options.setOutputFormat(OutputFormat.GRAPH);

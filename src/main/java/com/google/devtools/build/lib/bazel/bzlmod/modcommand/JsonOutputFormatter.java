@@ -28,17 +28,24 @@ import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModExecutor.ResultN
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModExecutor.ResultNode.NodeMetadata;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModOptions.ExtensionShow;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.OutputFormatters.OutputFormatter;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.util.HashSet;
 import java.util.Map.Entry;
 import java.util.Set;
+import java.util.function.BiFunction;
 import javax.annotation.Nullable;
 
 /** Outputs graph-based results of {@link ModExecutor} in JSON format. */
 public class JsonOutputFormatter extends OutputFormatter {
+  private final BiFunction<ModuleExtensionId, String, RepositoryName> canonicalRepoNames;
   private Set<ModuleExtensionId> seenExtensions;
+
+  JsonOutputFormatter(BiFunction<ModuleExtensionId, String, RepositoryName> canonicalRepoNames) {
+    this.canonicalRepoNames = canonicalRepoNames;
+  }
 
   @Override
   public void output() {
@@ -68,10 +75,13 @@ public class JsonOutputFormatter extends OutputFormatter {
     ImmutableSortedSet<String> repoImports =
         ImmutableSortedSet.copyOf(extensionRepoImports.get(extensionId).inverse().get(key));
     JsonArray usedRepos = new JsonArray();
+    JsonObject canonicalNames = new JsonObject();
     for (String usedRepo : repoImports) {
       usedRepos.add(usedRepo);
+      canonicalNames.addProperty(usedRepo, getCanonicalName(extensionId, usedRepo));
     }
     json.add("used_repos", usedRepos);
+    json.add("canonical_repo_names", canonicalNames);
 
     if (unexpanded || options.getExtensionInfo() == ExtensionShow.REPOS) {
       return json;
@@ -83,9 +93,14 @@ public class JsonOutputFormatter extends OutputFormatter {
     JsonArray unusedReposJson = new JsonArray();
     for (String unusedRepo : unusedRepos) {
       unusedReposJson.add(unusedRepo);
+      canonicalNames.addProperty(unusedRepo, getCanonicalName(extensionId, unusedRepo));
     }
     json.add("unused_repos", unusedReposJson);
     return json;
+  }
+
+  private String getCanonicalName(ModuleExtensionId extensionId, String internalName) {
+    return canonicalRepoNames.apply(extensionId, internalName).getName();
   }
 
   // Depth-first traversal to display modules (while explicitly detecting cycles)

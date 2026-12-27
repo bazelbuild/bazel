@@ -41,6 +41,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.Version;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModExecutor.ResultNode.IsExpanded;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModExecutor.ResultNode.IsIndirect;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModExecutor.ResultNode.NodeMetadata;
+import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModOptions.OutputFormat;
 import com.google.devtools.build.lib.bazel.repository.RepoDefinitionValue;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.util.MaybeCompleteSet;
@@ -132,8 +133,7 @@ public class ModExecutor {
     } else {
       result = expandPathsToTargets(from, targets, false);
     }
-    OutputFormatters.getFormatter(options.getOutputFormat())
-        .output(result, depGraph, extensionRepos, extensionRepoImports, printer, options);
+    outputGraph(result);
   }
 
   public void path(ImmutableSet<ModuleKey> from, ImmutableSet<ModuleKey> to) {
@@ -155,8 +155,7 @@ public class ModExecutor {
       printer.flush();
       return;
     }
-    OutputFormatters.getFormatter(options.getOutputFormat())
-        .output(result, depGraph, extensionRepos, extensionRepoImports, printer, options);
+    outputGraph(result);
   }
 
   public void allPaths(ImmutableSet<ModuleKey> from, ImmutableSet<ModuleKey> to) {
@@ -178,7 +177,11 @@ public class ModExecutor {
       printer.flush();
       return;
     }
-    OutputFormatters.getFormatter(options.getOutputFormat())
+    outputGraph(result);
+  }
+
+  private void outputGraph(ImmutableMap<ModuleKey, ResultNode> result) {
+    OutputFormatters.getFormatter(options.getOutputFormat(), canonicalRepoNames)
         .output(result, depGraph, extensionRepos, extensionRepoImports, printer, options);
   }
 
@@ -601,7 +604,8 @@ public class ModExecutor {
   }
 
   private String toDisplayName(ModuleExtensionId extension, String internalName) {
-    return options.getCanonicalRepoNames()
+    // The JSON output always contains both names.
+    return options.getCanonicalRepoNames() && options.getOutputFormat() != OutputFormat.JSON
         ? canonicalRepoNames.apply(extension, internalName).getNameWithAt()
         : internalName;
   }

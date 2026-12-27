@@ -140,7 +140,7 @@ The following options only affect the subcommands that print graphs (`graph`,
     [canonical names](/external/overview#canonical-repo-name) of
     extension-generated repos in the form `@@<name>`, which `show_repo` accepts
     as an argument. This also affects the "Fetched repositories" section of
-    `show_extension`.
+    `show_extension`. The flag has no effect on JSON output.
 
 *   `--extension_filter <extension>[,<extension>[,...]]`: If specified, the
     output graph only includes modules that use the specified extensions, and
@@ -173,7 +173,10 @@ The following options only affect the subcommands that print graphs (`graph`,
         (flattened as a tree).
 
     *   `json`: Outputs the graph in the form of a JSON object (flattened as a
-        tree).
+        tree). With `--extension_info=repos` or `--extension_info=all`, each
+        extension usage includes a `canonical_repo_names` object. It maps the
+        names in `used_repos` and `unused_repos` (when present) to their
+        canonical names without the leading `@@`.
 
     *   `graph`: Outputs the graph in the Graphviz *dot* representation.
 
