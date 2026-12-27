@@ -1641,36 +1641,31 @@ public class CppCompileAction extends AbstractAction
         actionExecutionContext.getContext(CppIncludeExtractionContext.class);
     Path execRoot = actionExecutionContext.getExecRoot();
 
+    NestedSet<Artifact> discoveredInputs;
     if (shouldParseShowIncludes()) {
-      NestedSet<Artifact> discoveredInputs =
+      discoveredInputs =
           discoverInputsFromShowIncludesFilters(
               execRoot,
               scanningContext.getArtifactResolver(),
               showIncludesFilterForStdout,
               showIncludesFilterForStderr,
               pathMapper);
-      updateActionInputs(discoveredInputs);
-      ImmutableSet<Artifact> discoveredSchedulingDeps =
-          validateInclusions(actionExecutionContext, discoveredInputs);
-      return ActionResult.create(spawnResults, discoveredSchedulingDeps);
-    }
-
-    if (getDotdFile() == null) {
+    } else if (getDotdFile() != null) {
+      discoveredInputs =
+          discoverInputsFromDotdFiles(
+              actionExecutionContext,
+              execRoot,
+              scanningContext.getArtifactResolver(),
+              dotDContents,
+              pathMapper);
+      dotDContents = null; // Garbage collect in-memory .d contents.
+    } else {
       return ActionResult.create(
           spawnResults, getDiscoveredSchedulingDepsFromIncludeScanning(scannedInputs));
     }
 
-    // Post-execute "include scanning", which modifies the action inputs to match what the
-    // compile action actually used by incorporating the results of .d file parsing.
-    NestedSet<Artifact> discoveredInputs =
-        discoverInputsFromDotdFiles(
-            actionExecutionContext,
-            execRoot,
-            scanningContext.getArtifactResolver(),
-            dotDContents,
-            pathMapper);
-    dotDContents = null; // Garbage collect in-memory .d contents.
-
+    // Neither /showIncludes nor .d files reliably report imported C++20 modules.
+    // Retain the module inputs discovered from the modmap for incremental builds.
     if (usedCpp20Modules != null) {
       discoveredInputs =
           NestedSetBuilder.<Artifact>stableOrder()
