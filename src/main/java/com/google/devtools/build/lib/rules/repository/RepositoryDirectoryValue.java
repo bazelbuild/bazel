@@ -92,6 +92,16 @@ public sealed interface RepositoryDirectoryValue extends NotComparableSkyValue {
       return interner.intern(key);
     }
 
+    /**
+     * A fetch restarts for every file or directory it is the first to ask for, but its worker
+     * thread continues where it stopped and only needs the values it asks for next. Reading all
+     * previously requested deps again at every restart would take quadratic time.
+     */
+    @Override
+    public boolean skipsBatchPrefetch() {
+      return true;
+    }
+
     @Override
     public SkyFunctionName functionName() {
       return SkyFunctions.REPOSITORY_DIRECTORY;
