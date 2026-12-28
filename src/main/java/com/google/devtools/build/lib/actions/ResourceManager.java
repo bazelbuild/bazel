@@ -208,6 +208,12 @@ public class ResourceManager implements ResourceEstimator {
   @SuppressWarnings("JdkObsolete")
   private final Deque<WaitingRequest> localRequests = new LinkedList<>();
 
+  // The local requests of tests. They only get what those in localRequests leave: other actions can
+  // be waiting for the outputs of a build action, but hardly ever for a test. A test still gets its
+  // turn: a build has a finite number of build actions, and none waits for a test to get resources.
+  @SuppressWarnings("JdkObsolete")
+  private final Deque<WaitingRequest> localTestRequests = new LinkedList<>();
+
   @SuppressWarnings("JdkObsolete")
   private final Deque<WaitingRequest> dynamicWorkerRequests = new LinkedList<>();
 
@@ -312,6 +318,9 @@ public class ResourceManager implements ResourceEstimator {
     for (WaitingRequest request : localRequests) {
       request.getResourceLatch().getLatch().countDown();
     }
+    for (WaitingRequest request : localTestRequests) {
+      request.getResourceLatch().getLatch().countDown();
+    }
     for (WaitingRequest request : dynamicWorkerRequests) {
       request.getResourceLatch().getLatch().countDown();
     }
@@ -319,6 +328,7 @@ public class ResourceManager implements ResourceEstimator {
       request.getResourceLatch().getLatch().countDown();
     }
     localRequests.clear();
+    localTestRequests.clear();
     dynamicWorkerRequests.clear();
     dynamicStandaloneRequests.clear();
 
@@ -461,6 +471,7 @@ public class ResourceManager implements ResourceEstimator {
     return !usedResources.isEmpty()
         || usedLocalTestCount != 0
         || !localRequests.isEmpty()
+        || !localTestRequests.isEmpty()
         || !dynamicWorkerRequests.isEmpty()
         || !dynamicStandaloneRequests.isEmpty();
   }
@@ -535,7 +546,8 @@ public class ResourceManager implements ResourceEstimator {
     WaitingRequest waitingRequest =
         new WaitingRequest(request, new ResourceLatch(new CountDownLatch(1), /* worker= */ null));
     switch (request.getPriority()) {
-      case LOCAL -> localRequests.addLast(waitingRequest);
+      case LOCAL ->
+          (isDeferredTest(request) ? localTestRequests : localRequests).addLast(waitingRequest);
       case DYNAMIC_WORKER ->
           // Dynamic requests should be LIFO, because we are more likely to win the race on newer
           // actions.
@@ -546,6 +558,15 @@ public class ResourceManager implements ResourceEstimator {
           dynamicStandaloneRequests.addFirst(waitingRequest);
     }
     return waitingRequest.getResourceLatch();
+  }
+
+  /** Returns whether the request has to let the waiting requests of build actions go first. */
+  private static boolean isDeferredTest(ResourceRequest request) {
+    // Only the spawn that runs the test itself takes a test slot, and actions that ask for one with
+    // the "local_test" key of their resource_set. The spawns that process the results of a test
+    // don't, so they can finish what has started.
+    return request.getPriority() == ResourcePriority.LOCAL
+        && request.getResourceSet().getLocalTestCount() > 0;
   }
 
   /** Release resources and process the queues of waiting threads. */
@@ -585,6 +606,7 @@ public class ResourceManager implements ResourceEstimator {
 
   private synchronized void processAllWaitingRequests() throws IOException, InterruptedException {
     processWaitingRequests(localRequests);
+    processWaitingRequests(localTestRequests);
     processWaitingRequests(dynamicWorkerRequests);
     processWaitingRequests(dynamicStandaloneRequests);
   }
@@ -772,7 +794,10 @@ public class ResourceManager implements ResourceEstimator {
 
   @VisibleForTesting
   synchronized int getWaitCount() {
-    return localRequests.size() + dynamicStandaloneRequests.size() + dynamicWorkerRequests.size();
+    return localRequests.size()
+        + localTestRequests.size()
+        + dynamicStandaloneRequests.size()
+        + dynamicWorkerRequests.size();
   }
 
   // Latch which indicates the availability of resources. Also via this latch worker could be passed
