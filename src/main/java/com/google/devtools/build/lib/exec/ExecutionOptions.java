@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.exec;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.actions.ActionExecutionContext.ShowSubcommands;
@@ -417,6 +418,11 @@ public abstract class ExecutionOptions extends OptionsBase {
               Can be used multiple times to specify multiple types of resources. Bazel will limit
               concurrently running actions based on the available resources and the resources required.
 
+              By default, `cpu` is `HOST_CPUS`, and `memory` is `HOST_RAM*.67`, or `HOST_RAM` minus
+              the maximum heap size of the Bazel server if that is less, but at least
+              `HOST_RAM*.33`. With `--experimental_memory_load_scheduling`, `memory` is always
+              `HOST_RAM*.67` by default.
+
               Tests can declare the amount of resources they need by using a tag of the
               `resources:<resource name>:<amount>` format.
               """,
@@ -427,9 +433,34 @@ public abstract class ExecutionOptions extends OptionsBase {
     ImmutableMap.Builder<String, Double> resources = ImmutableMap.builder();
     return resources
         .put(ResourceSet.CPU, LocalHostCapacity.getLocalHostCapacity().getCpuUsage())
-        .put(ResourceSet.MEMORY, .67 * LocalHostCapacity.getLocalHostCapacity().getMemoryMb())
+        .put(
+            ResourceSet.MEMORY,
+            defaultLocalMemoryMb(
+                LocalHostCapacity.getLocalHostCapacity().getMemoryMb(),
+                Runtime.getRuntime().maxMemory() / (1024.0 * 1024.0),
+                getExperimentalMemoryLoadScheduling()))
         .putAll(getLocalResourcesFields())
         .buildKeepingLast();
+  }
+
+  /**
+   * Returns the memory that local actions may use if the user doesn't set it.
+   *
+   * <p>This leaves room for the server's heap. With the JVM's default maximum heap size of a
+   * quarter of the memory, the usual share fits next to it. A server may never fill a very large
+   * heap, so actions always keep the part that is otherwise left to the rest of the system.
+   * Without that, they would run one at a time, or fail with {@code
+   * --noallow_one_action_on_resource_unavailable}.
+   */
+  @VisibleForTesting
+  static double defaultLocalMemoryMb(
+      double hostMemoryMb, double maxHeapMb, boolean memoryLoadScheduling) {
+    double usualMb = .67 * hostMemoryMb;
+    if (memoryLoadScheduling) {
+      // The measured load, which is compared with this limit, already includes the server.
+      return usualMb;
+    }
+    return Math.clamp(hostMemoryMb - maxHeapMb, hostMemoryMb - usualMb, usualMb);
   }
 
   @Option(

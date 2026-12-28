@@ -170,9 +170,10 @@ public class BuildRequestOptionsTest extends BuildIntegrationTestCase {
     ResourceManager resourceManager = new ResourceManager();
     ExecutionTool.configureResourceManager(resourceManager, request);
     double localRam = LocalHostCapacity.getLocalHostCapacity().getMemoryMb();
+    double maxHeap = Runtime.getRuntime().maxMemory() / (1024.0 * 1024.0);
     assertThat(resourceManager.availableResources.getMemoryMb())
         .isWithin(localRam * .0001)
-        .of(LocalHostCapacity.getLocalHostCapacity().getMemoryMb() * .67);
+        .of(Math.clamp(localRam - maxHeap, localRam * .33, localRam * .67));
   }
 
   /**** GPlatform options tests ****/
