@@ -192,6 +192,36 @@ public final class DiskCacheGarbageCollectorTest {
     }
   }
 
+  @Test
+  public void displayString_moreThanTwoGiBPerSecond() {
+    var stats = new CollectionStats(300, 3L << 30, 100, 1L << 30, false, Duration.ofMillis(400));
+
+    assertThat(stats.displayString())
+        .isEqualTo(
+            "Deleted 100 of 300 files, reclaimed 1.0 GiB of 3.0 GiB in 0.40 seconds (250 files/s,"
+                + " 2.5 GiB/s)");
+  }
+
+  @Test
+  public void displayString_lessThanOneMillisecond() {
+    var stats = new CollectionStats(2, 2048, 1, 1024, false, Duration.ofNanos(1));
+
+    assertThat(stats.displayString())
+        .isEqualTo(
+            "Deleted 1 of 2 files, reclaimed 1.0 KiB of 2.0 KiB in 0.00 seconds (1000 files/s,"
+                + " 1000.0 KiB/s)");
+  }
+
+  @Test
+  public void displayString_moreThanOneMinute() {
+    var stats = new CollectionStats(300, 2048, 120, 1024, false, Duration.ofSeconds(120));
+
+    assertThat(stats.displayString())
+        .isEqualTo(
+            "Deleted 120 of 300 files, reclaimed 1.0 KiB of 2.0 KiB in 120.00 seconds (1 files/s,"
+                + " 9 B/s)");
+  }
+
   private void assertFilesExist(String... relativePaths) throws IOException {
     for (String relativePath : relativePaths) {
       Path path = rootDir.getRelative(relativePath);
