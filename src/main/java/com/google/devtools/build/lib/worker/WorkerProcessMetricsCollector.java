@@ -129,6 +129,13 @@ public class WorkerProcessMetricsCollector {
   }
 
   public ImmutableList<WorkerProcessMetrics> collectMetrics() {
+    // Workers can start and finish their first action while the resource usage is collected, which
+    // can take a while with ps. The snapshot says nothing about those.
+    ImmutableSet<Long> usedPids =
+        pidToWorkerProcessMetrics.values().stream()
+            .filter(m -> m.getActionsExecuted() > 0)
+            .map(WorkerProcessMetrics::getProcessId)
+            .collect(toImmutableSet());
     ResourceSnapshot resourceSnapshot = collectResourceUsage();
 
     ImmutableMap<Long, Integer> pidToMemoryInKb = resourceSnapshot.pidToMemoryInKb();
@@ -149,11 +156,12 @@ public class WorkerProcessMetricsCollector {
       int memoryInKb = pidToMemoryInKb.getOrDefault(pid, 0);
 
       if (memoryInKb == 0) {
-        // If it is not measurable, not killed by Bazel but has executed actions, then we assume
-        // that something has happened to the worker process that is not accounted for by Bazel
-        // and set this to KILLED_UNKNOWN. If a separate thread comes along to update the status
-        // with a more specific reason why it is killed, then we allow such an update.
-        if (workerMetric.getActionsExecuted() > 0) {
+        // If it is not measurable, not killed by Bazel but had executed actions before the
+        // collection, then we assume that something has happened to the worker process that is not
+        // accounted for by Bazel and set this to KILLED_UNKNOWN. If a separate thread comes along
+        // to update the status with a more specific reason why it is killed, then we allow such an
+        // update.
+        if (usedPids.contains(pid)) {
           workerMetric.getStatus().maybeUpdateStatus(WorkerProcessStatus.Status.KILLED_UNKNOWN);
         }
         // We want to add the worker metric even if it is not measurable.
