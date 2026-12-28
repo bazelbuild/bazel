@@ -34,7 +34,7 @@ import com.google.devtools.build.lib.util.FileTypeSet;
 public class PlatformRule implements RuleDefinition {
   public static final String DEFAULT_MISSING_TOOLCHAIN_ERROR =
       "For more information on platforms or toolchains see"
-          + " https://bazel.build/concepts/platforms-intro.";
+          + " https://bazel.build/concepts/platforms-intro";
 
   public static final String RULE_NAME = "platform";
   public static final String CONSTRAINT_VALUES_ATTR = "constraint_values";
@@ -87,9 +87,11 @@ public class PlatformRule implements RuleDefinition {
                 .nonconfigurable("Part of the configuration"))
 
         /* <!-- #BLAZE_RULE(platform).ATTRIBUTE(exec_properties) -->
-        A map of strings that affect the way actions are executed remotely. Bazel makes no attempt
-        to interpret this, it is treated as opaque data that's forwarded via the Platform field of
-        the  <a href="https://github.com/bazelbuild/remote-apis">remote execution protocol</a>.
+        A map of strings that affect the way actions are executed remotely. They are forwarded via
+        the Platform field of the <a href="https://github.com/bazelbuild/remote-apis">remote
+        execution protocol</a>, except for execution requirements that only Bazel itself
+        interprets, namely keys starting with <code>no-</code>, <code>supports-</code> or
+        <code>disable-</code> as well as <code>local</code> and <code>worker-key-mnemonic</code>.
 
         This includes any data from the parent platform's <code>exec_properties</code> attributes.
         If the child and parent platform define the same keys, the child's values are kept. Any
@@ -207,6 +209,22 @@ platform(
   <code>//command_line_option:platforms</code> flag to <code>["//:foo"]</code>, or because
   <code>//:foo</code> was used as an execution platform), then the given flags will be set in the
   configuration.
+</p>
+
+<h4 id="platform_flags_changing_platforms">Changing Platforms</h4>
+
+<p>
+  When a transition changes the target platform, the flags of the new platform are applied on top
+  of the existing configuration, which still contains the flags set by the previous platform.
+  A flag that the new platform does not set keeps the value set by the previous platform.
+</p>
+
+<p>
+  To avoid this for a Starlark flag, define it with <code>scope = "platform"</code>. Such a flag
+  is reset to its default value whenever a transition changes the target platform, unless the
+  flag is one of the transition's outputs. In that case, the value returned by the transition is
+  used instead, even if it is the value the flag had before the transition. Platforms are compared
+  by label, so an <code>alias</code> of a platform counts as a different platform.
 </p>
 
 <h4 id=platform_flags_repeated>Platforms and Repeatable Flags</h4>

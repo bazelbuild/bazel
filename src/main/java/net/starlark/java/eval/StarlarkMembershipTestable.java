@@ -17,6 +17,9 @@ package net.starlark.java.eval;
 /**
  * A Starlark value that support membership tests ({@code key in object} and {@code key not in
  * object}).
+ *
+ * <p>Note that {@link StarlarkIndexable.Threaded} (which doesn't extend this interface!) also
+ * denotes values that support membership tests.
  */
 public interface StarlarkMembershipTestable extends StarlarkValue {
   /** Returns whether the key is in the object. */

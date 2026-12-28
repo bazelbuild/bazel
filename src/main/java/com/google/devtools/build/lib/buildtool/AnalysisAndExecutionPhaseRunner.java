@@ -25,7 +25,6 @@ import com.google.devtools.build.lib.analysis.BuildView.ExecutionSetup;
 import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.InvalidConfigurationException;
-import com.google.devtools.build.lib.analysis.test.CoverageArtifactsKnownEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.NoAnalyzeEvent;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
@@ -48,8 +47,8 @@ import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.AspectAnalyzedEvent;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.TestAnalyzedEvent;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.TopLevelTargetAnalyzedEvent;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCachingDependenciesProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheCoordinator;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import java.util.List;
@@ -77,8 +76,8 @@ public final class AnalysisAndExecutionPhaseRunner {
       ExecutionSetup executionSetupCallback,
       BuildConfigurationsCreated buildConfigurationCreatedCallback,
       BuildDriverKeyTestContext buildDriverKeyTestContext,
-      RemoteAnalysisCachingDependenciesProvider remoteAnalysisCachingDependenciesProvider,
-      RemoteAnalysisCacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
+      SkycacheCoordinator skycacheCoordinator,
+      SkycacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
       throws BuildFailedException,
           InterruptedException,
           ViewCreationFailedException,
@@ -107,7 +106,7 @@ public final class AnalysisAndExecutionPhaseRunner {
                 executionSetupCallback,
                 buildConfigurationCreatedCallback,
                 buildDriverKeyTestContext,
-                remoteAnalysisCachingDependenciesProvider,
+                skycacheCoordinator,
                 remoteAnalysisCacheReaderDeps);
       }
 
@@ -157,8 +156,8 @@ public final class AnalysisAndExecutionPhaseRunner {
       ExecutionSetup executionSetupCallback,
       BuildConfigurationsCreated buildConfigurationCreatedCallback,
       BuildDriverKeyTestContext buildDriverKeyTestContext,
-      RemoteAnalysisCachingDependenciesProvider remoteAnalysisCachingDependenciesProvider,
-      RemoteAnalysisCacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
+      SkycacheCoordinator skycacheCoordinator,
+      SkycacheReaderDepsProvider remoteAnalysisCacheReaderDeps)
       throws InterruptedException,
           InvalidConfigurationException,
           ViewCreationFailedException,
@@ -190,6 +189,7 @@ public final class AnalysisAndExecutionPhaseRunner {
             request.getAspects(),
             request.getAspectsParameters(),
             request.getViewOptions(),
+            request.getBuildOptions(),
             request.getKeepGoing(),
             request.getViewOptions().getSkipIncompatibleExplicitTargets(),
             request.getCheckForActionConflicts(),
@@ -198,16 +198,21 @@ public final class AnalysisAndExecutionPhaseRunner {
             request.reportIncompatibleTargets(),
             env.getReporter(),
             env.getEventBus(),
+            env.getMakeEnvironmentListener(),
             env.getRuntime().getBugReporter(),
             /* includeExecutionPhase= */ true,
-            request.getBuildOptions().getSkymeldAnalysisOverlapPercentage(),
             env.getLocalResourceManager(),
             env.getBuildResultListener(),
             executionSetupCallback,
             buildConfigurationCreatedCallback,
             buildDriverKeyTestContext,
+            coverageArtifacts -> {
+              for (BlazeModule blazeModule : env.getRuntime().getBlazeModules()) {
+                blazeModule.coverageArtifactsKnown(coverageArtifacts);
+              }
+            },
             env.getAdditionalConfigurationChangeEvent(),
-            remoteAnalysisCachingDependenciesProvider,
+            skycacheCoordinator,
             remoteAnalysisCacheReaderDeps);
   }
 
@@ -229,7 +234,8 @@ public final class AnalysisAndExecutionPhaseRunner {
       List<String> requestedTargetPatterns,
       boolean keepGoing,
       int loadingPhaseThreads)
-      throws ViewCreationFailedException, RepositoryMappingResolutionException,
+      throws ViewCreationFailedException,
+          RepositoryMappingResolutionException,
           InterruptedException {
     ImmutableSet.Builder<Label> explicitTargetPatterns = ImmutableSet.builder();
 
@@ -318,13 +324,6 @@ public final class AnalysisAndExecutionPhaseRunner {
     public void handleTestAnalyzed(TestAnalyzedEvent e) {
       for (BlazeModule blazeModule : blazeModules) {
         blazeModule.afterSingleTestAnalysis(buildRequest, e.configuredTarget());
-      }
-    }
-
-    @Subscribe
-    public void handleKnownCoverageArtifacts(CoverageArtifactsKnownEvent e) {
-      for (BlazeModule blazeModule : blazeModules) {
-        blazeModule.coverageArtifactsKnown(e.coverageArtifacts());
       }
     }
 

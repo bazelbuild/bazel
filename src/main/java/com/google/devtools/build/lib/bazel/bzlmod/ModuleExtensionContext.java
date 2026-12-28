@@ -51,6 +51,7 @@ import net.starlark.java.eval.StarlarkSemantics;
 public class ModuleExtensionContext extends StarlarkBaseExternalContext {
   private final ModuleExtensionId extensionId;
   private final StarlarkList<StarlarkBazelModule> modules;
+  @Nullable private final StarlarkBazelModule definingModule;
   private final Facts facts;
   private final boolean rootModuleHasNonDevDependency;
 
@@ -67,6 +68,7 @@ public class ModuleExtensionContext extends StarlarkBaseExternalContext {
       @Nullable RepositoryRemoteExecutor remoteExecutor,
       ModuleExtensionId extensionId,
       StarlarkList<StarlarkBazelModule> modules,
+      @Nullable StarlarkBazelModule definingModule,
       Facts facts,
       boolean rootModuleHasNonDevDependency,
       ImmutableMap<String, Optional<String>> staticEnvVars,
@@ -86,6 +88,7 @@ public class ModuleExtensionContext extends StarlarkBaseExternalContext {
         /* allowWatchingPathsOutsideWorkspace= */ false);
     this.extensionId = extensionId;
     this.modules = modules;
+    this.definingModule = definingModule;
     this.facts = facts;
     this.rootModuleHasNonDevDependency = rootModuleHasNonDevDependency;
     // Record inputs to the extension that are known prior to evaluation.
@@ -123,6 +126,43 @@ public class ModuleExtensionContext extends StarlarkBaseExternalContext {
               + " breadth-first search starting from the root module.")
   public StarlarkList<StarlarkBazelModule> getModules() {
     return modules;
+  }
+
+  @StarlarkMethod(
+      name = "root_module",
+      structField = true,
+      allowReturnNones = true,
+      doc =
+          """
+          The <a href="../builtins/bazel_module.html">bazel_module</a> object for the root \
+          module if it uses this module extension, or <code>None</code> otherwise. If not \
+          <code>None</code>, this is the same object as the first element of \
+          <a href="#modules"><code>modules</code></a>.
+          """)
+  @Nullable
+  public StarlarkBazelModule getRootModule() {
+    if (modules.isEmpty() || !modules.get(0).isRoot()) {
+      return null;
+    }
+    return modules.get(0);
+  }
+
+  @StarlarkMethod(
+      name = "defining_module",
+      structField = true,
+      allowReturnNones = true,
+      doc =
+          """
+          The <a href="../builtins/bazel_module.html">bazel_module</a> object for the module \
+          whose repository contains the <code>.bzl</code> file that defines this module \
+          extension, or <code>None</code> if that module does not itself use the extension. \
+          The module is identified by its repository, not by its name, so this also works \
+          when the extension is used under a different apparent name or with \
+          <code>multiple_version_override</code>.
+          """)
+  @Nullable
+  public StarlarkBazelModule getDefiningModule() {
+    return definingModule;
   }
 
   @StarlarkMethod(
@@ -214,53 +254,105 @@ public class ModuleExtensionContext extends StarlarkBaseExternalContext {
         @Param(
             name = "root_module_direct_deps",
             doc =
-                "The names of the repositories that the extension considers to be direct"
-                    + " dependencies of the root module. If the root module imports additional"
-                    + " repositories or does not import all of these repositories via <a"
+                "The repositories that the extension considers to be direct dependencies of the"
+                    + " root module. Can be specified as either a list of repository names or a"
+                    + " dict mapping module-local names to extension-exported names.<p>When"
+                    + " specified as a <b>list</b> (e.g., <code>[\"foo\", \"bar\"]</code>), the"
+                    + " repository names are used as-is in both the extension and the module.<p>"
+                    + " When specified as a <b>dict</b> (e.g., <code>{\"my_foo\": \"ext_foo\"}"
+                    + "</code>), the keys are the names used in the root module's"
+                    + " <code>use_repo</code> calls, and the values are the names of the"
+                    + " repositories created by the extension. This allows the root module to"
+                    + " import repositories under different names than those created by the"
+                    + " extension. Dict values may contain <code>{name}</code> and"
+                    + " <code>{version}</code>, which expand to the root module's name and"
+                    + " normalized version. If the root module doesn't specify a name or"
+                    + " version, the corresponding placeholder expands to an empty string."
+                    + " For example, <code>{\"foo\": \"{name}_foo\"}</code>"
+                    + " imports the repository with the module name as a prefix."
+                    + " <code>bazel mod tidy</code> preserves these placeholders in"
+                    + " <code>use_repo</code>. Values must be unique after expansion."
+                    + " A key that differs from its value"
+                    + " must be a valid Starlark identifier that is not a keyword, since"
+                    + " <code>bazel mod tidy</code> passes it to <code>use_repo</code> as a"
+                    + " keyword argument.<p>Existing <code>use_repo</code> imports are matched by"
+                    + " the name of the repository created by the extension: if the root module"
+                    + " already imports a repository under a different name than the key,"
+                    + " <code>bazel mod tidy</code> keeps that import as-is rather than renaming"
+                    + " it.<p>If the root module imports additional repositories or does"
+                    + " not import all of these repositories via <a"
                     + " href=\"../globals/module.html#use_repo\"><code>use_repo</code></a>, Bazel"
                     + " will print a warning when the extension is evaluated, instructing the user"
                     + " to run <code>bazel mod tidy</code> to fix the <code>use_repo</code> calls"
-                    + " automatically. <p>If one of <code>root_module_direct_deps</code> and"
-                    + " will print a warning and a fixup command when the extension is"
-                    + " evaluated.<p>If one of <code>root_module_direct_deps</code> and"
+                    + " automatically.<p>If one of <code>root_module_direct_deps</code> and"
                     + " <code>root_module_direct_dev_deps</code> is specified, the other has to be"
-                    + " as well. The lists specified by these two parameters must be"
-                    + " disjoint.<p>Exactly one of <code>root_module_direct_deps</code> and"
+                    + " as well. The repositories specified by these two parameters must be"
+                    + " disjoint (neither module-local names nor extension-exported names can"
+                    + " overlap).<p>Exactly one of <code>root_module_direct_deps</code> and"
                     + " <code>root_module_direct_dev_deps</code> can be set to the special value"
                     + " <code>\"all\"</code>, which is treated as if a list with the names of"
-                    + " all repositories generated by the extension was specified as the value.",
+                    + " all repositories generated by the extension was specified as the value. The"
+                    + " other one must then be an empty list or dict.",
             positional = false,
             named = true,
             defaultValue = "None",
             allowedTypes = {
               @ParamType(type = Sequence.class, generic1 = String.class),
+              @ParamType(type = Dict.class, generic1 = String.class),
               @ParamType(type = String.class),
               @ParamType(type = NoneType.class)
             }),
         @Param(
             name = "root_module_direct_dev_deps",
             doc =
-                "The names of the repositories that the extension considers to be direct dev"
-                    + " dependencies of the root module. If the root module imports additional"
-                    + " repositories or does not import all of these repositories via <a"
+                "The repositories that the extension considers to be direct dev dependencies of"
+                    + " the root module. Can be specified as either a list of repository names or a"
+                    + " dict mapping module-local names to extension-exported names.<p>When"
+                    + " specified as a <b>list</b> (e.g., <code>[\"foo\", \"bar\"]</code>), the"
+                    + " repository names are used as-is in both the extension and the module.<p>"
+                    + " When specified as a <b>dict</b> (e.g., <code>{\"my_foo\": \"ext_foo\"}"
+                    + "</code>), the keys are the names used in the root module's"
+                    + " <code>use_repo</code> calls, and the values are the names of the"
+                    + " repositories created by the extension. This allows the root module to"
+                    + " import repositories under different names than those created by the"
+                    + " extension. Dict values may contain <code>{name}</code> and"
+                    + " <code>{version}</code>, which expand to the root module's name and"
+                    + " normalized version. If the root module doesn't specify a name or"
+                    + " version, the corresponding placeholder expands to an empty string."
+                    + " For example, <code>{\"foo\": \"{name}_foo\"}</code>"
+                    + " imports the repository with the module name as a prefix."
+                    + " <code>bazel mod tidy</code> preserves these placeholders in"
+                    + " <code>use_repo</code>. Values must be unique after expansion."
+                    + " A key that differs from its value"
+                    + " must be a valid Starlark identifier that is not a keyword, since"
+                    + " <code>bazel mod tidy</code> passes it to <code>use_repo</code> as a"
+                    + " keyword argument.<p>Existing <code>use_repo</code> imports are matched by"
+                    + " the name of the repository created by the extension: if the root module"
+                    + " already imports a repository under a different name than the key,"
+                    + " <code>bazel mod tidy</code> keeps that import as-is rather than renaming"
+                    + " it.<p>If the root module imports additional repositories or does"
+                    + " not import all of these repositories via <a"
                     + " href=\"../globals/module.html#use_repo\"><code>use_repo</code></a> on an"
                     + " extension proxy created with <code><a"
                     + " href=\"../globals/module.html#use_extension\">use_extension</a>(...,"
-                    + " dev_dependency = True)</code>, Bazel will print a warning when the "
+                    + " dev_dependency = True)</code>, Bazel will print a warning when the"
                     + " extension is evaluated, instructing the user to run"
                     + " <code>bazel mod tidy</code> to fix the <code>use_repo</code> calls"
-                    + " automatically. <p>If one of <code>root_module_direct_deps</code> and"
+                    + " automatically.<p>If one of <code>root_module_direct_deps</code> and"
                     + " <code>root_module_direct_dev_deps</code> is specified, the other has to be"
-                    + " as well. The lists specified by these two parameters must be"
-                    + " disjoint.<p>Exactly one of <code>root_module_direct_deps</code> and"
+                    + " as well. The repositories specified by these two parameters must be"
+                    + " disjoint (neither module-local names nor extension-exported names can"
+                    + " overlap).<p>Exactly one of <code>root_module_direct_deps</code> and"
                     + " <code>root_module_direct_dev_deps</code> can be set to the special value"
                     + " <code>\"all\"</code>, which is treated as if a list with the names of"
-                    + " all repositories generated by the extension was specified as the value.",
+                    + " all repositories generated by the extension was specified as the value. The"
+                    + " other one must then be an empty list or dict.",
             positional = false,
             named = true,
             defaultValue = "None",
             allowedTypes = {
               @ParamType(type = Sequence.class, generic1 = String.class),
+              @ParamType(type = Dict.class, generic1 = String.class),
               @ParamType(type = String.class),
               @ParamType(type = NoneType.class)
             }),

@@ -14,7 +14,9 @@
 
 package com.google.devtools.build.lib.skyframe;
 
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeFalse;
+import static org.junit.Assume.assumeTrue;
 
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.ImmutableSet;
@@ -24,6 +26,7 @@ import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.cmdline.IgnoredSubdirectories;
 import com.google.devtools.build.lib.skyframe.DiffAwareness.View;
 import com.google.devtools.build.lib.testing.common.FakeOptions;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.ModifiedFileSet;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.common.options.Options;
@@ -36,6 +39,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -43,6 +47,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
@@ -82,9 +87,7 @@ public class MacOSXFsEventsDiffAwarenessTest {
   @Before
   public void setUp() throws Exception {
     watchedPath = com.google.common.io.Files.createTempDir().getCanonicalFile().toPath();
-    underTest =
-        new MacOSXFsEventsDiffAwareness(
-            watchedPath, IgnoredSubdirectories.EMPTY, new FsEventsNativeDepsServiceImpl());
+    underTest = new MacOSXFsEventsDiffAwareness(watchedPath, IgnoredSubdirectories.EMPTY);
     LocalDiffAwareness.Options localDiffOptions =
         Options.getDefaults(LocalDiffAwareness.Options.class);
     localDiffOptions.setWatchFS(true);
@@ -246,5 +249,76 @@ public class MacOSXFsEventsDiffAwarenessTest {
     }
 
     assertDiff(view1, Iterables.concat(dirToFilesToCreate.keySet(), dirToFilesToCreate.values()));
+  }
+
+  @Test
+  public void testCloseDuringConcurrentFileChanges() throws Exception {
+    assumeTrue(OS.getCurrent() == OS.DARWIN);
+
+    LocalDiffAwareness.Options watchFsDisabledOptions =
+        Options.getDefaults(LocalDiffAwareness.Options.class);
+    watchFsDisabledOptions.setWatchFS(false);
+    OptionsProvider watchFsDisabledProvider = FakeOptions.of(watchFsDisabledOptions);
+
+    Path churnDir = Files.createDirectory(watchedPath.resolve("churn"));
+    Path ignoredDir = Files.createDirectory(watchedPath.resolve("ignored"));
+    IgnoredSubdirectories ignoredSubdirectories =
+        IgnoredSubdirectories.of(
+            ImmutableSet.of(PathFragment.create(ignoredDir.toString()).toRelative()));
+    AtomicBoolean stopWriter = new AtomicBoolean(false);
+    AtomicReference<Throwable> writerError = new AtomicReference<>(null);
+    Thread writer =
+        new Thread(
+            () -> {
+              try {
+                int batch = 0;
+                while (!stopWriter.get()) {
+                  for (int i = 0; i < 20; i++) {
+                    Path file = churnDir.resolve("f" + i);
+                    Files.writeString(file, Integer.toString(batch));
+                  }
+                  for (int i = 0; i < 20; i++) {
+                    Files.deleteIfExists(churnDir.resolve("f" + i));
+                  }
+                  batch++;
+                }
+              } catch (Throwable t) {
+                writerError.compareAndSet(null, t);
+              }
+            },
+            "fsevents-test-writer");
+    writer.start();
+    try {
+      for (int i = 0; i < 50; i++) {
+        IgnoredSubdirectories ignored =
+            i % 2 == 0 ? IgnoredSubdirectories.EMPTY : ignoredSubdirectories;
+        MacOSXFsEventsDiffAwareness diffAwareness =
+            new MacOSXFsEventsDiffAwareness(watchedPath, ignored);
+        boolean closedViaToggle = false;
+        try {
+          View view1 = diffAwareness.getCurrentView(watchFsEnabledProvider);
+          Thread.sleep(Duration.ofMillis(5));
+          if (i % 2 == 0) {
+            View view2 = diffAwareness.getCurrentView(watchFsEnabledProvider);
+            var _ = diffAwareness.getDiff(view1, view2);
+          } else {
+            assertThrows(
+                BrokenDiffAwarenessException.class,
+                () -> diffAwareness.getCurrentView(watchFsDisabledProvider));
+            closedViaToggle = true;
+          }
+        } finally {
+          if (!closedViaToggle) {
+            diffAwareness.close();
+          }
+        }
+      }
+    } finally {
+      stopWriter.set(true);
+      writer.join();
+    }
+    if (writerError.get() != null) {
+      throw new AssertionError("Background writer thread failed", writerError.get());
+    }
   }
 }

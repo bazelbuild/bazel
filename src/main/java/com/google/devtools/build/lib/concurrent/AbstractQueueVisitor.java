@@ -24,6 +24,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.devtools.build.lib.concurrent.ErrorClassifier.ErrorClassification;
+import com.google.devtools.build.lib.concurrent.QuiescingTask.PriorityTier;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
@@ -32,6 +33,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ForkJoinTask;
+import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -90,10 +92,28 @@ public class AbstractQueueVisitor implements QuiescingExecutor {
    * the {@code outstandingFutures}. This allows concurrent future registration, but ensures that
    * canceling only happens when there are no concurrent modifications to the set since that
    * requires iterating over all elements.
+   *
+   * <p>On a fail-fast abort, {@code cancelAllFutures} runs without {@code threadInterrupted} being
+   * set. It then sets {@code futuresCancelled} under the <em>write</em> lock, and threads holding
+   * the <em>read</em> lock must check that flag as well.
    */
   private final ReadWriteLock outstandingFuturesLock = new ReentrantReadWriteLock();
 
   private final Set<ListenableFuture<?>> outstandingFutures = Sets.newConcurrentHashSet();
+
+  /**
+   * Set (under the <em>write</em> lock of {@link #outstandingFuturesLock}) once {@link
+   * #cancelAllFutures} has committed to the set of {@link #outstandingFutures} to cancel. Only ever
+   * transitions from {@code false} to {@code true}.
+   *
+   * <p>A future registered after the sweep would never be cancelled. If nothing else completes it
+   * (e.g. because it waits for work that {@link #blockNewActions} now skips), {@link
+   * #remainingTasks} never reaches zero and {@link #awaitTermination} hangs. This happens on a
+   * fail-fast abort, which, unlike an interrupt, does not set {@link #threadInterrupted}, so tasks
+   * still running after the sweep can register futures. {@link #dependOnFuture} therefore cancels
+   * any future registered once this is set.
+   */
+  private boolean futuresCancelled = false;
 
   /**
    * Flag used to record when all threads were killed by failed action execution. Only ever
@@ -108,6 +128,12 @@ public class AbstractQueueVisitor implements QuiescingExecutor {
   private final ConcurrentHashMap<Thread, AtomicInteger> jobs = new ConcurrentHashMap<>();
 
   private final ExecutorService executorService;
+
+  /**
+   * Whether submitted {@link QuiescingTask}s are dequeued according to {@link
+   * QuiescingTask#compareTo} rather than FIFO or work-stealing order.
+   */
+  private final boolean ordersTasksByPriority;
 
   /**
    * Flag used to record when the main thread (the thread which called {@link #awaitQuiescence}) is
@@ -166,6 +192,23 @@ public class AbstractQueueVisitor implements QuiescingExecutor {
 
   public static ExecutorService createExecutorService(int parallelism, String poolName) {
     return NamedForkJoinPool.newNamedPool(poolName, parallelism);
+  }
+
+  /**
+   * Creates a fixed-size {@link ThreadPoolExecutor} backed by a {@link PriorityBlockingQueue}.
+   *
+   * <p>The returned executor only accepts {@link Comparable} {@link Runnable}s (such as {@link
+   * QuiescingTask}) submitted via {@link ExecutorService#execute(Runnable)}. Calling {@code
+   * submit()} wraps tasks in a non-{@link Comparable} {@link java.util.concurrent.FutureTask} and
+   * will fail with {@link ClassCastException}.
+   */
+  public static ExecutorService createPriorityExecutorService(int parallelism, String poolName) {
+    return createExecutorService(
+        parallelism,
+        /* keepAliveTime= */ 1L,
+        /* units= */ TimeUnit.SECONDS,
+        /* workQueue= */ new PriorityBlockingQueue<>(),
+        poolName);
   }
 
   public static AbstractQueueVisitor createWithExecutorService(
@@ -258,7 +301,26 @@ public class AbstractQueueVisitor implements QuiescingExecutor {
     this.exceptionHandlingMode = exceptionHandlingMode;
     this.executorOwnership = executorOwnership;
     this.executorService = Preconditions.checkNotNull(executorService);
+    this.ordersTasksByPriority = ordersTasksByPriority(this.executorService);
     this.errorClassifier = Preconditions.checkNotNull(errorClassifier);
+  }
+
+  /**
+   * Returns whether this visitor's primary executor dequeues submitted {@link QuiescingTask}s in
+   * priority order via {@link QuiescingTask#compareTo}.
+   */
+  public final boolean ordersTasksByPriority() {
+    return ordersTasksByPriority;
+  }
+
+  /**
+   * Returns whether {@code executorService} is a {@link ThreadPoolExecutor} backed by a {@link
+   * PriorityBlockingQueue}, meaning submitted {@link QuiescingTask}s are dequeued according to
+   * {@link QuiescingTask#compareTo}.
+   */
+  static boolean ordersTasksByPriority(ExecutorService executorService) {
+    return executorService instanceof ThreadPoolExecutor threadPoolExecutor
+        && threadPoolExecutor.getQueue() instanceof PriorityBlockingQueue;
   }
 
   @Override
@@ -352,6 +414,14 @@ public class AbstractQueueVisitor implements QuiescingExecutor {
     private RunnableQuiescingTask(AbstractQueueVisitor visitor, Runnable runnable) {
       super(visitor);
       this.runnable = Preconditions.checkNotNull(runnable);
+    }
+
+    @Override
+    public PriorityTier priorityTier() {
+      // Raw Runnables submitted to a priority visitor (e.g. helper tasks spawned mid-evaluation)
+      // carry no graph depth and assist already-running work, so run them in IN_PROGRESS (highest
+      // priority).
+      return PriorityTier.IN_PROGRESS;
     }
 
     @Override
@@ -504,6 +574,14 @@ public class AbstractQueueVisitor implements QuiescingExecutor {
         throw new InterruptedException();
       }
       remainingTasks.incrementAndGet();
+      if (futuresCancelled) {
+        // The sweep in cancelAllFutures has already run, so nothing else would cancel this future.
+        // Still count it and let the listener below uncount it, so that the caller sees the same
+        // behavior as for a future that is cancelled by the sweep.
+        future.addListener(this::decrementRemainingTasks, MoreExecutors.directExecutor());
+        future.cancel(/* mayInterruptIfRunning= */ true);
+        return;
+      }
       outstandingFutures.add(future);
       future.addListener(() -> markFutureDone(future), MoreExecutors.directExecutor());
     } finally {
@@ -515,7 +593,7 @@ public class AbstractQueueVisitor implements QuiescingExecutor {
     decrementRemainingTasks();
     outstandingFuturesLock.readLock().lock();
     try {
-      if (threadInterrupted) {
+      if (threadInterrupted || futuresCancelled) {
         // Since futures get worked on asynchronously, there is an inherent race between this method
         // being called and the future getting canceled. If we get here, the other thread either
         // already attempted to cancel the future, or is just about to do so. In either case, no
@@ -634,6 +712,7 @@ public class AbstractQueueVisitor implements QuiescingExecutor {
     // Nobody else can modify outstandingFutures while this thread is holding the write lock.
     outstandingFuturesLock.writeLock().lock();
     try {
+      futuresCancelled = true;
       for (ListenableFuture<?> future : outstandingFutures) {
         future.cancel(/*mayInterruptIfRunning=*/ true);
       }

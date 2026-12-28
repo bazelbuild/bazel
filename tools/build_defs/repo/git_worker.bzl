@@ -150,10 +150,78 @@ def _update(ctx, git_repo):
         update_submodules(ctx, git_repo)
 
 def init(ctx, git_repo):
-    cl = ["git", "init", str(git_repo.directory)]
+    cl = ["git", "init"]
+    object_format = _get_object_format(ctx, git_repo)
+    if object_format:
+        cl.append("--object-format=" + object_format)
+    cl.append(str(git_repo.directory))
     st = ctx.execute(cl, environment = ctx.os.environ | _GIT_LOCAL_ENV_VARS)
     if st.return_code != 0:
         _error(ctx.name, cl, st.stderr)
+
+# Object formats (hash algorithms) supported by Git, keyed by the length of their hex object IDs.
+_OBJECT_FORMATS_BY_ID_LENGTH = {
+    40: "sha1",
+    64: "sha256",
+}
+
+def _object_format_of(object_id):
+    """Returns the object format of a full hex object ID, or None if it isn't one."""
+    if object_id.lstrip("0123456789abcdefABCDEF"):
+        return None
+    return _OBJECT_FORMATS_BY_ID_LENGTH.get(len(object_id))
+
+def _get_object_format(ctx, git_repo):
+    """Returns the object format to initialize the local repository with.
+
+    Git can't fetch from a remote repository that uses a different object format (SHA-1 or
+    SHA-256), so the local repository has to match the remote. If a full commit hash is given, its
+    length determines the format. Otherwise, the remote is asked for it. Choosing the format
+    explicitly also keeps Git's default object format, which users can configure and which becomes
+    SHA-256 in Git 3.0, from breaking fetches of SHA-1 repositories.
+
+    Returns None if Git's default object format should be used.
+    """
+    object_format = _object_format_of(ctx.attr.commit)
+
+    git_version = _git_version(ctx)
+    if git_version.major < 2 or (git_version.major == 2 and git_version.minor < 29):
+        # Git versions before 2.29 only support SHA-1 and don't have `--object-format`.
+        if object_format == "sha256":
+            fail("@%s: commit %s is a SHA-256 hash, which requires Git 2.29 or later, but Git %s was found" % (
+                ctx.name,
+                ctx.attr.commit,
+                git_version.full_str,
+            ))
+        return None
+
+    if not object_format:
+        object_format = _query_object_format(ctx, git_repo)
+    return object_format
+
+def _query_object_format(ctx, git_repo):
+    """Returns the object format of the remote repository, or None if it can't be determined.
+
+    The format is derived from the length of the object IDs the remote advertises for the refs that
+    are about to be fetched.
+    """
+    patterns = ["HEAD"]
+    if ctx.attr.tag:
+        patterns.append("refs/tags/" + ctx.attr.tag)
+    elif ctx.attr.branch:
+        patterns.append("refs/heads/" + ctx.attr.branch)
+    st = ctx.execute(
+        ["git", "ls-remote", "--", git_repo.remote] + patterns,
+        environment = ctx.os.environ | _GIT_LOCAL_ENV_VARS,
+    )
+    if st.return_code != 0:
+        # Fall back to Git's default and let the subsequent fetch report the error.
+        return None
+    for line in st.stdout.splitlines():
+        object_format = _object_format_of(line.partition("\t")[0])
+        if object_format:
+            return object_format
+    return None
 
 def add_origin(ctx, git_repo, remote):
     _git(ctx, git_repo, "remote", "add", "origin", remote)

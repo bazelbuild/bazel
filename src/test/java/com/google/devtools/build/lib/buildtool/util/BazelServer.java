@@ -59,7 +59,6 @@ import com.google.devtools.build.lib.runtime.BlazeCommandResult;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.BlazeServerStartupOptions;
-import com.google.devtools.build.lib.runtime.BlazeService;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.NoSpawnCacheModule;
 import com.google.devtools.build.lib.runtime.ServerBuilder;
@@ -73,8 +72,6 @@ import com.google.devtools.build.lib.runtime.commands.QueryCommand;
 import com.google.devtools.build.lib.runtime.commands.RunCommand;
 import com.google.devtools.build.lib.runtime.commands.TestCommand;
 import com.google.devtools.build.lib.sandbox.SandboxModule;
-import com.google.devtools.build.lib.server.FailureDetails.Command;
-import com.google.devtools.build.lib.server.FailureDetails.Command.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.shell.WindowsSubprocessFactory;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
@@ -86,12 +83,10 @@ import com.google.devtools.build.lib.skyframe.SkymeldModule;
 import com.google.devtools.build.lib.skyframe.util.SkyframeExecutorTestUtils;
 import com.google.devtools.build.lib.standalone.StandaloneModule;
 import com.google.devtools.build.lib.testutil.TestConstants;
-import com.google.devtools.build.lib.testutil.TestServices;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.OS;
-import com.google.devtools.build.lib.util.SerializedAbruptExitException;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
@@ -104,8 +99,6 @@ import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
-import com.google.protobuf.ExtensionRegistryLite;
-import com.google.protobuf.InvalidProtocolBufferException;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -158,10 +151,9 @@ public class BazelServer implements TestRule, AutoCloseable {
   private final List<String> persistentOptions = new ArrayList<>();
   private OutErr customOutErr;
 
-  protected BazelServer(List<BlazeModule> userModules, Set<EventKind> additionalEvents) {
-    this.userModules = userModules;
-    this.additionalEvents =
-        additionalEvents != null ? ImmutableSet.copyOf(additionalEvents) : ImmutableSet.of();
+  protected BazelServer(Builder builder) {
+    this.userModules = new ArrayList<>(builder.modules);
+    this.additionalEvents = ImmutableSet.copyOf(builder.additionalEvents);
   }
 
   /** Initializes the server and workspace if not already initialized. */
@@ -215,7 +207,7 @@ public class BazelServer implements TestRule, AutoCloseable {
 
     /** Factory method to create the server instance. Subclasses can override. */
     protected BazelServer createServer() {
-      return new BazelServer(new ArrayList<>(modules), additionalEvents);
+      return new BazelServer(this);
     }
 
     @Override
@@ -260,11 +252,6 @@ public class BazelServer implements TestRule, AutoCloseable {
   /** Returns the startup option classes parsed during server initialization. */
   protected ImmutableList<Class<? extends OptionsBase>> getStartupOptionClasses() {
     return ImmutableList.of(BlazeServerStartupOptions.class);
-  }
-
-  /** Returns the default services registered with the server runtime. */
-  protected ImmutableList<BlazeService> getDefaultServices() {
-    return TestServices.BLAZE_SERVICES;
   }
 
   /**
@@ -393,9 +380,6 @@ public class BazelServer implements TestRule, AutoCloseable {
 
     for (BlazeModule module : getDefaultModules(serverDirectories, directories)) {
       runtimeBuilder.addBlazeModule(module);
-    }
-    for (BlazeService service : getDefaultServices()) {
-      runtimeBuilder.addBlazeService(service);
     }
     for (BlazeModule userModule : userModules) {
       runtimeBuilder.addBlazeModule(userModule);
@@ -790,7 +774,6 @@ public class BazelServer implements TestRule, AutoCloseable {
         "--default_visibility=public",
         "--noshow_progress",
         "--nouse_ijars",
-        "--noexperimental_collect_system_network_usage",
         "--experimental_extended_sanity_checks");
     defaults.addAll(TestConstants.PRODUCT_SPECIFIC_FLAGS);
     defaults.addAll(TestConstants.PRODUCT_SPECIFIC_BUILD_LANG_OPTIONS);
@@ -798,7 +781,7 @@ public class BazelServer implements TestRule, AutoCloseable {
       defaults.add("--override_repository=bazel_tools=embedded_tools");
     }
     if (OS.getCurrent() == OS.WINDOWS) {
-      defaults.add("--shell_executable=c:/msys64/usr/bin/bash.exe");
+      defaults.add("--shell_executable=C:/msys64/usr/bin/bash.exe");
     }
     return defaults.build();
   }
@@ -826,31 +809,8 @@ public class BazelServer implements TestRule, AutoCloseable {
   private static void prepareRuntimeBuilder(BlazeRuntime.Builder builder)
       throws AbruptExitException {
     var startupOptions = builder.getStartupOptionsProvider();
-    var blazeServices = builder.getBlazeServices();
-    for (BlazeService blazeService : blazeServices) {
-      try {
-        blazeService.globalInit(startupOptions, blazeServices);
-      } catch (SerializedAbruptExitException e) {
-        try {
-          FailureDetail failureDetail =
-              FailureDetail.parseFrom(
-                  e.getSerializedFailureDetail(), ExtensionRegistryLite.getEmptyRegistry());
-          throw new AbruptExitException(DetailedExitCode.of(failureDetail), e);
-        } catch (InvalidProtocolBufferException ipbe) {
-          throw new AbruptExitException(
-              DetailedExitCode.of(
-                  FailureDetail.newBuilder()
-                      .setMessage(
-                          "Failed to parse FailureDetail from SerializedAbruptExitException: "
-                              + ipbe.getMessage())
-                      .setCommand(Command.newBuilder().setCode(Code.COMMAND_FAILURE_UNKNOWN))
-                      .build()),
-              ipbe);
-        }
-      }
-    }
     for (BlazeModule blazeModule : builder.getBlazeModules()) {
-      blazeModule.globalInit(startupOptions, blazeServices);
+      blazeModule.globalInit(startupOptions);
     }
   }
 

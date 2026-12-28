@@ -24,6 +24,7 @@ import com.google.common.collect.Iterables;
 import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.RunfilesTree;
 import com.google.devtools.build.lib.actions.RunfilesTreeAction;
 import com.google.devtools.build.lib.analysis.AnalysisResult;
@@ -391,13 +392,11 @@ public class TestActionBuilderTest extends BuildViewTestCase {
         getTestStatusArtifacts("//javatests/timeouts:small_no_timeout");
     TestRunnerAction testAction =
         (TestRunnerAction) getGeneratingAction(Iterables.get(testStatusList, 0));
-    Integer timeout = testAction.getTestProperties().getTimeout().getTimeoutSeconds();
-    assertThat(timeout).isEqualTo(TestTimeout.SHORT.getTimeoutSeconds());
+    assertThat(testAction.getTestProperties().getTimeout()).isEqualTo(TestTimeout.SHORT);
 
     testStatusList = getTestStatusArtifacts("//javatests/timeouts:small_with_timeout");
     testAction = (TestRunnerAction) getGeneratingAction(Iterables.get(testStatusList, 0));
-    timeout = testAction.getTestProperties().getTimeout().getTimeoutSeconds();
-    assertThat(timeout).isEqualTo(TestTimeout.LONG.getTimeoutSeconds());
+    assertThat(testAction.getTestProperties().getTimeout()).isEqualTo(TestTimeout.LONG);
   }
 
   @Test
@@ -884,6 +883,84 @@ public class TestActionBuilderTest extends BuildViewTestCase {
         "load('@rules_cc//cc:cc_test.bzl', 'cc_test')",
         "filegroup(name = 'bad_cov_gen')",
         "cc_test(name = 'some_test')");
+  }
+
+  @Test
+  public void testCollectCoverageScriptOnlyDependedOnWithCoverage(
+      @TestParameter boolean collectCodeCoverage) throws Exception {
+    if (collectCodeCoverage) {
+      useConfiguration("--collect_code_coverage");
+    }
+    scratch.file(
+        "some_test.bzl",
+        """
+        def _some_test_impl(ctx):
+            script = ctx.actions.declare_file(ctx.attr.name + ".sh")
+            ctx.actions.write(script, "shell script goes here", is_executable = True)
+            return [DefaultInfo(executable = script)]
+
+        some_test = rule(
+            implementation = _some_test_impl,
+            test = True,
+        )
+        """);
+    scratch.file("BUILD", "load(':some_test.bzl', 'some_test')", "some_test(name = 'some_test')");
+
+    ConfiguredTarget collectCoverageScript =
+        getDirectPrerequisite(
+            getConfiguredTarget("//:some_test"),
+            TestConstants.TOOLS_REPOSITORY.getCanonicalForm() + "//tools/test:collect_coverage");
+    if (collectCodeCoverage) {
+      assertThat(collectCoverageScript).isNotNull();
+    } else {
+      assertThat(collectCoverageScript).isNull();
+    }
+  }
+
+  @Test
+  public void testPathMappingRequirementsDroppedWithCoverage(
+      @TestParameter boolean collectCodeCoverage) throws Exception {
+    useConfiguration(
+        "--modify_execution_info=TestRunner=+supports-heuristic-path-mapping",
+        collectCodeCoverage ? "--collect_code_coverage" : "--nocollect_code_coverage");
+    scratch.file(
+        "some_test.bzl",
+        """
+        def _some_test_impl(ctx):
+            script = ctx.actions.declare_file(ctx.attr.name + ".sh")
+            ctx.actions.write(script, "shell script goes here", is_executable = True)
+            return [DefaultInfo(executable = script)]
+
+        some_test = rule(
+            implementation = _some_test_impl,
+            test = True,
+        )
+        """);
+    scratch.file(
+        "BUILD",
+        """
+        load(":some_test.bzl", "some_test")
+
+        some_test(
+            name = "some_test",
+            tags = ["supports-path-mapping"],
+        )
+        """);
+
+    TestRunnerAction testAction =
+        (TestRunnerAction) getGeneratingAction(getTestStatusArtifacts("//:some_test").get(0));
+    assertThat(testAction.isCoverageMode()).isEqualTo(collectCodeCoverage);
+    if (collectCodeCoverage) {
+      assertThat(testAction.getExecutionInfo())
+          .doesNotContainKey(ExecutionRequirements.SUPPORTS_PATH_MAPPING);
+      assertThat(testAction.getExecutionInfo())
+          .doesNotContainKey(ExecutionRequirements.SUPPORTS_HEURISTIC_PATH_MAPPING);
+    } else {
+      assertThat(testAction.getExecutionInfo())
+          .containsKey(ExecutionRequirements.SUPPORTS_PATH_MAPPING);
+      assertThat(testAction.getExecutionInfo())
+          .containsKey(ExecutionRequirements.SUPPORTS_HEURISTIC_PATH_MAPPING);
+    }
   }
 
   private ImmutableList<Artifact.DerivedArtifact> getTestStatusArtifacts(String label)

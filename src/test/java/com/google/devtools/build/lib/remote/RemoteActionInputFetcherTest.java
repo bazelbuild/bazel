@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.remote;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.mock;
 
 import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.Directory;
@@ -24,11 +25,14 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Maps;
 import com.google.common.hash.HashCode;
 import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Priority;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Reason;
 import com.google.devtools.build.lib.actions.ActionOutputDirectoryHelper;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.FileContentsProxy;
+import com.google.devtools.build.lib.actions.FileStatusWithMetadata;
 import com.google.devtools.build.lib.actions.VirtualActionInput;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
@@ -38,13 +42,12 @@ import com.google.devtools.build.lib.remote.common.BulkTransferException;
 import com.google.devtools.build.lib.remote.options.RemoteOutputsMode;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.remote.util.InMemoryCacheClient;
-import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SyscallCache;
-import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.build.skyframe.SkyFunction;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -178,40 +181,69 @@ public class RemoteActionInputFetcherTest extends ActionInputPrefetcherTestBase 
   }
 
   @Test
-  public void injectRemoteRepo_invalidPath_throwsIOException() {
-    // Tests that RemoteExternalOverlayFileSystem and RemoteActionInputFetcher
-    // maintain path containment within the repository directory.
-    PathFragment externalDir = PathFragment.create("/output_base/external");
-    InMemoryFileSystem hostFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
-    RemoteExternalOverlayFileSystem overlayFs =
-        new RemoteExternalOverlayFileSystem(externalDir, hostFs);
+  public void prefetchFiles_remoteRepository_preservesExecutableBits() throws Exception {
+    byte[] contents = "contents".getBytes(StandardCharsets.UTF_8);
+    var digest = digestUtil.compute(contents);
+    var cache =
+        newCombinedCache(
+            digestUtil, Map.of(HashCode.fromBytes(DigestUtil.toBinaryDigest(digest)), contents));
+    var externalDir = PathFragment.create("/output_base/external");
+    var overlayFs = new RemoteExternalOverlayFileSystem(externalDir, fs);
+    var reporter = new Reporter(new EventBusEventHandler(eventBus));
+    var prefetcher =
+        new RemoteActionInputFetcher(
+            reporter,
+            "none",
+            "none",
+            cache,
+            overlayFs.getPath(execRoot.asFragment()),
+            tempPathGenerator,
+            DUMMY_REMOTE_OUTPUT_CHECKER,
+            ActionOutputDirectoryHelper.createForTesting(),
+            OutputPermissions.WRITABLE);
     overlayFs.beforeCommand(
-        newCombinedCache(digestUtil, new HashMap<>()),
-        /* inputPrefetcher= */ null,
-        new Reporter(EventBusEventHandler.createWithNewEventBus()),
-        "none",
-        "none",
-        /* evaluator= */ null,
-        /* remoteCacheTtl= */ Duration.ofHours(1));
-    for (String invalidPath :
-        ImmutableList.of("../../../../../.bashrc.bzl", "/etc/cron.d/evil.bzl")) {
-      Tree tree =
-          Tree.newBuilder()
-              .setRoot(
-                  Directory.newBuilder()
-                      .addFiles(
-                          FileNode.newBuilder()
-                              .setName(invalidPath)
-                              .setDigest(
-                                  digestUtil.compute("payload\n".getBytes(StandardCharsets.UTF_8)))
-                              .build())
-                      .build())
-              .build();
-      assertThrows(
-          IOException.class,
-          () ->
+        cache, prefetcher, reporter, "none", "none", () -> null, Duration.ofHours(1));
+    try {
+      var root = Directory.newBuilder();
+      for (String name : ImmutableList.of("plain.txt", "run.sh", "helper.bzl")) {
+        root.addFiles(
+            FileNode.newBuilder()
+                .setName(name)
+                .setDigest(digest)
+                .setIsExecutable(name.equals("run.sh")));
+      }
+      var repo = RepositoryName.create("repo");
+      assertThat(
               overlayFs.injectRemoteRepo(
-                  RepositoryName.createUnvalidated("repo"), tree, "MARKER\n"));
+                  repo,
+                  Tree.newBuilder().setRoot(root).build(),
+                  "marker",
+                  mock(SkyFunction.Environment.class)))
+          .isTrue();
+      // helper.bzl is prefetched before the repository's presence marker is installed.
+      assertThat(fs.getPath(externalDir.getRelative("repo/helper.bzl")).isExecutable()).isFalse();
+      for (var node : root.getFilesList()) {
+        var path = externalDir.getRelative("repo").getRelative(node.getName());
+        var metadata = ((FileStatusWithMetadata) overlayFs.getPath(path).stat()).getMetadata();
+        wait(
+            prefetcher.prefetchFilesInterruptibly(
+                action,
+                ImmutableList.of(ActionInputHelper.fromPath(path)),
+                unused -> metadata,
+                Priority.MEDIUM,
+                Reason.INPUTS));
+        var localPath = fs.getPath(path);
+        assertThat(localPath.isExecutable()).isEqualTo(node.getIsExecutable());
+        assertThat(localPath.isWritable()).isFalse();
+        assertThat(metadata.getContentsProxy())
+            .isEqualTo(FileContentsProxy.create(localPath.stat()));
+      }
+      overlayFs.ensureMaterialized(repo, /* requester= */ null);
+      assertThat(overlayFs.getPath(externalDir.getRelative("repo/plain.txt")).isExecutable())
+          .isFalse();
+      assertThat(overlayFs.getPath(externalDir.getRelative("repo/run.sh")).isExecutable()).isTrue();
+    } finally {
+      overlayFs.afterCommand();
     }
   }
 

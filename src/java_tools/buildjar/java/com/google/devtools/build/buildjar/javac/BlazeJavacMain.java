@@ -37,6 +37,7 @@ import com.sun.tools.javac.api.JavacTool;
 import com.sun.tools.javac.file.CacheFSInfo;
 import com.sun.tools.javac.file.JavacFileManager;
 import com.sun.tools.javac.main.Main.Result;
+import com.sun.tools.javac.main.Option;
 import com.sun.tools.javac.util.Context;
 import com.sun.tools.javac.util.Log;
 import com.sun.tools.javac.util.Options;
@@ -55,6 +56,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticListener;
+import javax.tools.JavaFileObject;
 import javax.tools.StandardLocation;
 
 /**
@@ -143,6 +145,10 @@ public class BlazeJavacMain {
                   fileManager.getJavaFileObjectsFromPaths(arguments.sourceFiles()),
                   context);
 
+      // Run after getTask(), which parses javacArguments into options and fileManager, and before
+      // doCall(), which initializes module resolution.
+      setModulePathIfModular(fileManager, options, arguments);
+
       try {
         status = fromResult(((JavacTaskImpl) task).doCall());
       } catch (PropagatedException e) {
@@ -221,11 +227,10 @@ public class BlazeJavacMain {
           // avoid warning spam when enabling processor options for an entire tree, only a subset
           // of which actually runs the processor
           "compiler.warn.proc.unmatched.processor.options",
-          // don't want about v54 class files when running javac9 on JDK 10
-          // TODO(cushon): remove after the next javac update
+          // don't warn about class files one major version newer than javac supports
           "compiler.warn.big.major.version",
-          // don't want about incompatible processor source versions when running javac9 on JDK 10
-          // TODO(cushon): remove after the next javac update
+          // don't warn about annotation processors whose supported source version is older than
+          // the source level, which javac emits unconditionally and is very common
           "compiler.warn.proc.processor.incompatible.source.version",
           // https://github.com/bazelbuild/bazel/issues/5985
           "compiler.warn.unknown.enum.constant",
@@ -293,11 +298,48 @@ public class BlazeJavacMain {
     }
   }
 
+  private static void setModulePathIfModular(
+      JavacFileManager fileManager, Options options, BlazeJavacArguments arguments) {
+    if (fileManager.hasLocation(StandardLocation.MODULE_PATH)) {
+      return;
+    }
+    try {
+      // Modular dependencies must be on the module path, not the classpath. Only populate
+      // MODULE_PATH for modular compilations so non-modular builds do not eagerly scan every
+      // classpath JAR in ModuleFinder.findAllModules().
+      if (isModularCompilation(fileManager, options, arguments)) {
+        fileManager.setLocationFromPaths(StandardLocation.MODULE_PATH, arguments.classPath());
+      }
+    } catch (IOException e) {
+      throw new IOError(e);
+    }
+  }
+
+  private static boolean isModularCompilation(
+      JavacFileManager fileManager, Options options, BlazeJavacArguments arguments)
+      throws IOException {
+    if (options.isSet(Option.ADD_MODULES)
+        || options.isSet(Option.LIMIT_MODULES)
+        || options.isSet(Option.MODULE)
+        || options.isSet(Option.MODULE_VERSION)
+        || fileManager.hasLocation(StandardLocation.MODULE_SOURCE_PATH)
+        || fileManager.hasLocation(StandardLocation.PATCH_MODULE_PATH)
+        || fileManager.hasLocation(StandardLocation.UPGRADE_MODULE_PATH)) {
+      return true;
+    }
+    if (arguments.sourceFiles().stream()
+        .anyMatch(f -> f.getFileName().toString().equals("module-info.java"))) {
+      return true;
+    }
+    return fileManager.hasLocation(StandardLocation.SOURCE_PATH)
+        && fileManager.getJavaFileForInput(
+                StandardLocation.SOURCE_PATH, "module-info", JavaFileObject.Kind.SOURCE)
+            != null;
+  }
+
   private static void setLocations(JavacFileManager fileManager, BlazeJavacArguments arguments) {
     try {
       fileManager.setLocationFromPaths(StandardLocation.CLASS_PATH, arguments.classPath());
-      // modular dependencies must be on the module path, not the classpath
-      fileManager.setLocationFromPaths(StandardLocation.MODULE_PATH, arguments.classPath());
 
       fileManager.setLocationFromPaths(
           StandardLocation.CLASS_OUTPUT, ImmutableList.of(arguments.classOutput()));

@@ -20,14 +20,17 @@ import static com.google.devtools.build.skyframe.EvaluationResultSubjectFactory.
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.testing.EqualsTester;
 import com.google.common.truth.IterableSubject;
 import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.platform.ConstraintCollection;
+import com.google.devtools.build.lib.bazel.bzlmod.ModuleFileFunction;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.rules.platform.ToolchainTestCase;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
+import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
 import com.google.devtools.build.lib.skyframe.util.SkyframeExecutorTestUtils;
 import com.google.devtools.build.skyframe.EvaluationResult;
@@ -229,6 +232,89 @@ public class RegisteredExecutionPlatformsFunctionTest extends ToolchainTestCase 
   }
 
   @Test
+  public void testRegisteredExecutionPlatforms_aliased_duplicatesPreserveOrder() throws Exception {
+    scratch.file(
+        "extra/BUILD",
+        """
+        platform(name = "execution_platform_1")
+
+        platform(name = "execution_platform_2")
+        """);
+    scratch.file(
+        "alias/BUILD",
+        """
+        alias(name = "alias_platform_1a", actual = "//extra:execution_platform_1")
+
+        alias(name = "alias_platform_1b", actual = "//extra:execution_platform_1")
+        """);
+
+    rewriteModuleDotBazel(
+        """
+        register_execution_platforms(
+            "//extra:execution_platform_1",
+            "//extra:execution_platform_2",
+            "//alias:alias_platform_1a",
+            "//alias:alias_platform_1b",
+        )
+        """);
+
+    SkyKey executionPlatformsKey =
+        RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
+    EvaluationResult<RegisteredExecutionPlatformsValue> result =
+        requestExecutionPlatformsFromSkyframe(executionPlatformsKey);
+    assertThatEvaluationResult(result).hasNoError();
+
+    // Verify duplicates resolved through aliases are deduplicated while preserving first-seen
+    // priority order (execution_platform_1 remains before execution_platform_2).
+    assertExecutionPlatformLabels(result.get(executionPlatformsKey))
+        .containsExactly(
+            Label.parseCanonicalUnchecked("//extra:execution_platform_1"),
+            Label.parseCanonicalUnchecked("//extra:execution_platform_2"))
+        .inOrder();
+  }
+
+  @Test
+  public void testRegisteredExecutionPlatforms_aliased_duplicateAliasFirstPreservesOrder()
+      throws Exception {
+    scratch.file(
+        "extra/BUILD",
+        """
+        platform(name = "execution_platform_1")
+
+        platform(name = "execution_platform_2")
+        """);
+    scratch.file(
+        "alias/BUILD",
+        """
+        alias(name = "alias_platform_2a", actual = "//extra:execution_platform_2")
+
+        alias(name = "alias_platform_2b", actual = "//extra:execution_platform_2")
+        """);
+
+    rewriteModuleDotBazel(
+        """
+        register_execution_platforms("//extra:execution_platform_2")
+        """);
+    useConfiguration(
+        "--extra_execution_platforms="
+            + "//alias:alias_platform_2a,//extra:execution_platform_1,//alias:alias_platform_2b");
+
+    SkyKey executionPlatformsKey =
+        RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
+    EvaluationResult<RegisteredExecutionPlatformsValue> result =
+        requestExecutionPlatformsFromSkyframe(executionPlatformsKey);
+    assertThatEvaluationResult(result).hasNoError();
+
+    // Verify that registering an alias first keeps its resolved platform ahead of platforms
+    // registered before later aliases or the underlying target (even in non-alphabetical order).
+    assertExecutionPlatformLabels(result.get(executionPlatformsKey))
+        .containsExactly(
+            Label.parseCanonicalUnchecked("//extra:execution_platform_2"),
+            Label.parseCanonicalUnchecked("//extra:execution_platform_1"))
+        .inOrder();
+  }
+
+  @Test
   public void testRegisteredExecutionPlatforms_targetPattern_mixed() throws Exception {
 
     // Add several targets, some of which are not actually platforms.
@@ -361,6 +447,7 @@ public class RegisteredExecutionPlatformsFunctionTest extends ToolchainTestCase 
 
   @Test
   public void testRegisteredExecutionPlatforms_bzlmod() throws Exception {
+    setBuildLanguageOptions("--noincompatible_restrict_non_root_registrations");
     scratch.overwriteFile(
         "MODULE.bazel",
         """
@@ -441,6 +528,88 @@ public class RegisteredExecutionPlatformsFunctionTest extends ToolchainTestCase 
             Label.parseCanonical("@@ccc+//:plat"),
             Label.parseCanonical("@@eee+//:plat"),
             Label.parseCanonical("@@ddd+//:plat"))
+        .inOrder();
+  }
+
+  @Test
+  public void testRegisteredExecutionPlatforms_bzlmod_restrictNonRootRegistrations()
+      throws Exception {
+    setBuildLanguageOptions("--incompatible_restrict_non_root_registrations");
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        """
+        register_execution_platforms("//:plat")
+        bazel_dep(name = "bbb", version = "1.0")
+        """);
+    registry.addModule(
+        createModuleKey("bbb", "1.0"),
+        """
+        module(name = "bbb", version = "1.0")
+        register_execution_platforms("//:plat")
+        """);
+    scratch.file(moduleRoot.getRelative("bbb+1.0").getRelative("REPO.bazel").getPathString());
+    scratch.file(
+        moduleRoot.getRelative("bbb+1.0").getRelative("BUILD").getPathString(),
+        """
+        platform(name = "plat")
+        """);
+    scratch.overwriteFile(
+        "BUILD",
+        """
+        platform(name = "plat")
+        """);
+    invalidatePackages();
+
+    SkyKey executionPlatformsKey =
+        RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
+    EvaluationResult<RegisteredExecutionPlatformsValue> result =
+        requestExecutionPlatformsFromSkyframe(executionPlatformsKey);
+    assertThatEvaluationResult(result).hasNoError();
+    assertExecutionPlatformLabels(result.get(executionPlatformsKey))
+        .containsExactly(Label.parseCanonical("//:plat"));
+  }
+
+  @Test
+  public void testRegisteredExecutionPlatforms_bzlmod_restrictNonRootRegistrations_injectedModule()
+      throws Exception {
+    // The package loading checks don't know about injected modules.
+    initializeSkyframeExecutor(/* doPackageLoadingChecks= */ false);
+    setBuildLanguageOptions("--incompatible_restrict_non_root_registrations");
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        """
+        register_execution_platforms("//:plat")
+        """);
+    scratch.overwriteFile(
+        "BUILD",
+        """
+        platform(name = "plat")
+        """);
+    scratch.file(
+        moduleRoot.getRelative("ccc").getRelative("MODULE.bazel").getPathString(),
+        """
+        module(name = "ccc")
+        register_execution_platforms("//:plat")
+        """);
+    scratch.file(
+        moduleRoot.getRelative("ccc").getRelative("BUILD").getPathString(),
+        """
+        platform(name = "plat")
+        """);
+    skyframeExecutor.injectExtraPrecomputedValues(
+        ImmutableList.of(
+            PrecomputedValue.injected(
+                ModuleFileFunction.INJECTED_MODULES,
+                ImmutableMap.of("ccc", moduleRoot.getRelative("ccc").asFragment()))));
+    invalidatePackages();
+
+    SkyKey executionPlatformsKey =
+        RegisteredExecutionPlatformsValue.key(targetConfigKey, /* debug= */ false);
+    EvaluationResult<RegisteredExecutionPlatformsValue> result =
+        requestExecutionPlatformsFromSkyframe(executionPlatformsKey);
+    assertThatEvaluationResult(result).hasNoError();
+    assertExecutionPlatformLabels(result.get(executionPlatformsKey))
+        .containsExactly(Label.parseCanonical("//:plat"), Label.parseCanonical("@@ccc+//:plat"))
         .inOrder();
   }
 

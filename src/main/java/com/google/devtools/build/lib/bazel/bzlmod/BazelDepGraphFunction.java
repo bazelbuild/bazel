@@ -61,6 +61,8 @@ public class BazelDepGraphFunction implements SkyFunction {
       throws BazelDepGraphFunctionException, InterruptedException {
     BazelModuleResolutionValue selectionResult =
         (BazelModuleResolutionValue) env.getValue(BazelModuleResolutionValue.KEY);
+    ImmutableMap<String, PathFragment> injectedModules =
+        ModuleFileFunction.INJECTED_MODULES.get(env);
     if (env.valuesMissing()) {
       return null;
     }
@@ -90,7 +92,10 @@ public class BazelDepGraphFunction implements SkyFunction {
               depGraph,
               extensionUsagesById,
               extensionUniqueNames.inverse(),
-              canonicalRepoNameLookup));
+              canonicalRepoNameLookup),
+          injectedModules.keySet().stream()
+              .map(name -> new ModuleKey(name, Version.EMPTY))
+              .collect(toImmutableSet()));
     }
   }
 

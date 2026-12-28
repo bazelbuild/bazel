@@ -464,14 +464,9 @@ public class ActionGraphQueryEnvironment
       throws InterruptedException {
     var ans = ImmutableList.<ConfiguredTargetValue>builder();
     HashSet<ConfiguredTargetKey> extraConfiguredTargetKeys = null;
-    for (var configurationValue : transitiveConfigurations.values()) {
-      var configurationKey = configurationValue.getKey();
+    for (var configurationKey : transitiveConfigurationKeys) {
       var targetValue =
-          getValueFromKey(
-              ConfiguredTargetKey.builder()
-                  .setLabel(label)
-                  .setConfigurationKey(configurationKey)
-                  .build());
+          getValueFromKey(ConfiguredTargetKey.forGraphLookup(label, configurationKey));
       if (targetValue == null) {
         continue;
       }
@@ -485,10 +480,7 @@ public class ActionGraphQueryEnvironment
         var targetKey = ConfiguredTargetKey.fromConfiguredTarget(targetValue.getConfiguredTarget());
         if (targetKey.shouldApplyRuleTransition()
             || getValueFromKey(
-                    ConfiguredTargetKey.builder()
-                        .setLabel(label)
-                        .setConfigurationKey(targetKey.getConfigurationKey())
-                        .build())
+                    ConfiguredTargetKey.forGraphLookup(label, targetKey.getConfigurationKey()))
                 != null) {
           continue;
         }

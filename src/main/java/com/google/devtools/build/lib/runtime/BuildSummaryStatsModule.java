@@ -24,11 +24,8 @@ import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionResultReceivedEvent;
 import com.google.devtools.build.lib.actions.cache.PostableActionCacheStats;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.buildevent.CriticalPathEvent;
-import com.google.devtools.build.lib.buildtool.buildevent.ExecutionStartingEvent;
-import com.google.devtools.build.lib.buildtool.buildevent.ProfilerStartedEvent;
-import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
@@ -39,13 +36,11 @@ import com.google.devtools.build.lib.metrics.criticalpath.CriticalPathComputer;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
-import com.google.devtools.build.lib.skyframe.ExecutionFinishedEvent;
-import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.TopLevelTargetPendingExecutionEvent;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
+import javax.annotation.Nullable;
 
 /** Blaze module for the build summary message that reports various stats to the user. */
 public class BuildSummaryStatsModule extends BlazeModule {
@@ -58,23 +53,17 @@ public class BuildSummaryStatsModule extends BlazeModule {
   private Reporter reporter;
   private boolean enabled;
 
-  private boolean statsSummary;
-  private long commandStartMillis;
-  private long executionStartMillis;
-  private long executionEndMillis;
   private SpawnStats spawnStats;
-  private ProfilerStartedEvent profileEvent;
-  private AtomicBoolean executionStarted;
+  @Nullable private InstrumentationOutput profile;
 
   @Override
   public void beforeCommand(CommandEnvironment env) {
     this.reporter = env.getReporter();
     this.eventBus = env.getEventBus();
     this.actionKeyContext = env.getSkyframeExecutor().getActionKeyContext();
-    commandStartMillis = env.getCommandStartTime();
     this.spawnStats = new SpawnStats();
+    this.profile = env.getProfile();
     eventBus.register(this);
-    executionStarted = new AtomicBoolean(false);
   }
 
   @Override
@@ -83,51 +72,17 @@ public class BuildSummaryStatsModule extends BlazeModule {
     this.eventBus = null;
     this.reporter = null;
     this.spawnStats = null;
-    executionStarted.set(false);
+    this.profile = null;
   }
 
   @Override
   public void executorInit(CommandEnvironment env, BuildRequest request, ExecutorBuilder builder) {
     enabled = env.getOptions().getOptions(ExecutionOptions.class).getEnableCriticalPathProfiling();
-    statsSummary = env.getOptions().getOptions(ExecutionOptions.class).getStatsSummary();
     if (enabled) {
       criticalPathComputer =
           new CriticalPathComputer(actionKeyContext, env.getSkyframeExecutor().getWalkableGraph());
       eventBus.register(criticalPathComputer);
     }
-  }
-
-  @Subscribe
-  public void executionPhaseStarting(ExecutionStartingEvent event) {
-    markExecutionPhaseStarted();
-  }
-
-  /**
-   * Skymeld-specific marking of the start of execution. Multiple instances of this event might be
-   * fired during the build, but we make sure to only mark the start of the execution phase when the
-   * first one is received.
-   */
-  @Subscribe
-  public void executionPhaseStarting(
-      @SuppressWarnings("unused") TopLevelTargetPendingExecutionEvent event) {
-    if (executionStarted.compareAndSet(/* expectedValue= */ false, /* newValue= */ true)) {
-      markExecutionPhaseStarted();
-    }
-  }
-
-  private void markExecutionPhaseStarted() {
-    // TODO(ulfjack): Make sure to use the same clock as for commandStartMillis.
-    executionStartMillis = BlazeClock.instance().currentTimeMillis();
-  }
-
-  @Subscribe
-  public void profileStarting(ProfilerStartedEvent event) {
-    this.profileEvent = event;
-  }
-
-  @Subscribe
-  public void executionPhaseFinish(@SuppressWarnings("unused") ExecutionFinishedEvent event) {
-    executionEndMillis = BlazeClock.instance().currentTimeMillis();
   }
 
   @Subscribe
@@ -147,19 +102,17 @@ public class BuildSummaryStatsModule extends BlazeModule {
     spawnStats.recordActionCacheStats(event.asProto());
   }
 
-  @Subscribe
-  public void buildComplete(BuildCompleteEvent event) {
+  @Override
+  public void buildComplete(BuildResult result) {
     try {
       // We might want to make this conditional on a flag; it can sometimes be a bit of a nuisance.
       List<String> items = new ArrayList<>();
-      items.add(String.format("Elapsed time: %.3fs", event.getResult().getElapsedSeconds()));
-      event
-          .getResult()
+      items.add(String.format("Elapsed time: %.3fs", result.getElapsedSeconds()));
+      result
           .getBuildToolLogCollection()
           .addDirectValue(
               "elapsed time",
-              String.format("%f", event.getResult().getElapsedSeconds())
-                  .getBytes(StandardCharsets.UTF_8));
+              String.format("%f", result.getElapsedSeconds()).getBytes(StandardCharsets.UTF_8));
 
       AggregatedCriticalPath criticalPath = AggregatedCriticalPath.EMPTY;
       if (criticalPathComputer != null) {
@@ -168,8 +121,7 @@ public class BuildSummaryStatsModule extends BlazeModule {
           criticalPath = criticalPathComputer.aggregate();
           reporter.post(new CriticalPathEvent(criticalPath));
           items.add(criticalPath.toStringSummaryNoRemote());
-          event
-              .getResult()
+          result
               .getBuildToolLogCollection()
               .addDirectValue(
                   "critical path", criticalPath.toString().getBytes(StandardCharsets.UTF_8));
@@ -194,7 +146,7 @@ public class BuildSummaryStatsModule extends BlazeModule {
           }
         }
       }
-      if (profileEvent != null && profileEvent.getProfile() != null) {
+      if (profile != null) {
         // The profiler has to be stopped before `BuildEventServiceModule#afterCommand` is called,
         // especially when it is a bep artifact. An unstopped bep artifact could lead to a deadlock
         // in `BuildEventServiceModule#afterCommand`.
@@ -207,7 +159,7 @@ public class BuildSummaryStatsModule extends BlazeModule {
         // modules in the profile, which is a compromise we are willing to make.
         try {
           Profiler.instance().stop();
-          profileEvent.getProfile().publish(event.getResult().getBuildToolLogCollection());
+          profile.publish(result.getBuildToolLogCollection());
         } catch (IOException e) {
           reporter.handle(Event.error("Error while writing profile file: " + e.getMessage()));
         }
@@ -215,36 +167,14 @@ public class BuildSummaryStatsModule extends BlazeModule {
 
       ImmutableMap<String, Integer> spawnSummary = spawnStats.getSummary();
       String spawnSummaryString = SpawnStats.convertSummaryToString(spawnSummary);
-      if (statsSummary) {
-        reporter.handle(Event.info(spawnSummaryString));
-        reporter.handle(
-            Event.info(
-                String.format(
-                    "Total action wall time %.2fs", spawnStats.getTotalWallTimeMillis() / 1000.0)));
-        if (criticalPath != AggregatedCriticalPath.EMPTY) {
-          reporter.handle(Event.info(criticalPath.getNewStringSummary()));
-        }
-        long now = event.getResult().getStopTime();
-        long executionTime = executionEndMillis - executionStartMillis;
-        long overheadTime = now - commandStartMillis - executionTime;
-        reporter.handle(
-            Event.info(
-                String.format(
-                    "Elapsed time %.2fs (preparation %.2fs, execution %.2fs)",
-                    (now - commandStartMillis) / 1000.0,
-                    overheadTime / 1000.0,
-                    executionTime / 1000.0)));
-        logger.atInfo().log("Stats summary: %s", Joiner.on(", ").join(items));
-      } else {
-        reporter.handle(Event.info(Joiner.on(", ").join(items)));
-        reporter.handle(Event.info(spawnSummaryString));
-      }
+      reporter.handle(Event.info(Joiner.on(", ").join(items)));
+      reporter.handle(Event.info(spawnSummaryString));
 
-      event
-          .getResult()
+      result
           .getBuildToolLogCollection()
           .addDirectValue("process stats", spawnSummaryString.getBytes(StandardCharsets.UTF_8));
     } finally {
+      profile = null;
       if (criticalPathComputer != null) {
         eventBus.unregister(criticalPathComputer);
         criticalPathComputer = null;

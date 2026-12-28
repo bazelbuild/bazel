@@ -586,6 +586,28 @@ The set of available toolchains, in priority order, is created from
 **NOTE:** [Pseudo-targets like `:all`, `:*`, and `/...`](/run/build#specifying-build-targets) are ordered by Bazel's package
 loading mechanism, which uses a lexicographic ordering.
 
+With
+[`--incompatible_restrict_non_root_registrations`](/reference/command-line-reference#flag--incompatible_restrict_non_root_registrations),
+toolchains registered by a non-root module are only used for the toolchain
+types that the module owns: those defined in its own repo, in repos generated
+by the module extensions it defines and in repos it defines with
+`use_repo_rule`. Aliases are resolved to the actual toolchain type first.
+Toolchains registered by the root module, by modules added with
+[`--inject_module`](/reference/command-line-reference#flag--inject_module) or
+with `--extra_toolchains` are used for all toolchain types. Execution platforms
+registered by other modules are ignored. With the flag,
+[`bazel mod show_toolchains`](/external/mod-command) and
+`bazel mod show_execution_platforms` mark the registrations it ignores, which
+shows its effect without enabling it for builds.
+
+**NOTE:** The C++, Java and Python toolchain types are only owned by rules_cc,
+rules_java and rules_python with
+`--repo_env=BAZEL_INCOMPATIBLE_TOOLCHAIN_TYPES_IN_RULES=1`. Without it, these
+types are defined in `@bazel_tools`, so
+`--incompatible_restrict_non_root_registrations` ignores the toolchains
+registered by these rulesets and the root module has to register toolchains for
+them.
+
 The resolution steps are as follows.
 
 1. A `target_compatible_with` or `exec_compatible_with` clause *matches* a

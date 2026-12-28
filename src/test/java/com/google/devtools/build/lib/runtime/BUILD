@@ -1,4 +1,4 @@
-load("@rules_java//java:defs.bzl", "java_library", "java_test")
+load("@rules_java//java:defs.bzl", "java_binary", "java_library", "java_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -16,6 +16,27 @@ filegroup(
 )
 
 java_library(
+    name = "blaze_dispatch_tester",
+    srcs = ["commands/BlazeDispatchTester.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/analysis:blaze_directories",
+        "//src/main/java/com/google/devtools/build/lib/analysis:server_directories",
+        "//src/main/java/com/google/devtools/build/lib/bazel/rules:bazel_rules_module",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/exec:bin_tools",
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_server_startup_options",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:precomputed_value",
+        "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
+        "//src/main/java/com/google/devtools/common/options",
+        "//src/test/java/com/google/devtools/build/lib/analysis/util",
+        "//src/test/java/com/google/devtools/build/lib/testutil",
+        "//src/test/java/com/google/devtools/build/lib/testutil:TestConstants",
+        "//third_party/java/guava:collect",
+    ],
+)
+
+java_library(
     name = "RuntimeTests_lib",
     srcs = glob(
         [
@@ -23,18 +44,27 @@ java_library(
             "commands/*.java",
         ],
         exclude = [
+            "AggregatingTestListenerTest.java",
+            "ExecutionGraphProtoToTextMain.java",
+            "TargetSummaryPublisherIntegrationTest.java",
+            "commands/BlazeDispatchTester.java",
+            "commands/CleanCommandTest.java",
             "commands/ConfigCommandTest.java",
+            "commands/CqueryCommandTest.java",
             "commands/DumpCommandTest.java",
+            "commands/PrintActionCommandTest.java",
             "commands/RunCommandLineTest.java",
         ],
     ),
     deps = [
+        ":blaze_dispatch_tester",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:action_input",
         "//src/main/java/com/google/devtools/build/lib/actions:action_input_helper",
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_data",
         "//src/main/java/com/google/devtools/build/lib/actions:action_lookup_key",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
+        "//src/main/java/com/google/devtools/build/lib/actions:build_configuration_event",
         "//src/main/java/com/google/devtools/build/lib/actions:execution_requirements",
         "//src/main/java/com/google/devtools/build/lib/actions:file_metadata",
         "//src/main/java/com/google/devtools/build/lib/actions:localhost_capacity",
@@ -48,6 +78,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/analysis:configured_target",
         "//src/main/java/com/google/devtools/build/lib/analysis:server_directories",
         "//src/main/java/com/google/devtools/build/lib/analysis:test/test_configuration",
+        "//src/main/java/com/google/devtools/build/lib/analysis/config:auto_cpu_converter",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:build_configuration",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:build_options",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:core_option_converters",
@@ -57,7 +88,8 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/analysis/config:fragment_registry",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:invalid_configuration_exception",
         "//src/main/java/com/google/devtools/build/lib/analysis/platform",
-        "//src/main/java/com/google/devtools/build/lib/bazel:bazel_services",
+        "//src/main/java/com/google/devtools/build/lib/authandtls",
+        "//src/main/java/com/google/devtools/build/lib/authandtls/credentialhelper:credential_module",
         "//src/main/java/com/google/devtools/build/lib/bazel:modules",
         "//src/main/java/com/google/devtools/build/lib/bazel/repository/downloader",
         "//src/main/java/com/google/devtools/build/lib/bazel/rules:bazel_rules_module",
@@ -75,7 +107,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service_impl",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/events:event_bus_event_handler",
         "//src/main/java/com/google/devtools/build/lib/exec:bin_tools",
@@ -86,6 +117,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/pkgcache",
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/lib/profiler:memory_profiler",
+        "//src/main/java/com/google/devtools/build/lib/profiler:profiler-output",
         "//src/main/java/com/google/devtools/build/lib/query2",
         "//src/main/java/com/google/devtools/build/lib/query2/common:abstract-blaze-query-env",
         "//src/main/java/com/google/devtools/build/lib/query2/engine",
@@ -93,13 +125,14 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/remote:store",
         "//src/main/java/com/google/devtools/build/lib/remote/options",
         "//src/main/java/com/google/devtools/build/lib/runtime:after_command_event",
+        "//src/main/java/com/google/devtools/build/lib/runtime:async_directory_cleaner",
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_result",
         "//src/main/java/com/google/devtools/build/lib/runtime:blaze_server_startup_options",
-        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_service",
         "//src/main/java/com/google/devtools/build/lib/runtime:block_waiting_module",
         "//src/main/java/com/google/devtools/build/lib/runtime:build_event_streamer",
         "//src/main/java/com/google/devtools/build/lib/runtime:build_event_streamer_utils",
+        "//src/main/java/com/google/devtools/build/lib/runtime:build_summary_stats_module",
         "//src/main/java/com/google/devtools/build/lib/runtime:client_options",
         "//src/main/java/com/google/devtools/build/lib/runtime:command_complete_event",
         "//src/main/java/com/google/devtools/build/lib/runtime:command_dispatcher",
@@ -110,13 +143,14 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/runtime:counting_artifact_group_namer",
         "//src/main/java/com/google/devtools/build/lib/runtime:execution_graph_module",
         "//src/main/java/com/google/devtools/build/lib/runtime:gc_churning_detector",
+        "//src/main/java/com/google/devtools/build/lib/runtime:got_options_event",
         "//src/main/java/com/google/devtools/build/lib/runtime:instrumentation_output",
         "//src/main/java/com/google/devtools/build/lib/runtime:keep_state_after_build_option",
-        "//src/main/java/com/google/devtools/build/lib/runtime:line_buffered_output_stream",
         "//src/main/java/com/google/devtools/build/lib/runtime:loading_phase_threads_option",
         "//src/main/java/com/google/devtools/build/lib/runtime:location_printer",
         "//src/main/java/com/google/devtools/build/lib/runtime:memory_pressure",
         "//src/main/java/com/google/devtools/build/lib/runtime:memory_pressure_listener",
+        "//src/main/java/com/google/devtools/build/lib/runtime:named_artifact_group",
         "//src/main/java/com/google/devtools/build/lib/runtime:original_unstructured_command_line_event",
         "//src/main/java/com/google/devtools/build/lib/runtime:process_wrapper",
         "//src/main/java/com/google/devtools/build/lib/runtime:quiescing_executors_impl",
@@ -131,11 +165,12 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/runtime:test_summary",
         "//src/main/java/com/google/devtools/build/lib/runtime:test_summary_options",
         "//src/main/java/com/google/devtools/build/lib/runtime:test_summary_printer",
+        "//src/main/java/com/google/devtools/build/lib/runtime:thread_dump_module",
         "//src/main/java/com/google/devtools/build/lib/runtime:ui_event_handler",
         "//src/main/java/com/google/devtools/build/lib/runtime:ui_options",
         "//src/main/java/com/google/devtools/build/lib/runtime:ui_state_tracker",
         "//src/main/java/com/google/devtools/build/lib/runtime/commands",
-        "//src/main/java/com/google/devtools/build/lib/runtime/events",
+        "//src/main/java/com/google/devtools/build/lib/runtime/commands/info",
         "//src/main/java/com/google/devtools/build/lib/server:gc_and_interner_shrinking_idle_task",
         "//src/main/java/com/google/devtools/build/lib/server:idle_task",
         "//src/main/java/com/google/devtools/build/lib/server:install_base_garbage_collector",
@@ -152,6 +187,8 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
         "//src/main/java/com/google/devtools/build/lib/util:exit_code",
         "//src/main/java/com/google/devtools/build/lib/util:os",
+        "//src/main/java/com/google/devtools/build/lib/util:simple_log_handler",
+        "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
         "//src/main/java/com/google/devtools/build/lib/util/io:io-proto",
         "//src/main/java/com/google/devtools/build/lib/util/io:out-err",
         "//src/main/java/com/google/devtools/build/lib/vfs",
@@ -160,17 +197,22 @@ java_library(
         "//src/main/java/com/google/devtools/build/skyframe",
         "//src/main/java/com/google/devtools/build/skyframe:skyframe-objects",
         "//src/main/java/com/google/devtools/common/options",
+        "//src/main/java/com/google/devtools/common/options:invocation_policy",
         "//src/main/java/net/starlark/java/syntax",
+        "//src/main/protobuf:bazel_flags_java_proto",
+        "//src/main/protobuf:build_java_proto",
         "//src/main/protobuf:command_line_java_proto",
         "//src/main/protobuf:execution_graph_java_proto",
         "//src/main/protobuf:failure_details_java_proto",
         "//src/main/protobuf:invocation_policy_java_proto",
         "//src/main/protobuf:memory_pressure_java_proto",
+        "//src/main/protobuf:spawn_java_proto",
         "//src/main/protobuf:test_status_java_proto",
         "//src/test/java/com/google/devtools/build/lib/actions/util",
         "//src/test/java/com/google/devtools/build/lib/analysis/util",
         "//src/test/java/com/google/devtools/build/lib/buildtool/util",
         "//src/test/java/com/google/devtools/build/lib/exec/util",
+        "//src/test/java/com/google/devtools/build/lib/packages:testutil",
         "//src/test/java/com/google/devtools/build/lib/starlark/util",
         "//src/test/java/com/google/devtools/build/lib/testutil",
         "//src/test/java/com/google/devtools/build/lib/testutil:JunitUtils",
@@ -191,6 +233,7 @@ java_library(
         "//third_party/java/jsr305_annotations",
         "//third_party/java/junit",
         "//third_party/java/mockito",
+        "//third_party/java/protobuf",
         "//third_party/java/protobuf:protobuf_lite",
         "//third_party/java/protobuf/util:time",
         "//third_party/java/testparameterinjector",
@@ -198,6 +241,28 @@ java_library(
         "//third_party/java/truth/extensions:proto",
         "//third_party/java/zstd_jni",
         "@remoteapis//:build_bazel_remote_execution_v2_remote_execution_java_proto",
+    ],
+)
+
+java_test(
+    name = "CleanCommandTest",
+    srcs = ["commands/CleanCommandTest.java"],
+    # CleanCommand --expunge closes FileDescriptor.out/err and System.out/err in the test JVM,
+    # breaking BazelTestRunner on Windows.
+    tags = ["no_windows"],
+    deps = [
+        ":blaze_dispatch_tester",
+        "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_result",
+        "//src/main/java/com/google/devtools/build/lib/runtime/commands",
+        "//src/main/java/com/google/devtools/build/lib/util:exit_code",
+        "//src/main/java/com/google/devtools/build/lib/util/io:out-err",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/test/java/com/google/devtools/build/lib/testutil",
+        "//src/test/java/com/google/devtools/build/lib/testutil:TestConstants",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
     ],
 )
 
@@ -221,6 +286,24 @@ java_test(
 )
 
 java_test(
+    name = "CqueryCommandTest",
+    srcs = ["commands/CqueryCommandTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_result",
+        "//src/main/java/com/google/devtools/build/lib/runtime/commands",
+        "//src/main/java/com/google/devtools/build/lib/util/io:out-err",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//src/main/protobuf:failure_details_java_proto",
+        "//src/test/java/com/google/devtools/build/lib/buildtool/util",
+        "//third_party/java/guava:collect",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "DumpCommandTest",
     srcs = ["commands/DumpCommandTest.java"],
     deps = [
@@ -236,12 +319,121 @@ java_test(
 )
 
 java_test(
+    name = "PrintActionCommandTest",
+    size = "large",
+    timeout = "long",
+    srcs = ["commands/PrintActionCommandTest.java"],
+    # BazelMockCcSupport only provides a real C++ toolchain on Linux.
+    tags = [
+        "no_macos",
+        "no_windows",
+        "nozapfhahn",
+    ],
+    runtime_deps = [
+        ":RuntimeTests_lib",
+    ],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/includescanning",
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_result",
+        "//src/main/java/com/google/devtools/build/lib/runtime/commands",
+        "//src/main/java/com/google/devtools/build/lib/util/io:out-err",
+        "//src/main/protobuf:extra_actions_base_java_proto",
+        "//src/test/java/com/google/devtools/build/lib/analysis/util",
+        "//src/test/java/com/google/devtools/build/lib/buildtool/util",
+        "//src/test/java/com/google/devtools/build/lib/testutil:JunitUtils",
+        "//third_party/java/guava:collect",
+        "//third_party/java/junit",
+        "//third_party/java/protobuf",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "RunCommandLineTest",
     srcs = ["commands/RunCommandLineTest.java"],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/runtime/commands",
         "//third_party/java/guava:collect",
         "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_binary(
+    name = "execution_graph_proto_to_text",
+    srcs = ["ExecutionGraphProtoToTextMain.java"],
+    main_class = "com.google.devtools.build.lib.runtime.ExecutionGraphProtoToTextMain",
+    visibility = ["//src/test/shell/integration:__pkg__"],
+    deps = [
+        "//src/main/protobuf:execution_graph_java_proto",
+        "//third_party/java/protobuf",
+        "//third_party/java/zstd_jni",
+    ],
+)
+
+java_test(
+    name = "AggregatingTestListenerTest",
+    srcs = ["AggregatingTestListenerTest.java"],
+    # runTest() hardcodes POSIX PATH and skips BuildIntegrationTestCase's --shell_executable setup.
+    tags = ["no_windows"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/analysis:alias_provider",
+        "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
+        "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
+        "//src/main/java/com/google/devtools/build/lib/exec:execution_options",
+        "//src/main/java/com/google/devtools/build/lib/runtime:aggregating_test_listener",
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
+        "//src/main/java/com/google/devtools/build/lib/runtime:test_summary",
+        "//src/main/java/com/google/devtools/build/lib/runtime:test_summary_options",
+        "//src/main/java/com/google/devtools/build/lib/runtime/commands",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:configured_target_key",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:test_completion_value",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:top_level_status_events",
+        "//src/main/java/com/google/devtools/build/lib/util/io:out-err",
+        "//src/main/java/com/google/devtools/common/options",
+        "//src/main/protobuf:test_status_java_proto",
+        "//src/test/java/com/google/devtools/build/lib/analysis/util",
+        "//src/test/java/com/google/devtools/build/lib/buildtool/util",
+        "//src/test/java/com/google/devtools/build/lib/testutil:TestConstants",
+        "//src/test/java/com/google/devtools/build/skyframe:testutil",
+        "//third_party/java/guava:collect",
+        "//third_party/java/guava:eventbus",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
+    name = "TargetSummaryPublisherIntegrationTest",
+    srcs = ["TargetSummaryPublisherIntegrationTest.java"],
+    # runTest() hardcodes POSIX PATH / skips --shell_executable setup, and TargetSummary tests
+    # are flaky on Windows (see TargetSummaryEventTest in buildtool/BUILD).
+    tags = ["no_windows"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/actions",
+        "//src/main/java/com/google/devtools/build/lib/analysis:aspect_complete_event",
+        "//src/main/java/com/google/devtools/build/lib/analysis:target_complete_event",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
+        "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
+        "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
+        "//src/main/java/com/google/devtools/build/lib/runtime:blaze_command_cluster",
+        "//src/main/java/com/google/devtools/build/lib/runtime:target_summary_event",
+        "//src/main/java/com/google/devtools/build/lib/runtime:target_summary_publisher",
+        "//src/main/java/com/google/devtools/build/lib/runtime:test_summary",
+        "//src/main/java/com/google/devtools/build/lib/runtime/commands",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:top_level_aspects_identified_event",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:top_level_status_events",
+        "//src/main/java/com/google/devtools/build/lib/util/io:out-err",
+        "//src/main/protobuf:test_status_java_proto",
+        "//src/test/java/com/google/devtools/build/lib/analysis/util",
+        "//src/test/java/com/google/devtools/build/lib/buildtool/util",
+        "//src/test/java/com/google/devtools/build/lib/testutil:TestConstants",
+        "//third_party/java/guava:collect",
+        "//third_party/java/guava:eventbus",
+        "//third_party/java/junit",
+        "//third_party/java/mockito",
+        "//third_party/java/testparameterinjector",
         "//third_party/java/truth",
     ],
 )

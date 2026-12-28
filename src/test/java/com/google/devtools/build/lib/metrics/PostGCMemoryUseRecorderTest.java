@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.metrics;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
@@ -30,8 +31,12 @@ import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.analysis.AnalysisPhaseCompleteEvent;
 import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.metrics.PostGCMemoryUseRecorder.PeakHeap;
+import com.google.devtools.build.lib.metrics.PostGCMemoryUseRecorder.PeakRustMemInfoItem;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.SomeExecutionStartedEvent;
+import com.google.devtools.build.lib.skymetal.SkymetalMemory;
+import com.google.devtools.build.lib.skymetal.TrackingAllocatorTestUtils;
 import com.google.devtools.build.lib.testutil.ManualClock;
+import com.google.devtools.build.lib.util.StringUtilities;
 import com.sun.management.GarbageCollectionNotificationInfo;
 import com.sun.management.GcInfo;
 import java.lang.management.GarbageCollectorMXBean;
@@ -88,6 +93,7 @@ public final class PostGCMemoryUseRecorderTest {
         new PostGCMemoryUseRecorder(new ArrayList<>(), BugReporter.defaultInstance());
     assertThat(rec.getPeakPostGcHeap()).isEmpty();
     assertThat(rec.getPeakPostGcHeapTenuredSpace()).isEmpty();
+    assertThat(rec.getPeakPostGcRustHeap()).isEmpty();
   }
 
   @Test
@@ -99,6 +105,21 @@ public final class PostGCMemoryUseRecorderTest {
     rec.reset();
     assertThat(rec.getPeakPostGcHeap()).isEmpty();
     assertThat(rec.getPeakPostGcHeapTenuredSpace()).isEmpty();
+    assertThat(rec.getPeakPostGcRustHeap()).isEmpty();
+  }
+
+  @Test
+  public void lastPostGcHeapBytes() {
+    PostGCMemoryUseRecorder rec =
+        new PostGCMemoryUseRecorder(new ArrayList<>(), BugReporter.defaultInstance());
+    assertThat(rec.getLastPostGcHeapBytes()).isEqualTo(0);
+
+    rec.handleNotification(
+        createOneTenuredSpaceOneNonTenuredSpaceMajorGCNotifications(1000L), null);
+    assertThat(rec.getLastPostGcHeapBytes()).isGreaterThan(0);
+
+    rec.reset();
+    assertThat(rec.getLastPostGcHeapBytes()).isEqualTo(0);
   }
 
   @Test
@@ -179,6 +200,7 @@ public final class PostGCMemoryUseRecorderTest {
         null);
     assertThat(rec.getPeakPostGcHeap()).isEmpty();
     assertThat(rec.getPeakPostGcHeapTenuredSpace()).isEmpty();
+    assertThat(rec.getPeakPostGcRustHeap()).isEmpty();
   }
 
   @Test
@@ -193,6 +215,7 @@ public final class PostGCMemoryUseRecorderTest {
         null);
     assertThat(rec.getPeakPostGcHeap()).isEmpty();
     assertThat(rec.getPeakPostGcHeapTenuredSpace()).isEmpty();
+    assertThat(rec.getPeakPostGcRustHeap()).isEmpty();
   }
 
   @Test
@@ -282,6 +305,7 @@ public final class PostGCMemoryUseRecorderTest {
         new PostGCMemoryUseRecorder(new ArrayList<>(), BugReporter.defaultInstance());
     assertThat(rec.getPeakPostGcHeapDuringExecution()).isEmpty();
     assertThat(rec.getPeakPostGcHeapTenuredSpaceDuringExecution()).isEmpty();
+    assertThat(rec.getPeakPostGcRustHeapDuringExecution()).isEmpty();
   }
 
   @Test
@@ -299,6 +323,7 @@ public final class PostGCMemoryUseRecorderTest {
     rec.reset();
     assertThat(rec.getPeakPostGcHeapDuringExecution()).isEmpty();
     assertThat(rec.getPeakPostGcHeapTenuredSpaceDuringExecution()).isEmpty();
+    assertThat(rec.getPeakPostGcRustHeapDuringExecution()).isEmpty();
   }
 
   @Test
@@ -311,6 +336,7 @@ public final class PostGCMemoryUseRecorderTest {
 
     assertThat(rec.getPeakPostGcHeapDuringExecution()).isEmpty();
     assertThat(rec.getPeakPostGcHeapTenuredSpaceDuringExecution()).isEmpty();
+    assertThat(rec.getPeakPostGcRustHeapDuringExecution()).isEmpty();
   }
 
   @Test
@@ -327,6 +353,7 @@ public final class PostGCMemoryUseRecorderTest {
 
     assertThat(rec.getPeakPostGcHeapDuringExecution()).isEmpty();
     assertThat(rec.getPeakPostGcHeapTenuredSpaceDuringExecution()).isEmpty();
+    assertThat(rec.getPeakPostGcRustHeapDuringExecution()).isEmpty();
   }
 
   @Test
@@ -343,6 +370,7 @@ public final class PostGCMemoryUseRecorderTest {
 
     assertThat(rec.getPeakPostGcHeapDuringExecution()).isEmpty();
     assertThat(rec.getPeakPostGcHeapTenuredSpaceDuringExecution()).isEmpty();
+    assertThat(rec.getPeakPostGcRustHeapDuringExecution()).isEmpty();
   }
 
   @Test
@@ -355,14 +383,69 @@ public final class PostGCMemoryUseRecorderTest {
     eventBus.post(mock(AnalysisPhaseCompleteEvent.class));
     eventBus.post(SomeExecutionStartedEvent.create());
 
-    clock.advanceMillis(1);
-    rec.handleNotification(
-        createOneTenuredSpaceOneNonTenuredSpaceMajorGCNotifications(1000L), null);
+    long baseline = SkymetalMemory.getUsedBytes();
+    try (var alloc = TrackingAllocatorTestUtils.allocate(32_768)) {
+      clock.advanceMillis(1);
+      rec.handleNotification(
+          createOneTenuredSpaceOneNonTenuredSpaceMajorGCNotifications(1000L), null);
 
-    assertThat(rec.getPeakPostGcHeapDuringExecution())
-        .hasValue(PeakHeap.create(2000, clock.currentTimeMillis()));
-    assertThat(rec.getPeakPostGcHeapTenuredSpaceDuringExecution())
-        .hasValue(PeakHeap.create(1000, clock.currentTimeMillis()));
+      assertThat(rec.getPeakPostGcHeapDuringExecution())
+          .hasValue(PeakHeap.create(2000, clock.currentTimeMillis()));
+      assertThat(rec.getPeakPostGcHeapTenuredSpaceDuringExecution())
+          .hasValue(PeakHeap.create(1000, clock.currentTimeMillis()));
+      assertThat(rec.getPeakPostGcRustHeapDuringExecution())
+          .hasValue(PeakHeap.create(baseline + alloc.size(), clock.currentTimeMillis()));
+    }
+  }
+
+  @Test
+  public void getPeakPostGcRustHeap_tracksPeakSeparatelyFromJvmHeap() {
+    PostGCMemoryUseRecorder rec =
+        new PostGCMemoryUseRecorder(new ArrayList<>(), BugReporter.defaultInstance());
+
+    long baseline = SkymetalMemory.getUsedBytes();
+    try (var first = TrackingAllocatorTestUtils.allocate(16_384)) {
+      clock.advanceMillis(1);
+      rec.handleNotification(
+          createOneTenuredSpaceOneNonTenuredSpaceMajorGCNotifications(1000L), null);
+      assertThat(rec.getPeakPostGcRustHeap())
+          .hasValue(PeakHeap.create(baseline + first.size(), clock.currentTimeMillis()));
+
+      PeakHeap expectedRustPeak;
+      try (var second = TrackingAllocatorTestUtils.allocate(32_768)) {
+        clock.advanceMillis(1);
+        rec.handleNotification(
+            createOneTenuredSpaceOneNonTenuredSpaceMajorGCNotifications(500L), null);
+        expectedRustPeak =
+            PeakHeap.create(baseline + first.size() + second.size(), clock.currentTimeMillis());
+        assertThat(rec.getPeakPostGcRustHeap()).hasValue(expectedRustPeak);
+      }
+
+      clock.advanceMillis(1);
+      rec.handleNotification(
+          createOneTenuredSpaceOneNonTenuredSpaceMajorGCNotifications(2000L), null);
+      assertThat(rec.getPeakPostGcRustHeap()).hasValue(expectedRustPeak);
+    }
+  }
+
+  @Test
+  public void peakRustMemInfoItem_beforeAndAfterFullGc_formatsOutput() {
+    PostGCMemoryUseRecorder rec =
+        new PostGCMemoryUseRecorder(new ArrayList<>(), BugReporter.defaultInstance());
+    PeakRustMemInfoItem item = new PeakRustMemInfoItem(() -> rec);
+
+    assertThat(item.getName()).isEqualTo("peak-rust-heap-size");
+    assertThat(item.isHidden()).isTrue();
+    assertThat(new String(item.get(/* configurationSupplier= */ null, /* env= */ null), UTF_8))
+        .isEqualTo("unknown\n");
+
+    long baseline = SkymetalMemory.getUsedBytes();
+    try (var alloc = TrackingAllocatorTestUtils.allocate(65_536)) {
+      rec.handleNotification(
+          createOneTenuredSpaceOneNonTenuredSpaceMajorGCNotifications(1000L), null);
+      assertThat(new String(item.get(/* configurationSupplier= */ null, /* env= */ null), UTF_8))
+          .isEqualTo(StringUtilities.prettyPrintBytes(baseline + alloc.size()) + "\n");
+    }
   }
 
   private static GarbageCollectorMXBean createMXBeanWithName(String name) {

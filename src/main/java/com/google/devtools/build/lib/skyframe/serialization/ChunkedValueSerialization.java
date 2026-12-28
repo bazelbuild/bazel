@@ -13,17 +13,17 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization;
 
+import com.github.luben.zstd.ZstdCompressCtx;
+import com.github.luben.zstd.ZstdException;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.bugreport.BugReporter;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.SequenceInputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -71,6 +71,15 @@ public final class ChunkedValueSerialization {
     return chunkSize.get();
   }
 
+  /**
+   * Default zstd level for one-shot compression of shared values.
+   *
+   * <p>Shared values such as NestedSet arrays are mostly random fingerprints. With a zstd stream
+   * that doesn't know the input size, their compressed size swings by up to 15% depending on the
+   * fingerprint values. One-shot level 4 is stable and costs no measurable CPU end to end.
+   */
+  public static final int DEFAULT_ZSTD_LEVEL = 4;
+
   /** Result of maybe compressing and chunking a byte payload. */
   @SuppressWarnings("ArrayRecordComponent")
   public record ChunkingResult(byte[] serializedBytes, int bytesToUpload) {
@@ -87,7 +96,6 @@ public final class ChunkedValueSerialization {
    */
   public static ChunkingResult maybeCompressAndChunk(
       byte[] uncompressedBytes,
-      CompressionService compressionService,
       FingerprintValueService fingerprintValueService,
       Consumer<WriteStatus> writeStatusSink) {
     int currentChunkSize = getChunkSize();
@@ -95,14 +103,11 @@ public final class ChunkedValueSerialization {
         Math.min(SharedValueSerializationContext.COMPRESSION_THRESHOLD_IN_BYTES, currentChunkSize);
 
     if (uncompressedBytes.length > compressionThreshold) {
-      ByteArrayOutputStream compressedOut = new ByteArrayOutputStream();
       byte[] compressed = null;
-      try {
-        try (OutputStream zstdOut = compressionService.newZstdOutputStream(compressedOut)) {
-          zstdOut.write(uncompressedBytes);
-        }
-        compressed = compressedOut.toByteArray();
-      } catch (IOException e) {
+      try (ZstdCompressCtx context = new ZstdCompressCtx()) {
+        context.setLevel(DEFAULT_ZSTD_LEVEL);
+        compressed = context.compress(uncompressedBytes);
+      } catch (ZstdException e) {
         BugReporter.defaultInstance().sendBugReport(e);
         // Fall back to uncompressed.
         compressed = null;

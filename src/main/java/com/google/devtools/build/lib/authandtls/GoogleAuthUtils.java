@@ -14,6 +14,9 @@
 
 package com.google.devtools.build.lib.authandtls;
 
+import static com.google.devtools.build.lib.util.StringEncoding.internalToPlatform;
+import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
+import static com.google.devtools.build.lib.util.StringEncoding.platformToInternal;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 
 import com.github.benmanes.caffeine.cache.Cache;
@@ -27,11 +30,13 @@ import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelpe
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperProvider;
 import com.google.devtools.build.lib.authandtls.credentialhelper.GetCredentialsResponse;
 import com.google.devtools.build.lib.events.Event;
+import com.google.devtools.build.lib.remote.zstd.ZstdGrpcCodec;
 import com.google.devtools.build.lib.runtime.CommandLinePathFactory;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import io.grpc.CallCredentials;
 import io.grpc.ClientInterceptor;
+import io.grpc.DecompressorRegistry;
 import io.grpc.ManagedChannel;
 import io.grpc.auth.MoreCallCredentials;
 import io.grpc.netty.GrpcSslContexts;
@@ -66,6 +71,10 @@ import jdk.net.ExtendedSocketOptions;
 /** Utility methods for using {@link AuthAndTLSOptions} with Google Cloud. */
 public final class GoogleAuthUtils {
 
+  private static final DecompressorRegistry DECOMPRESSOR_REGISTRY =
+      DecompressorRegistry.getDefaultInstance()
+          .with(ZstdGrpcCodec.INSTANCE, /* advertised= */ true);
+
   /**
    * Create a new gRPC {@link ManagedChannel}.
    *
@@ -99,6 +108,8 @@ public final class GoogleAuthUtils {
               // breaks legitimately large messages such as the ActionResult of an action with
               // many output files (https://github.com/bazelbuild/bazel/issues/29821).
               .maxInboundMessageSize(Integer.MAX_VALUE)
+              // Accept zstd-compressed responses in addition to gzip.
+              .decompressorRegistry(DECOMPRESSOR_REGISTRY)
               .negotiationType(
                   isTlsEnabled(target) ? NegotiationType.TLS : NegotiationType.PLAINTEXT);
       if (options.getGrpcKeepaliveTime() != null && !options.getGrpcKeepaliveTime().isZero()) {
@@ -185,19 +196,24 @@ public final class GoogleAuthUtils {
     }
     if (rootCert != null) {
       try {
-        sslContextBuilder.trustManager(new File(rootCert));
+        sslContextBuilder.trustManager(new File(internalToPlatform(rootCert)));
       } catch (Exception e) {
         String message = "Failed to init TLS infrastructure using '%s' as root certificate: %s";
-        message = String.format(message, rootCert, e.getMessage());
+        message =
+            String.format(
+                message, rootCert, platformToInternal(Strings.nullToEmpty(e.getMessage())));
         throw new IOException(message, e);
       }
     }
     if (clientCert != null && clientKey != null) {
       try {
-        sslContextBuilder.keyManager(new File(clientCert), new File(clientKey));
+        sslContextBuilder.keyManager(
+            new File(internalToPlatform(clientCert)), new File(internalToPlatform(clientKey)));
       } catch (Exception e) {
         String message = "Failed to init TLS infrastructure using '%s' as client certificate: %s";
-        message = String.format(message, clientCert, e.getMessage());
+        message =
+            String.format(
+                message, clientCert, platformToInternal(Strings.nullToEmpty(e.getMessage())));
         throw new IOException(message, e);
       }
     }
@@ -225,7 +241,8 @@ public final class GoogleAuthUtils {
   }
 
   private static NettyChannelBuilder newUnixNettyChannelBuilder(String target) throws IOException {
-    DomainSocketAddress address = new DomainSocketAddress(target.replaceFirst("^unix:", ""));
+    DomainSocketAddress address =
+        new DomainSocketAddress(internalToUnicode(target.replaceFirst("^unix:", "")));
     NettyChannelBuilder builder =
         NettyChannelBuilder.forAddress(address)
             .eventLoopGroup(getEventLoopGroup())
@@ -343,13 +360,14 @@ public final class GoogleAuthUtils {
     Preconditions.checkNotNull(options);
     if (options.getGoogleCredentials() != null) {
       // Credentials from file
-      try (InputStream authFile = new FileInputStream(options.getGoogleCredentials())) {
+      try (InputStream authFile =
+          new FileInputStream(internalToPlatform(options.getGoogleCredentials()))) {
         return Optional.of(newGoogleCredentialsFromFile(authFile, options.getGoogleAuthScopes()));
       } catch (FileNotFoundException e) {
         String message =
             String.format(
                 "Could not open auth credentials file '%s': %s",
-                options.getGoogleCredentials(), e.getMessage());
+                options.getGoogleCredentials(), platformToInternal(e.getMessage()));
         throw new IOException(message, e);
       }
     } else if (options.getUseGoogleDefaultCredentials()) {

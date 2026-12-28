@@ -435,4 +435,28 @@ public class EnvironmentRestrictedBuildTest extends BuildIntegrationTestCase {
     buildTarget("//foo:bar");
     assertThat(getResult().getSuccess()).isTrue();
   }
+
+  /** Regression test for b/594804439. */
+  @Test
+  public void targetEnvironment_discardAnalysisCacheAndNoTrackIncrementalState_succeeds(
+      @TestParameter boolean rewindLostInputs) throws Exception {
+    writeEnvironmentRules(":one");
+    write(
+        "foo/BUILD",
+        """
+        genrule(
+            name = "gen",
+            outs = ["gen.out"],
+            cmd = "echo ok > $@",
+        )
+        """);
+    addOptions(
+        "--target_environment=//buildenv:one",
+        "--notrack_incremental_state",
+        "--discard_analysis_cache",
+        "--heuristically_drop_nodes",
+        "--rewind_lost_inputs=" + rewindLostInputs);
+    buildTarget("//foo:gen");
+    assertThat(getResult().getSuccess()).isTrue();
+  }
 }

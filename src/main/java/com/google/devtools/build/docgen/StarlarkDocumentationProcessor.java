@@ -143,11 +143,13 @@ public final class StarlarkDocumentationProcessor {
     // Used for top-level modules of functions in the global namespace. Such modules will always
     // be usable solely by accessing their members, via modulename.funcname() or
     // modulename.constantname.
-    // Examples: attr, cc_common, config, java_common
+    // Examples: attr, cc_common, config, java_common, json, proto
     TOP_LEVEL_MODULE(
         "Top-level Modules",
         "toplevel",
-        "This section lists top-level modules. These symbols are available only in .bzl files."),
+        "This section lists top-level modules. Most of these symbols are available only in .bzl"
+            + " files, except <code>json</code> and <code>proto</code>, which are also available"
+            + " in BUILD files and cquery."),
 
     CORE(
         "Core Starlark data types",
@@ -163,10 +165,12 @@ public final class StarlarkDocumentationProcessor {
         case DocCategory.CONFIGURATION_FRAGMENT -> CONFIGURATION_FRAGMENT;
         case DocCategory.PROVIDER -> PROVIDER;
         case DocCategory.BUILTIN -> BUILTIN;
-        case DocCategory.TOP_LEVEL_MODULE -> TOP_LEVEL_MODULE;
-        case "core", "core.lib" ->
+        case DocCategory.TOP_LEVEL_MODULE, "core.lib" ->
+            // Bazel-specific top-level modules (e.g. attr, proto) and optional modules bundled with
+            // the Starlark interpreter that are made available as top-level in Bazel (e.g. json).
+            TOP_LEVEL_MODULE;
+        case "core" ->
             // interpreter built-ins (e.g. int)
-            // Starlark standard modules (e.g. json)
             CORE;
         default ->
             throw new IllegalStateException(

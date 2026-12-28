@@ -19,7 +19,6 @@ import com.google.common.base.Preconditions;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
-import java.util.concurrent.Executor;
 
 /**
  * Direct execution implementation of {@link SafeExecutor}.
@@ -31,11 +30,6 @@ final class SafeDirectExecutor implements SafeExecutor {
   public static final SafeDirectExecutor INSTANCE = new SafeDirectExecutor();
 
   private SafeDirectExecutor() {}
-
-  @Override
-  public Executor getInternalUnsafeExecutor() {
-    return directExecutor();
-  }
 
   @Override
   public void execute(RejectionHandlingRunnable task) {

@@ -19,8 +19,6 @@ import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.analysis.AspectValue;
 import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
 import com.google.devtools.build.lib.analysis.TopLevelArtifactContext;
-import com.google.devtools.build.lib.buildeventstream.BuildEvent;
-import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.AspectDescriptor;
 import com.google.devtools.build.lib.query2.PostAnalysisQueryEnvironment.TopLevelConfigurations;
@@ -28,6 +26,8 @@ import com.google.devtools.build.lib.query2.engine.QueryEnvironment.TargetAccess
 import com.google.devtools.build.lib.skyframe.RuleConfiguredTargetValue;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
@@ -101,10 +101,7 @@ class ActionGraphSummaryOutputFormatterCallback extends AqueryThreadsafeCallback
     mnemonicToCount.merge(action.getMnemonic(), 1, Integer::sum);
     ActionOwner actionOwner = action.getOwner();
     if (actionOwner != null) {
-      BuildEvent configuration = actionOwner.getBuildConfigurationEvent();
-      BuildEventStreamProtos.Configuration configProto =
-          configuration.asStreamProto(/* context= */ null).getConfiguration();
-      configurationToCount.merge(configProto.getMnemonic(), 1, Integer::sum);
+      configurationToCount.merge(actionOwner.getBuildConfigurationMnemonic(), 1, Integer::sum);
 
       if (actionOwner.getExecutionPlatform() != null) {
         execPlatformToCount.merge(
@@ -125,31 +122,48 @@ class ActionGraphSummaryOutputFormatterCallback extends AqueryThreadsafeCallback
   }
 
   @Override
+  @SuppressWarnings("DefaultCharset")
   public void close(boolean failFast) throws InterruptedException, IOException {
-    if (failFast) {
+    if (failFast || outputStream == null) {
       return;
     }
 
+    String lineSep = System.lineSeparator();
+    StringBuilder out = new StringBuilder();
     int totalActions = mnemonicToCount.values().stream().mapToInt(v -> v).sum();
     if (totalActions == 0) {
-      printStream.println("No actions matched.");
+      out.append("No actions matched.").append(lineSep);
     } else {
-      printStream.println(totalActions + " total action" + (totalActions == 1 ? "" : "s") + ".");
+      out.append(totalActions)
+          .append(" total action")
+          .append(totalActions == 1 ? "" : "s")
+          .append('.')
+          .append(lineSep);
     }
 
-    printSummary(mnemonicToCount, "Mnemonics:");
-    printSummary(configurationToCount, "Configurations:");
-    printSummary(execPlatformToCount, "Execution Platforms:");
-    printSummary(aspectToCount, "Aspects:");
+    appendSummary(out, mnemonicToCount, "Mnemonics:", lineSep);
+    appendSummary(out, configurationToCount, "Configurations:", lineSep);
+    appendSummary(out, execPlatformToCount, "Execution Platforms:", lineSep);
+    appendSummary(out, aspectToCount, "Aspects:", lineSep);
+
+    // This code intentionally uses the platform default encoding.
+    Writer writer = new OutputStreamWriter(outputStream);
+    writer.write(out.toString());
+    writer.flush();
   }
 
-  private void printSummary(Map<String, Integer> actionsCount, String s) {
+  private static void appendSummary(
+      StringBuilder out, Map<String, Integer> actionsCount, String heading, String lineSep) {
     if (!actionsCount.isEmpty()) {
-      printStream.println();
-      printStream.println(s);
+      out.append(lineSep).append(heading).append(lineSep);
       actionsCount.entrySet().stream()
           .sorted(Comparator.comparingInt(Entry::getValue))
-          .forEach(entry -> printStream.println("  " + entry.getKey() + ": " + entry.getValue()));
+          .forEach(entry ->
+              out.append("  ")
+                  .append(entry.getKey())
+                  .append(": ")
+                  .append(entry.getValue())
+                  .append(lineSep));
     }
   }
 }

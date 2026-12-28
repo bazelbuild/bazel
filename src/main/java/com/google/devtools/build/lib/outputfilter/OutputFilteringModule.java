@@ -16,8 +16,10 @@ package com.google.devtools.build.lib.outputfilter;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.eventbus.Subscribe;
+import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
+import com.google.devtools.build.lib.events.Event;
+import com.google.devtools.build.lib.events.OutputFilter;
 import com.google.devtools.build.lib.events.OutputFilter.RegexOutputFilter;
 import com.google.devtools.build.lib.pkgcache.TargetParsingCompleteEvent;
 import com.google.devtools.build.lib.runtime.BlazeModule;
@@ -28,6 +30,7 @@ import com.google.devtools.common.options.OptionEffectTag;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsClass;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 /**
  * Blaze module implementing output filtering.
@@ -40,16 +43,21 @@ public final class OutputFilteringModule extends BlazeModule {
         name = "auto_output_filter",
         converter = AutoOutputFilter.Converter.class,
         defaultValue = "none",
-        documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
+        documentationCategory = OptionDocumentationCategory.LOGGING,
         effectTags = {OptionEffectTag.UNKNOWN},
         help =
-            "If --output_filter is not specified, then the value for this option is used "
-                + "create a filter automatically. Allowed values are 'none' (filter nothing "
-                + "/ show everything), 'all' (filter everything / show nothing), 'packages' "
-                + "(include output from rules in packages mentioned on the Blaze command line), "
-                + "and 'subpackages' (like 'packages', but also include subpackages). For the "
-                + "'packages' and 'subpackages' values //java/foo and //javatests/foo are treated "
-                + "as one package)'.")
+            """
+            If `--output_filter` is not specified, then the value for this option is used
+            create a filter automatically. Allowed values are;
+            - `none` (filter nothing / show everything),
+            - `all` (filter everything / show nothing),
+            - `packages` (include output from rules in packages mentioned on the Blaze command
+              line) and
+            - `subpackages` (like `packages`, but also include subpackages).
+
+            For the `packages` and `subpackages` values `//java/foo` and `//javatests/foo` are
+            treated as one package.
+            """)
     public abstract AutoOutputFilter getAutoOutputFilter();
   }
 
@@ -73,10 +81,9 @@ public final class OutputFilteringModule extends BlazeModule {
     this.autoOutputFilter = null;
   }
 
-  @Subscribe
-  @SuppressWarnings("unused")
-  public void buildStarting(BuildStartingEvent event) {
-    BuildRequestOptions requestOptions = env.getOptions().getOptions(BuildRequestOptions.class);
+  @Override
+  public void buildStarting(BuildRequest request) {
+    BuildRequestOptions requestOptions = request.getBuildOptions();
     Pattern outputFilter =
         (requestOptions != null) && (requestOptions.getOutputFilter() != null)
             ? requestOptions.getOutputFilter().regexPattern()
@@ -89,7 +96,10 @@ public final class OutputFilteringModule extends BlazeModule {
       // the command line (which are included by all auto output filters).
       env.getReporter().setOutputFilter(RegexOutputFilter.forPattern(outputFilter));
     } else {
-      this.autoOutputFilter = env.getOptions().getOptions(Options.class).getAutoOutputFilter();
+      Options options = request.getOptions(Options.class);
+      if (options != null) {
+        this.autoOutputFilter = options.getAutoOutputFilter();
+      }
     }
   }
 
@@ -97,7 +107,15 @@ public final class OutputFilteringModule extends BlazeModule {
   @SuppressWarnings("unused")
   public void targetParsingComplete(TargetParsingCompleteEvent event) {
     if (autoOutputFilter != null) {
-      env.getReporter().setOutputFilter(autoOutputFilter.getFilter(event.getLabels()));
+      OutputFilter filter;
+      try {
+        filter = autoOutputFilter.getFilter(event.getLabels());
+      } catch (PatternSyntaxException e) {
+        env.getReporter()
+            .handle(Event.warn("Failed to compile output filter regex: " + e.getMessage()));
+        filter = OutputFilter.OUTPUT_EVERYTHING;
+      }
+      env.getReporter().setOutputFilter(filter);
     }
   }
 }

@@ -1,0 +1,26 @@
+name: PR Security Scan
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull request number to scan'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  security-scan:
+    uses: bazelbuild/continuous-integration/.github/workflows/pr-security-scan.yml@2d5ff963b26afaba074981d3ec780c108f85ec9e
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    with:
+      pr_number: ${{ inputs.pr_number }}
+    secrets:
+      gemini_api_key: ${{ secrets.GEMINI_API_KEY }}

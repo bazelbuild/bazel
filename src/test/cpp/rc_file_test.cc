@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cstdlib>
 #include <optional>
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -29,6 +30,7 @@
 #include "src/main/cpp/option_processor.h"
 #include "src/main/cpp/rc_file.h"
 #include "src/main/cpp/sem_ver.h"
+#include "src/main/cpp/util/exit_code.h"
 #include "src/main/cpp/util/file.h"
 #include "src/main/cpp/util/file_platform.h"
 #include "src/main/cpp/util/path.h"
@@ -1037,20 +1039,19 @@ TEST_F(BlazercImportTest, ImportDepthExceeded) {
   std::string error_text;
   std::unique_ptr<RcFile> rc_file =
       RcFile::Parse(base_rc_path, workspace_layout_.get(), workspace_,
-                    /*build_label=*/"", /*sem_ver=*/std::nullopt, &error,
-                    &error_text, /*max_import_depth=*/2,
-                    RcFile::ReadFileDefault, RcFile::CanonicalizePathDefault);
+                    /*build_label=*/"", &error, &error_text,
+                    /*max_import_depth=*/2, RcFile::ReadFileDefault,
+                    RcFile::CanonicalizePathDefault);
 
   EXPECT_EQ(error, RcFile::ParseError::IMPORT_DEPTH_EXCEEDED);
   EXPECT_THAT(error_text, HasSubstr("Maximum import depth exceeded"));
   EXPECT_EQ(rc_file, nullptr);
 
   // Test with a limit that is large enough.
-  rc_file =
-      RcFile::Parse(base_rc_path, workspace_layout_.get(), workspace_,
-                    /*build_label=*/"", /*sem_ver=*/std::nullopt, &error,
-                    &error_text, /*max_import_depth=*/10,
-                    RcFile::ReadFileDefault, RcFile::CanonicalizePathDefault);
+  rc_file = RcFile::Parse(base_rc_path, workspace_layout_.get(), workspace_,
+                          /*build_label=*/"", &error, &error_text,
+                          /*max_import_depth=*/10, RcFile::ReadFileDefault,
+                          RcFile::CanonicalizePathDefault);
 
   EXPECT_EQ(error, RcFile::ParseError::NONE);
   EXPECT_NE(rc_file, nullptr);

@@ -344,14 +344,8 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
       throws InterruptedException {
     var ans = ImmutableList.<CqueryNode>builder();
     HashSet<ConfiguredTargetKey> extraConfiguredTargetKeys = null;
-    for (var configurationValue : transitiveConfigurations.values()) {
-      var configurationKey = configurationValue.getKey();
-      var target =
-          getValueFromKey(
-              ConfiguredTargetKey.builder()
-                  .setLabel(label)
-                  .setConfigurationKey(configurationKey)
-                  .build());
+    for (var configurationKey : transitiveConfigurationKeys) {
+      var target = getValueFromKey(ConfiguredTargetKey.forGraphLookup(label, configurationKey));
       if (target == null) {
         continue;
       }
@@ -364,10 +358,7 @@ public class ConfiguredTargetQueryEnvironment extends PostAnalysisQueryEnvironme
         var targetKey = ConfiguredTargetKey.fromConfiguredTarget(target);
         if (targetKey.shouldApplyRuleTransition()
             || getValueFromKey(
-                    ConfiguredTargetKey.builder()
-                        .setLabel(label)
-                        .setConfigurationKey(targetKey.getConfigurationKey())
-                        .build())
+                    ConfiguredTargetKey.forGraphLookup(label, targetKey.getConfigurationKey()))
                 != null) {
           continue;
         }

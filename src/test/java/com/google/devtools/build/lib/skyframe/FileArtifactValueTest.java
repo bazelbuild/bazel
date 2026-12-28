@@ -21,9 +21,9 @@ import static org.junit.Assert.assertThrows;
 import com.google.common.io.BaseEncoding;
 import com.google.common.testing.EqualsTester;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.FileContentsProxy;
 import com.google.devtools.build.lib.actions.FileStateType;
 import com.google.devtools.build.lib.testutil.ManualClock;
-import com.google.devtools.build.lib.unix.NativePosixFilesServiceImpl;
 import com.google.devtools.build.lib.unix.UnixFileSystem;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.OS;
@@ -55,14 +55,14 @@ public final class FileArtifactValueTest {
     Path path = fileSystem.getPath(name);
     path.getParentDirectory().createDirectoryAndParents();
     FileSystemUtils.writeContentAsLatin1(path, content);
-    path.setLastModifiedTime(mtime);
+    path.setLastModifiedTimeNanos(mtime);
     return path;
   }
 
   private Path scratchDir(String name, long mtime) throws IOException {
     Path path = fs.getPath(name);
     path.createDirectoryAndParents();
-    path.setLastModifiedTime(mtime);
+    path.setLastModifiedTimeNanos(mtime);
     return path;
   }
 
@@ -98,7 +98,11 @@ public final class FileArtifactValueTest {
             FileArtifactValue.createForDirectoryWithMtime(2),
             FileArtifactValue.createForDirectoryWithMtime(2))
         .addEqualityGroup(
-            // expireAtEpochMilli doesn't contribute to the equality
+            // expireAtEpochMilli doesn't contribute to the equality, and a plain
+            // RemoteFileArtifactValue is equal to a RemoteFileArtifactValueWithMaterializationData
+            // with the same (digest, size, locationIndex) and inMemoryOutput=false.
+            FileArtifactValue.createForRemoteFile(
+                toBytes("00112233445566778899AABBCCDDEEFF"), /* size= */ 1, /* locationIndex= */ 1),
             FileArtifactValue.createForRemoteFileWithMaterializationData(
                 toBytes("00112233445566778899AABBCCDDEEFF"),
                 /* size= */ 1,
@@ -111,6 +115,19 @@ public final class FileArtifactValueTest {
                 /* locationIndex= */ 1,
                 /* expirationTime= */ Instant.ofEpochMilli(2),
                 /* inMemoryOutput= */ false))
+        .addEqualityGroup(
+            FileArtifactValue.createForRemoteFileWithMaterializationData(
+                toBytes("00112233445566778899AABBCCDDEEFF"),
+                /* size= */ 1,
+                /* locationIndex= */ 1,
+                /* expirationTime= */ Instant.ofEpochMilli(1),
+                /* inMemoryOutput= */ true),
+            FileArtifactValue.createForRemoteFileWithMaterializationData(
+                toBytes("00112233445566778899AABBCCDDEEFF"),
+                /* size= */ 1,
+                /* locationIndex= */ 1,
+                /* expirationTime= */ Instant.ofEpochMilli(2),
+                /* inMemoryOutput= */ true))
         .addEqualityGroup(
             // A ResolvedSymlinkArtifactValue is not equal to the FileArtifactValue it wraps.
             FileArtifactValue.createFromExistingWithResolvedPath(
@@ -226,7 +243,7 @@ public final class FileArtifactValueTest {
   @Test
   public void testEmptyFile() throws Exception {
     Path path = scratchFile("/root/empty", 1L, "");
-    path.setLastModifiedTime(1L);
+    path.setLastModifiedTimeNanos(1L);
     FileArtifactValue value = createForTesting(path);
     assertThat(value.getDigest()).isEqualTo(path.getDigest());
     assertThat(value.getSize()).isEqualTo(0L);
@@ -264,14 +281,14 @@ public final class FileArtifactValueTest {
     Path path = scratchFile("/dir/artifact1", 0L, "content");
     FileArtifactValue value = createForTesting(path);
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
-    path.setLastModifiedTime(123);
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    path.setLastModifiedTimeNanos(123);
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
   }
 
   @Test
@@ -279,14 +296,14 @@ public final class FileArtifactValueTest {
     Path path = scratchFile("/dir/artifact1", 0L, "content");
     FileArtifactValue value = createForTesting(path);
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
     FileSystemUtils.writeContentAsLatin1(path, "new content");
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
   }
 
   @Test
@@ -294,15 +311,15 @@ public final class FileArtifactValueTest {
     Path path = scratchFile("/dir/artifact1", 0L, "content");
     FileArtifactValue value = createForTesting(path);
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
     FileSystemUtils.writeContentAsLatin1(path, "new content");
-    path.setLastModifiedTime(0);
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    path.setLastModifiedTimeNanos(0);
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
   }
 
   @Test
@@ -310,15 +327,15 @@ public final class FileArtifactValueTest {
     Path path = scratchFile("/dir/artifact1", 0L, "content");
     FileArtifactValue value = createForTesting(path);
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
     FileSystemUtils.writeContentAsLatin1(path, "cOntent");
-    path.setLastModifiedTime(0);
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    path.setLastModifiedTimeNanos(0);
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
   }
 
   @Test
@@ -326,15 +343,15 @@ public final class FileArtifactValueTest {
     Path path = scratchFile("/dir/artifact1", 0L, "content");
     FileArtifactValue value = createForTesting(path);
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
     FileSystemUtils.writeContentAsLatin1(path, "new content");
     FileSystemUtils.writeContentAsLatin1(path, "content");
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
   }
 
   @Test
@@ -342,19 +359,19 @@ public final class FileArtifactValueTest {
     Path path = scratchFile("/dir/artifact1", 0L, "content");
     FileArtifactValue value = createForTesting(path);
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
     FileSystemUtils.writeContentAsLatin1(path, "new content");
     FileSystemUtils.writeContentAsLatin1(path, "content");
-    path.setLastModifiedTime(0);
+    path.setLastModifiedTimeNanos(0);
     // This is not necessarily the intended behavior, but a consequence of the need to avoid
     // false positives due to hard link creation/deletion. "Breaking" this test in the future while
     // preserving the behavior on other test cases would thus be a welcome change.
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
   }
 
   @Test
@@ -363,11 +380,7 @@ public final class FileArtifactValueTest {
 
     // Use the real file system as the semantics of moves are subtle and not necessarily fully
     // captured by the in-memory file system.
-    var realFs =
-        new UnixFileSystem(
-            DigestHashFunction.SHA256,
-            /* hashAttributeName= */ "",
-            new NativePosixFilesServiceImpl());
+    var realFs = new UnixFileSystem(DigestHashFunction.SHA256, /* hashAttributeName= */ "");
     var tempDirJvm = Files.createTempDirectory(null);
     tempDirJvm.toFile().deleteOnExit();
 
@@ -375,14 +388,14 @@ public final class FileArtifactValueTest {
     Path newPath = scratchFile(tempDirJvm + "/dir/artifact2", 0L, "new content", realFs);
     FileArtifactValue value = createForTesting(path);
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
     newPath.renameTo(path);
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
   }
 
   @Test
@@ -391,34 +404,30 @@ public final class FileArtifactValueTest {
 
     // Use the real file system as the semantics of hard links are subtle and not necessarily
     // fully captured by the in-memory file system.
-    var realFs =
-        new UnixFileSystem(
-            DigestHashFunction.SHA256,
-            /* hashAttributeName= */ "",
-            new NativePosixFilesServiceImpl());
+    var realFs = new UnixFileSystem(DigestHashFunction.SHA256, /* hashAttributeName= */ "");
     var tempDirJvm = Files.createTempDirectory(null);
     tempDirJvm.toFile().deleteOnExit();
 
     Path path = scratchFile(tempDirJvm + "/dir/artifact1", 0L, "content", realFs);
     FileArtifactValue value = createForTesting(path);
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
     path.createHardLink(realFs.getPath(tempDirJvm + "/dir/artifact1_link"));
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
   }
 
   @Test
   public void testUptodateCheckDeleteFile() throws Exception {
     Path path = scratchFile("/dir/artifact1", 0L, "content");
     FileArtifactValue value = createForTesting(path);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     path.delete();
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
   }
 
   @Test
@@ -426,10 +435,10 @@ public final class FileArtifactValueTest {
     // For now, we don't attempt to detect changes to directories.
     Path path = scratchDir("/dir", 0L);
     FileArtifactValue value = createForTesting(path);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     path.delete();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
   }
 
   @Test
@@ -437,13 +446,13 @@ public final class FileArtifactValueTest {
     // For now, we don't attempt to detect changes to directories.
     Path path = scratchFile("/dir/file", 0L, "");
     FileArtifactValue value = createForTesting(path);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
     // If we only check ctime, then we need to change the clock here, or we get a ctime match on the
     // stat.
     path.delete();
     path.createDirectoryAndParents();
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
   }
 
   @Test
@@ -454,13 +463,237 @@ public final class FileArtifactValueTest {
     FileArtifactValue value = FileArtifactValue.createForUnresolvedSymlink(path);
 
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isFalse();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isFalse();
 
     path.delete();
     path.createSymbolicLink(PathFragment.create("modified_target_path"));
 
     clock.advanceMillis(1);
-    assertThat(value.wasModifiedSinceDigest(path)).isTrue();
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
+  }
+
+  /** A real file system that counts how often digests are computed. */
+  private static final class DigestCountingUnixFileSystem extends UnixFileSystem {
+    private int digestCount = 0;
+
+    DigestCountingUnixFileSystem() {
+      super(DigestHashFunction.SHA256, /* hashAttributeName= */ "");
+    }
+
+    @Override
+    public byte[] getDigest(PathFragment path) throws IOException {
+      digestCount++;
+      return super.getDigest(path);
+    }
+  }
+
+  @Test
+  public void contentsDifferFromDigest_unchanged() throws Exception {
+    Path path = scratchFile("/dir/artifact1", 0L, "content");
+    FileArtifactValue value = createForTesting(path);
+    clock.advanceMillis(1);
+    assertThat(
+            value.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ false))
+        .isFalse();
+    assertThat(
+            value.contentsDifferFromDigest(path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isFalse();
+  }
+
+  @Test
+  public void contentsDifferFromDigest_changeContent() throws Exception {
+    Path path = scratchFile("/dir/artifact1", 0L, "content");
+    FileArtifactValue value = createForTesting(path);
+    clock.advanceMillis(1);
+    FileSystemUtils.writeContentAsLatin1(path, "new content");
+    assertThat(
+            value.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ false))
+        .isTrue();
+    assertThat(
+            value.contentsDifferFromDigest(path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isTrue();
+  }
+
+  @Test
+  public void contentsDifferFromDigest_changeContentAndResetMtime() throws Exception {
+    Path path = scratchFile("/dir/artifact1", 0L, "content");
+    FileArtifactValue value = createForTesting(path);
+    clock.advanceMillis(1);
+    FileSystemUtils.writeContentAsLatin1(path, "cOntent");
+    path.setLastModifiedTimeNanos(0);
+    assertThat(
+            value.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ false))
+        .isTrue();
+    // Only the ctime reveals this modification.
+    assertThat(
+            value.contentsDifferFromDigest(path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isFalse();
+  }
+
+  @Test
+  public void contentsDifferFromDigest_rewriteWithIdenticalContent() throws Exception {
+    Path path = scratchFile("/dir/artifact1", 0L, "content");
+    FileArtifactValue value = createForTesting(path);
+    clock.advanceMillis(1);
+    FileSystemUtils.writeContentAsLatin1(path, "content");
+    assertThat(
+            value.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ false))
+        .isFalse();
+    assertThat(
+            value.contentsDifferFromDigest(path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isFalse();
+    // In contrast, the file was modified since the digest was computed.
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
+  }
+
+  @Test
+  public void contentsDifferFromDigest_replaceWithMove() throws Exception {
+    assume().that(OS.getCurrent()).isNotEqualTo(OS.WINDOWS);
+
+    // Use the real file system as the semantics of moves are subtle and not necessarily fully
+    // captured by the in-memory file system.
+    var realFs = new UnixFileSystem(DigestHashFunction.SHA256, /* hashAttributeName= */ "");
+    var tempDirJvm = Files.createTempDirectory(null);
+    tempDirJvm.toFile().deleteOnExit();
+
+    Path path = scratchFile(tempDirJvm + "/dir/artifact1", 0L, "content", realFs);
+    Path identicalPath = scratchFile(tempDirJvm + "/dir/artifact2", 0L, "content", realFs);
+    Path differentPath = scratchFile(tempDirJvm + "/dir/artifact3", 0L, "new content", realFs);
+    FileArtifactValue value = createForTesting(path);
+
+    identicalPath.renameTo(path);
+    assertThat(
+            value.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ false))
+        .isFalse();
+    assertThat(
+            value.contentsDifferFromDigest(path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isFalse();
+    // In contrast, the file was modified since the digest was computed.
+    assertThat(value.wasModifiedSinceDigest(path.asFragment(), path)).isTrue();
+
+    differentPath.renameTo(path);
+    assertThat(
+            value.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ false))
+        .isTrue();
+    assertThat(
+            value.contentsDifferFromDigest(path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isTrue();
+  }
+
+  @Test
+  public void contentsDifferFromDigest_createHardlink() throws Exception {
+    assume().that(OS.getCurrent()).isNotEqualTo(OS.WINDOWS);
+
+    // Use the real file system as the semantics of hard links are subtle and not necessarily
+    // fully captured by the in-memory file system.
+    var realFs = new DigestCountingUnixFileSystem();
+    var tempDirJvm = Files.createTempDirectory(null);
+    tempDirJvm.toFile().deleteOnExit();
+
+    Path path = scratchFile(tempDirJvm + "/dir/artifact1", 0L, "content", realFs);
+    FileArtifactValue value = createForTesting(path);
+    long ctimeBefore = path.stat().getLastChangeTimeNanos();
+    // File timestamps may be based on a coarse clock.
+    Thread.sleep(20);
+    path.createHardLink(realFs.getPath(tempDirJvm + "/dir/artifact1_link"));
+    assertThat(path.stat().getLastChangeTimeNanos()).isNotEqualTo(ctimeBefore);
+
+    int digestCountBefore = realFs.digestCount;
+    assertThat(
+            value.contentsDifferFromDigest(path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isFalse();
+    // The ctime change caused by the hard link doesn't require recomputing the digest.
+    assertThat(realFs.digestCount).isEqualTo(digestCountBefore);
+
+    assertThat(
+            value.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ false))
+        .isFalse();
+    assertThat(realFs.digestCount).isEqualTo(digestCountBefore + 1);
+  }
+
+  @Test
+  public void contentsDifferFromDigest_deleteFile() throws Exception {
+    Path path = scratchFile("/dir/artifact1", 0L, "content");
+    FileArtifactValue value = createForTesting(path);
+    path.delete();
+    assertThat(
+            value.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ false))
+        .isTrue();
+    assertThat(
+            value.contentsDifferFromDigest(path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isTrue();
+  }
+
+  @Test
+  public void contentsDifferFromDigest_remoteFile() throws Exception {
+    assume().that(OS.getCurrent()).isNotEqualTo(OS.WINDOWS);
+
+    var realFs = new UnixFileSystem(DigestHashFunction.SHA256, /* hashAttributeName= */ "");
+    var tempDirJvm = Files.createTempDirectory(null);
+    tempDirJvm.toFile().deleteOnExit();
+
+    Path path = scratchFile(tempDirJvm + "/dir/artifact1", 0L, "content", realFs);
+    Path identicalPath = scratchFile(tempDirJvm + "/dir/artifact2", 0L, "content", realFs);
+    FileArtifactValue remoteValue =
+        FileArtifactValue.createForRemoteFileWithMaterializationData(
+            path.getDigest(),
+            path.getFileSize(),
+            /* locationIndex= */ 1,
+            /* expirationTime= */ null,
+            /* inMemoryOutput= */ false);
+    FileArtifactValue resolvedSymlinkValue =
+        FileArtifactValue.createFromExistingWithResolvedPath(remoteValue, path.asFragment());
+
+    // A remote file that hasn't been materialized can't have been modified locally.
+    FileSystemUtils.writeContentAsLatin1(path, "new content");
+    assertThat(
+            remoteValue.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isFalse();
+    assertThat(
+            resolvedSymlinkValue.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isFalse();
+
+    FileSystemUtils.writeContentAsLatin1(path, "content");
+    remoteValue.setContentsProxy(FileContentsProxy.create(path.stat()));
+    assertThat(
+            remoteValue.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isFalse();
+    assertThat(
+            resolvedSymlinkValue.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isFalse();
+
+    // Rematerialize the file with identical contents.
+    identicalPath.renameTo(path);
+    assertThat(
+            remoteValue.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isFalse();
+    assertThat(
+            resolvedSymlinkValue.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isFalse();
+
+    FileSystemUtils.writeContentAsLatin1(path, "new content");
+    assertThat(
+            remoteValue.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isTrue();
+    assertThat(
+            resolvedSymlinkValue.contentsDifferFromDigest(
+                path.asFragment(), path, /* ignoreCtimeChanges= */ true))
+        .isTrue();
   }
 
   @Test

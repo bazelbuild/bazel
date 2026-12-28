@@ -515,9 +515,10 @@ public interface SkyFunction {
        * <p>Can be overridden to make sure {@link SkyKeyComputeState} objects are cleaned up. Note
        * that, while this ostensibly opens up the possibility for {@link SkyKeyComputeState} to hold
        * on to any kind of external resource, doing so might still be dangerous as we only actively
-       * drop {@link SkyKeyComputeState} objects on high memory pressure. If the external resource
-       * being held on to is approaching starvation, we currently don't do anything to alleviate
-       * that pressure. So think *hard* before you start doing that!
+       * drop evictable {@link SkyKeyComputeState} objects on high memory pressure (and keep
+       * non-evictable ones until the node or evaluation finishes). If the external resource being
+       * held on to is approaching starvation, we currently don't do anything to alleviate that
+       * pressure. So think *hard* before you start doing that!
        *
        * <p>Implementations <strong>MUST</strong> be idempotent.
        *
@@ -602,9 +603,12 @@ public interface SkyFunction {
      * <p>Now {@code someExpensiveComputation(x)} gets called exactly once for each {@code x}!
      *
      * <p>Important: There's no guarantee the {@link SkyKeyComputeState} instance will be the same
-     * exact instance used on the previous call to this method for the same {@link SkyKey}. The
-     * above example was just illustrating the best-case outcome. Therefore, {@link SkyFunction}
-     * implementations should make use of this feature only as a performance optimization.
+     * exact instance used on the previous call to this method for the same {@link SkyKey}. In
+     * particular, Skyframe may evict it under memory pressure (via {@link
+     * EvaluationContext.UnnecessaryTemporaryStateDropper}); use {@link #getNonEvictableState} only
+     * if memory-pressure eviction is unsafe or counterproductive. The above example was just
+     * illustrating the best-case outcome. Therefore, {@link SkyFunction} implementations should
+     * make use of this feature only as a performance optimization.
      *
      * <p>Note that {@link SkyKeyComputeState#close()} allows us to hold on to other kinds of
      * external resources and clean them up when necessary, but see the Javadoc there for caveats.
@@ -616,6 +620,25 @@ public interface SkyFunction {
      * {@link #compute} call.
      */
     <T extends SkyKeyComputeState> T getState(Supplier<T> stateSupplier);
+
+    /**
+     * Like {@link #getState}, except the returned {@link SkyKeyComputeState} is not evicted under
+     * memory pressure (it is unaffected by {@link
+     * EvaluationContext.UnnecessaryTemporaryStateDropper}).
+     *
+     * <p>The state still shares all node and evaluation lifecycle invalidations with {@link
+     * #getState}: Skyframe invalidates and calls {@link SkyKeyComputeState#close()} on node
+     * completion, thrown {@link SkyFunctionException}, {@link Reset}, unhandled child errors,
+     * undone previously requested dependencies, error bubbling, interrupts, and evaluation end.
+     *
+     * <p>Stored separately from {@link #getState} for the same {@link SkyKey}, so a {@link
+     * SkyFunction} can keep small memory-pressure-immune state here while leaving large
+     * recomputable state evictable in {@link #getState}.
+     *
+     * <p>Because Skyframe cannot reclaim these objects under memory pressure, keep them small and
+     * use this only when memory-pressure eviction is unsafe or counterproductive.
+     */
+    <T extends SkyKeyComputeState> T getNonEvictableState(Supplier<T> stateSupplier);
 
     /**
      * Returns the max transitive source version of a {@link NodeEntry}.

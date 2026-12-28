@@ -169,6 +169,15 @@ abstract class AbstractInMemoryNodeEntry<D extends DirtyBuildingState>
   }
 
   @Override
+  public final synchronized LifecycleState tryPromoteDirtyToChanged() {
+    LifecycleState state = getLifecycleState();
+    if (state == LifecycleState.CHECK_DEPENDENCIES && !dirtyBuildingState.isEvaluating()) {
+      markDirty(DirtyType.CHANGE);
+    }
+    return state;
+  }
+
+  @Override
   public final synchronized LifecycleState getLifecycleState() {
     if (isDone()) {
       return LifecycleState.DONE;
@@ -194,7 +203,9 @@ abstract class AbstractInMemoryNodeEntry<D extends DirtyBuildingState>
     checkState(dirtyBuildingState.isEvaluating(), "Not evaluating for remaining dirty? %s", this);
     if (isDirty()) {
       checkState(dirtyBuildingState.getLifecycleState() == LifecycleState.REBUILDING, this);
-      return dirtyBuildingState.getAllRemainingDirtyDirectDeps(/* preservePosition= */ true);
+      return getKey().supportsPartialReevaluation()
+          ? dirtyBuildingState.getRemainingDirtyDirectDepsForPartialReevaluation()
+          : dirtyBuildingState.getAllRemainingDirtyDirectDeps(/* preservePosition= */ true);
     } else {
       return ImmutableSet.of();
     }

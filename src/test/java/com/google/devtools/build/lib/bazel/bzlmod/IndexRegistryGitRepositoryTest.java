@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
 import com.google.devtools.build.lib.bazel.repository.downloader.Checksum;
 import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager;
 import com.google.devtools.build.lib.testutil.FoundationTestCase;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import java.io.IOException;
 import java.net.URI;
 import java.util.Map;
@@ -56,7 +57,7 @@ public final class IndexRegistryGitRepositoryTest extends FoundationTestCase {
 
   /** Constructs a mock {@link Registry} with dummy information. */
   private Registry mockRegistry() throws Exception {
-    return new RegistryFactoryImpl(Suppliers.ofInstance(ImmutableMap.of()))
+    return new RegistryFactoryImpl(Suppliers.ofInstance(ImmutableMap.of()), rootDirectory)
         .createRegistry(
             "https://fake.registry",
             LockfileMode.UPDATE,
@@ -79,7 +80,9 @@ public final class IndexRegistryGitRepositoryTest extends FoundationTestCase {
             Checksum.fromString(
                 DownloadCache.KeyType.SHA256,
                 Hashing.sha256()
-                    .hashString("module(name = \"test_module\", version = \"1.0\")", UTF_8)
+                    .hashBytes(
+                        StringUnsafe.getInternalStringBytes(
+                            "module(name = \"test_module\", version = \"1.0\")"))
                     .toString())));
   }
 
@@ -137,7 +140,79 @@ public final class IndexRegistryGitRepositoryTest extends FoundationTestCase {
           "tag": "-invalid-tag"
         }
         """,
-        "Invalid tag");
+        "Unsupported tag");
+  }
+
+  @Test
+  public void getRepoSpec_tagOnly_throws() throws Exception {
+    assertInvalidSourceJson(
+        """
+        {
+          "type": "git_repository",
+          "remote": "https://example.com/repo.git",
+          "tag": "v1.0"
+        }
+        """,
+        "Unsupported tag: \"v1.0\" for module test_module@1.0");
+  }
+
+  @Test
+  public void getRepoSpec_commitAndTag_throws() throws Exception {
+    assertInvalidSourceJson(
+        """
+        {
+          "type": "git_repository",
+          "remote": "https://example.com/repo.git",
+          "commit": "0123456789abcdef0123456789abcdef01234567",
+          "tag": "v1.0"
+        }
+        """,
+        "Unsupported tag");
+  }
+
+  @Test
+  public void getRepoSpec_missingCommit_throws() throws Exception {
+    assertInvalidSourceJson(
+        """
+        {
+          "type": "git_repository",
+          "remote": "https://example.com/repo.git"
+        }
+        """,
+        "Missing commit in git_repository source for module test_module@1.0");
+
+    assertInvalidSourceJson(
+        """
+        {
+          "type": "git_repository",
+          "remote": "https://example.com/repo.git",
+          "commit": ""
+        }
+        """,
+        "Missing commit");
+  }
+
+  @Test
+  public void getRepoSpec_abbreviatedCommit_throws() throws Exception {
+    assertInvalidSourceJson(
+        """
+        {
+          "type": "git_repository",
+          "remote": "https://example.com/repo.git",
+          "commit": "0123456"
+        }
+        """,
+        "Invalid commit: \"0123456\"");
+
+    assertInvalidSourceJson(
+        """
+        {
+          "type": "git_repository",
+          "remote": "https://example.com/repo.git",
+          "commit": "0123456789abcdef0123456789abcdef0123456"
+        }
+        """,
+        "Must be a full 40- or 64-character commit hash");
   }
 
   @Test
@@ -166,6 +241,15 @@ public final class IndexRegistryGitRepositoryTest extends FoundationTestCase {
           "type": "git_repository",
           "remote": "https://example.com/repo.git",
           "commit": "0123456789abcdef0123456789abcdef01234567"
+        }
+        """);
+
+    assertValidSourceJson(
+        """
+        {
+          "type": "git_repository",
+          "remote": "https://example.com/repo.git",
+          "commit": "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"
         }
         """);
   }

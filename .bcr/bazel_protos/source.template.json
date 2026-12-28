@@ -1,0 +1,5 @@
+{
+    "integrity": "",
+    "strip_prefix": "",
+    "url": "https://github.com/{OWNER}/{REPO}/releases/download/{TAG}/bazel_protos-{TAG}.tar.gz"
+}

@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.analysis.producers;
 
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
@@ -28,9 +29,7 @@ import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.state.StateMachine;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.annotation.Nullable;
 
@@ -40,15 +39,17 @@ import javax.annotation.Nullable;
  * <p>postwork - replay events/throw errors from transition implementation function and validate the
  * outputs of the transition. This only applies to Starlark transitions.
  */
-final class TransitionApplier
+public final class TransitionApplier
     implements StateMachine, StateMachine.ValueOrExceptionSink<TransitionException> {
   interface ResultSink extends BuildConfigurationKeyMapProducer.ResultSink {
+    @Override
     void acceptTransitionError(TransitionException e);
   }
 
   // -------------------- Input --------------------
   private final Label label;
   private final BuildConfigurationKey fromConfiguration;
+  private final StarlarkBuildSettingsDetailsValue fromConfigurationFlagDetails;
   private final ConfigurationTransition transition;
   private final StarlarkTransitionCache transitionCache;
 
@@ -60,17 +61,26 @@ final class TransitionApplier
   private final StateMachine runAfter;
 
   // -------------------- Internal State --------------------
+  private boolean appliesExecTransition;
   private StarlarkBuildSettingsDetailsValue buildSettingsDetailsValue;
+  private StarlarkBuildSettingsDetailsValue sourceFlagDetails;
 
+  /**
+   * @param fromConfigurationFlagDetails the details of {@code fromConfiguration}'s Starlark flags,
+   *     or {@link StarlarkBuildSettingsDetailsValue#EMPTY} if they aren't at hand, in which case
+   *     they are looked up
+   */
   TransitionApplier(
       Label label,
       BuildConfigurationKey fromConfiguration,
+      StarlarkBuildSettingsDetailsValue fromConfigurationFlagDetails,
       ConfigurationTransition transition,
       StarlarkTransitionCache transitionCache,
       ResultSink sink,
       ExtendedEventHandler eventHandler,
       StateMachine runAfter) {
     this.fromConfiguration = fromConfiguration;
+    this.fromConfigurationFlagDetails = fromConfigurationFlagDetails;
     this.transition = transition;
     this.transitionCache = transitionCache;
     this.sink = sink;
@@ -88,7 +98,9 @@ final class TransitionApplier
           (StarlarkTransitionVisitor)
               t -> {
                 doesStarlarkTransition.set(true);
-                if (!t.isExecTransition() && (t.readsStampSetting() || t.setsStampSetting())) {
+                if (t.isExecTransition()) {
+                  appliesExecTransition = true;
+                } else if (t.readsStampSetting() || t.setsStampSetting()) {
                   stampDependent.set(true);
                 }
               });
@@ -102,6 +114,8 @@ final class TransitionApplier
           this.runAfter,
           transition.apply(
               TransitionUtil.restrict(transition, fromConfiguration.getOptions()), eventHandler),
+          /* forBaseline= */ false,
+          this.fromConfigurationFlagDetails,
           this.label);
     }
     if (stampDependent.get()
@@ -115,30 +129,38 @@ final class TransitionApplier
   }
 
   private StateMachine handleStarlarkTransition(Tasks tasks) throws InterruptedException {
+    CoreOptions coreOptions = fromConfiguration.getOptions().get(CoreOptions.class);
+    // Resetting flags with scope = "platform" requires the scopes of all flags of
+    // fromConfiguration.
+    ImmutableMap<Label, Object> fromStarlarkOptions =
+        fromConfiguration.getOptions().getStarlarkOptions();
+    if (fromConfigurationFlagDetails.covers(fromStarlarkOptions)) {
+      sourceFlagDetails = fromConfigurationFlagDetails;
+    } else {
+      // Same key as in BuildConfigurationFunction, so the node is shared.
+      tasks.lookUp(
+          StarlarkBuildSettingsDetailsValue.keyForStarlarkOptions(
+              fromStarlarkOptions, coreOptions.getHostFlagAliases()),
+          TransitionException.class,
+          this::acceptSourceFlagDetails);
+    }
+
     ImmutableSet<Label> starlarkBuildSettings =
         transitionCache.getAllStarlarkBuildSettings(
-            transition,
-            fromConfiguration.getOptions().get(CoreOptions.class).getCommandLineFlagAliasesMap());
-    Set<Label> hostFlags = new HashSet<>();
-
-    // If the transition is the exec transition, we want to look up the host flag declared by
-    // users in the blazerc/MODULE.bazel files with alias pointing to the starlark definition. This
-    // is useful to determine exec propagation for flags with scope that starts with "exec:--".
-    if (transition.getName().equals("exec")) {
-      for (Map.Entry<String, Label> alias :
-          fromConfiguration
-              .getOptions()
-              .get(CoreOptions.class)
-              .getCommandLineFlagAliasesMap()
-              .entrySet()) {
-        if (alias.getKey().startsWith("host_")) {
-          hostFlags.add(alias.getValue());
-        }
-      }
-    } else if (starlarkBuildSettings.isEmpty()) {
-      // Quick escape if transition doesn't use any Starlark build settings.
+            transition, coreOptions.getCommandLineFlagAliasesMap());
+    ImmutableSet<Label> hostFlags =
+        appliesExecTransition ? coreOptions.getHostFlagAliases() : ImmutableSet.of();
+    if (starlarkBuildSettings.isEmpty() && hostFlags.isEmpty()) {
+      // Quick escape if transition doesn't use any Starlark build settings or host flags.
       buildSettingsDetailsValue = StarlarkBuildSettingsDetailsValue.EMPTY;
-      return applyStarlarkTransition(tasks);
+      return this::applyStarlarkTransition;
+    }
+    // Skip the Skyframe dep if fromConfiguration already covers these settings and host flags.
+    // Require empty aliasToActual so unrelated aliases don't affect unaliasing.
+    if (fromConfigurationFlagDetails.aliasToActual().isEmpty()
+        && fromConfigurationFlagDetails.covers(starlarkBuildSettings, hostFlags)) {
+      buildSettingsDetailsValue = fromConfigurationFlagDetails;
+      return this::applyStarlarkTransition;
     }
     tasks.lookUp(
         StarlarkBuildSettingsDetailsValue.key(starlarkBuildSettings, hostFlags),
@@ -160,8 +182,16 @@ final class TransitionApplier
     throw new IllegalArgumentException("No result received.");
   }
 
+  private void acceptSourceFlagDetails(@Nullable SkyValue value, @Nullable TransitionException e) {
+    if (value != null) {
+      sourceFlagDetails = (StarlarkBuildSettingsDetailsValue) value;
+      return;
+    }
+    sink.acceptTransitionError(e);
+  }
+
   private StateMachine applyStarlarkTransition(Tasks tasks) throws InterruptedException {
-    if (buildSettingsDetailsValue == null) {
+    if (buildSettingsDetailsValue == null || sourceFlagDetails == null) {
       return runAfter; // There was an error.
     }
 
@@ -169,17 +199,22 @@ final class TransitionApplier
     try {
       transitionedOptions =
           transitionCache.computeIfAbsent(
-              fromConfiguration.getOptions(), transition, buildSettingsDetailsValue, eventHandler);
+              fromConfiguration.getOptions(),
+              transition,
+              buildSettingsDetailsValue,
+              sourceFlagDetails,
+              eventHandler);
     } catch (TransitionException e) {
       sink.acceptTransitionError(e);
-      return runAfter;
-    } catch (InterruptedException e) {
-      // Workaround for https://github.com/bazelbuild/bazel/issues/29132. Is there some way for
-      // Skfyrame to handle this automaticaly without needing special checking here?
       return runAfter;
     }
 
     return new BuildConfigurationKeyMapProducer(
-        this.sink, this.runAfter, transitionedOptions, this.label);
+        this.sink,
+        this.runAfter,
+        transitionedOptions,
+        /* forBaseline= */ false,
+        this.sourceFlagDetails,
+        this.label);
   }
 }

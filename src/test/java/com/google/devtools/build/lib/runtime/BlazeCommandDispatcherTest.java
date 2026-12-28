@@ -15,7 +15,6 @@ package com.google.devtools.build.lib.runtime;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.extensions.proto.ProtoTruth.assertThat;
-import static com.google.devtools.build.lib.bazel.BazelServices.BAZEL_SERVICES;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.util.Arrays.asList;
 import static java.util.concurrent.TimeUnit.SECONDS;
@@ -30,6 +29,8 @@ import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.bugreport.BugReporter;
+import com.google.devtools.build.lib.buildeventstream.BuildToolLogs.LogFileEntry;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.Reporter;
@@ -68,6 +69,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -105,9 +107,6 @@ public final class BlazeCommandDispatcherTest {
             scratch.dir("install_base"), scratch.dir("output_base"), scratch.dir("user_root"));
     OptionsParsingResult startupOptionsProvider =
         OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build();
-    for (var service : BAZEL_SERVICES) {
-      service.globalInit(startupOptionsProvider, BAZEL_SERVICES);
-    }
     // no ConfiguredTargetFactory is needed for testing command dispatch
     BlazeRuntime.Builder builder =
         new BlazeRuntime.Builder()
@@ -129,9 +128,6 @@ public final class BlazeCommandDispatcherTest {
                     }
                   }
                 });
-    for (var service : BAZEL_SERVICES) {
-      builder.addBlazeService(service);
-    }
     for (BlazeModule module : additionalModules) {
       builder.addBlazeModule(module);
     }
@@ -149,12 +145,8 @@ public final class BlazeCommandDispatcherTest {
   @After
   public void stopProfilers() throws Exception {
     // Needs to be done because we are simulating crashes but keeping the jvm alive.
-    try {
-      Profiler.instance().stop();
-      MemoryProfiler.instance().stop();
-    } finally {
-      Profiler.setTraceProfilerService(null);
-    }
+    Profiler.instance().stop();
+    MemoryProfiler.instance().stop();
   }
 
   /** Options for {@link FooCommand}. */
@@ -871,6 +863,71 @@ public final class BlazeCommandDispatcherTest {
         .contains("Config value 'UNDEFINED_CONFIG_VALUE' is not defined in any .rc file");
   }
 
+  @Test
+  public void tracksMostRecentInvocationId() throws Exception {
+    AtomicReference<UUID> idInBeforeCommand = new AtomicReference<>();
+    AtomicReference<UUID> idInCommand = new AtomicReference<>();
+    AtomicReference<UUID> idInAfterCommand = new AtomicReference<>();
+    AtomicReference<UUID> idInCommandComplete = new AtomicReference<>();
+    initializeRuntimeInternal(
+        new BlazeModule() {
+          @Override
+          public void beforeCommand(CommandEnvironment env) {
+            idInBeforeCommand.set(runtime.getMostRecentInvocationId());
+          }
+
+          @Override
+          public void afterCommand() {
+            idInAfterCommand.set(runtime.getMostRecentInvocationId());
+          }
+
+          @Override
+          public void commandComplete() {
+            idInCommandComplete.set(runtime.getMostRecentInvocationId());
+          }
+        });
+    @Command(name = "record_id", shortDescription = "", help = "")
+    class RecordIdCommand implements BlazeCommand {
+      @Override
+      public BlazeCommandResult exec(CommandEnvironment env, OptionsParsingResult options) {
+        idInCommand.set(runtime.getMostRecentInvocationId());
+        return BlazeCommandResult.success();
+      }
+    }
+    runtime.overrideCommands(ImmutableList.of(new RecordIdCommand()));
+    BlazeCommandDispatcher dispatch = new BlazeCommandDispatcher(runtime);
+
+    assertThat(runtime.getMostRecentInvocationId()).isNull();
+
+    UUID firstId = UUID.fromString("00000000-0000-0000-0000-000000000001");
+    assertThat(
+            dispatch
+                .exec(Arrays.asList("record_id", "--invocation_id=" + firstId), "test", outErr)
+                .isSuccess())
+        .isTrue();
+    assertThat(idInBeforeCommand.get()).isEqualTo(firstId);
+    assertThat(idInCommand.get()).isEqualTo(firstId);
+    assertThat(idInAfterCommand.get()).isEqualTo(firstId);
+    assertThat(idInCommandComplete.get()).isEqualTo(firstId);
+    assertThat(runtime.getMostRecentInvocationId()).isEqualTo(firstId);
+
+    // An early exit during option parsing still updates the most recent invocation ID.
+    UUID secondId = UUID.fromString("00000000-0000-0000-0000-000000000002");
+    assertThat(
+            dispatch
+                .exec(
+                    Arrays.asList(
+                        "record_id",
+                        "--invocation_id=" + secondId,
+                        "--config=UNDEFINED_CONFIG_VALUE"),
+                    "test",
+                    outErr)
+                .isSuccess())
+        .isFalse();
+    assertThat(idInBeforeCommand.get()).isEqualTo(secondId);
+    assertThat(runtime.getMostRecentInvocationId()).isEqualTo(secondId);
+  }
+
   @Command(
       name = "testcommand",
       shortDescription = "",
@@ -895,5 +952,57 @@ public final class BlazeCommandDispatcherTest {
       env.getEventBus().register(this);
       return resultSupplier.get();
     }
+  }
+
+  @Test
+  public void profilerSetsProfileOnCommandEnvironmentAndBuildSummaryStatsModule() throws Exception {
+    BuildSummaryStatsModule buildSummaryStatsModule = new BuildSummaryStatsModule();
+    AtomicReference<InstrumentationOutput> observedProfile = new AtomicReference<>();
+    initializeRuntimeInternal(
+        buildSummaryStatsModule,
+        new BlazeModule() {
+          @Override
+          public void beforeCommand(CommandEnvironment env) {
+            observedProfile.set(env.getProfile());
+          }
+        });
+    BuildResult buildResult = new BuildResult(/* startTimeMillis= */ 1000L);
+    buildResult.setStopTime(2000L);
+    AtomicReference<BuildResult> currentBuildResult = new AtomicReference<>(buildResult);
+    @Command(name = "profiletest", shortDescription = "", help = "")
+    final class ProfileTestCommand implements BlazeCommand {
+      @Override
+      public BlazeCommandResult exec(CommandEnvironment env, OptionsParsingResult options) {
+        buildSummaryStatsModule.buildComplete(currentBuildResult.get());
+        return BlazeCommandResult.success();
+      }
+    }
+    runtime.overrideCommands(ImmutableList.of(new ProfileTestCommand()));
+    BlazeCommandDispatcher dispatch = new BlazeCommandDispatcher(runtime);
+
+    BlazeCommandResult result =
+        dispatch.exec(
+            asList("profiletest", "--experimental_generate_json_trace_profile"), "test", outErr);
+
+    assertThat(result.getExitCode()).isEqualTo(ExitCode.SUCCESS);
+    assertThat(observedProfile.get()).isNotNull();
+    assertThat(
+            buildResult.getBuildToolLogCollection().getLocalFiles().stream()
+                .map(LogFileEntry::name)
+                .toList())
+        .contains("command.profile.gz");
+    assertThat(scratch.dir("output_base").getChild("command.profile.gz").isSymbolicLink()).isTrue();
+
+    BuildResult secondBuildResult = new BuildResult(/* startTimeMillis= */ 1000L);
+    secondBuildResult.setStopTime(2000L);
+    currentBuildResult.set(secondBuildResult);
+
+    BlazeCommandResult secondResult =
+        dispatch.exec(
+            asList("profiletest", "--noexperimental_generate_json_trace_profile"), "test", outErr);
+
+    assertThat(secondResult.getExitCode()).isEqualTo(ExitCode.SUCCESS);
+    assertThat(observedProfile.get()).isNull();
+    assertThat(secondBuildResult.getBuildToolLogCollection().getLocalFiles()).isEmpty();
   }
 }

@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.starlarkbuildapi.core;
 
 import com.google.devtools.build.docgen.annot.DocCategory;
 import net.starlark.java.annot.StarlarkBuiltin;
+import net.starlark.java.eval.StarlarkIndexable;
 import net.starlark.java.eval.StarlarkValue;
 
 /** Interface for a build target. */
@@ -42,4 +43,4 @@ import net.starlark.java.eval.StarlarkValue;
             + " the <code>in</code> operator (<code>SomeInfo in target</code>).<br/>\n" //
             + "<br/>\n" //
             + "</ul>")
-public interface TransitiveInfoCollectionApi extends StarlarkValue {}
+public interface TransitiveInfoCollectionApi extends StarlarkValue, StarlarkIndexable {}

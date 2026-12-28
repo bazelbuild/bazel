@@ -17,7 +17,6 @@ package com.google.devtools.build.lib.analysis.test;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
-import com.google.devtools.build.lib.analysis.config.BuildOptionsView;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.RunUnder;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
@@ -56,11 +55,6 @@ public final class TestTrimmingLogic {
           return builder.build();
           // LINT.ThenChange(TestConfiguration.java)
         });
-  }
-
-  /** Returns a new {@link BuildOptions} instance with test configuration removed. */
-  static BuildOptions trim(BuildOptionsView options) {
-    return trim(options.underlying());
   }
 
   private TestTrimmingLogic() {}

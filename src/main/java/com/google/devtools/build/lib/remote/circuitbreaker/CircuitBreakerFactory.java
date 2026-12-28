@@ -43,19 +43,25 @@ public class CircuitBreakerFactory {
           remoteOptions.getRemoteMinCallCountToComputeFailureRate(),
           remoteOptions.getRemoteMinFailCountToComputeFailureRate(),
           recoveryDelayMillis,
-          needsScheduler ? newScheduler() : null);
+          needsScheduler ? SchedulerHolder.SCHEDULER : null);
     }
     return Retrier.ALLOW_ALL_CALLS;
   }
 
   /**
-   * Returns a single-threaded scheduler for the breaker's window-decrement and recovery-probe
-   * tasks. The worker is a daemon so a per-build breaker never keeps the server alive; it is a
-   * platform thread because these are trivial, non-blocking tasks driven by a delay queue, which
-   * virtual threads do not suit.
+   * Holds the scheduler for the window-decrement and recovery-probe tasks of all breakers. A new
+   * set of breakers is created for every build, so a scheduler per breaker would leave one thread
+   * behind per breaker for the lifetime of the server. The holder creates the scheduler when the
+   * first breaker needs it.
+   *
+   * <p>The scheduler has a single worker because these are trivial, non-blocking tasks. The worker
+   * is a daemon so it never keeps the server alive; it is a platform thread because the tasks are
+   * driven by a delay queue, which virtual threads do not suit. Tasks of a finished build stay
+   * queued until their delay elapses and are harmless once they run.
    */
-  private static ScheduledExecutorService newScheduler() {
-    return Executors.newSingleThreadScheduledExecutor(
-        Thread.ofPlatform().name("remote-circuit-breaker").daemon().factory());
+  private static final class SchedulerHolder {
+    static final ScheduledExecutorService SCHEDULER =
+        Executors.newSingleThreadScheduledExecutor(
+            Thread.ofPlatform().name("remote-circuit-breaker").daemon().factory());
   }
 }

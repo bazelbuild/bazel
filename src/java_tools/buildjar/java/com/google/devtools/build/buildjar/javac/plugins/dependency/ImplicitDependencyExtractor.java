@@ -18,7 +18,8 @@ import com.google.devtools.build.lib.view.proto.Deps;
 import com.sun.tools.javac.code.Symbol.ClassSymbol;
 import com.sun.tools.javac.code.Symtab;
 import com.sun.tools.javac.util.Context;
-import java.lang.reflect.Field;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Set;
@@ -112,18 +113,33 @@ public class ImplicitDependencyExtractor {
     }
   }
 
-  public static Path getJarPath(JavaFileObject file) {
-    if (file == null) {
-      return null;
-    }
+  private static final Class<?> JAR_FILE_OBJECT_CLASS = loadJarFileObjectClass();
+
+  private static Class<?> loadJarFileObjectClass() {
     try {
-      Field field = file.getClass().getDeclaredField("userJarPath");
-      field.setAccessible(true);
-      return (Path) field.get(file);
-    } catch (NoSuchFieldException e) {
-      return null;
-    } catch (ReflectiveOperationException e) {
+      return Class.forName("com.sun.tools.javac.file.PathFileObject$JarFileObject");
+    } catch (ClassNotFoundException e) {
       throw new LinkageError(e.getMessage(), e);
     }
+  }
+
+  private static final class UserJarPathHolder {
+    static final VarHandle USER_JAR_PATH = lookupUserJarPath();
+
+    private static VarHandle lookupUserJarPath() {
+      try {
+        return MethodHandles.privateLookupIn(JAR_FILE_OBJECT_CLASS, MethodHandles.lookup())
+            .findVarHandle(JAR_FILE_OBJECT_CLASS, "userJarPath", Path.class);
+      } catch (ReflectiveOperationException e) {
+        throw new LinkageError(e.getMessage(), e);
+      }
+    }
+  }
+
+  public static Path getJarPath(JavaFileObject file) {
+    if (!JAR_FILE_OBJECT_CLASS.isInstance(file)) {
+      return null;
+    }
+    return (Path) UserJarPathHolder.USER_JAR_PATH.get(file);
   }
 }

@@ -118,7 +118,9 @@ def parse_http_artifacts(ctx, lockfile_paths, required_repos):
 
     missing_repos = [repo for repo in required_repos if repo not in found_repos]
     if missing_repos:
-        fail("Could not find all required repos, missing: %s" % missing_repos)
+        fail(("Could not find all required repos, missing: %s. If the lockfile was rewritten " +
+              "by a different version of Bazel, run `bazel mod deps --lockfile_mode=update` to " +
+              "record all of them.") % missing_repos)
 
     return http_artifacts
 
@@ -141,6 +143,9 @@ def parse_registry_files(ctx, lockfile_paths):
         lockfile = json.decode(ctx.read(lockfile_path))
         registry_file_hashes = lockfile.get("registryFileHashes", {})
         for url, sha256 in registry_file_hashes.items():
+            # The registry doesn't have this file, e.g. because a later registry serves the module.
+            if sha256 == "not found":
+                continue
             if url not in seen_urls:
                 seen_urls[url] = True
                 registry_files.append({"sha256": sha256, "url": url})

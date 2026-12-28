@@ -66,7 +66,6 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.StarlarkFunction;
@@ -279,11 +278,10 @@ public final class RuleClassTest extends PackageLoadingTestCase {
     return packageFactory.newPackageBuilder(
         PackageIdentifier.createInMainRepo(TEST_PACKAGE_NAME),
         RootedPath.toRootedPath(root, testBuildfilePath),
-        Optional.empty(),
-        Optional.empty(),
+        /* associatedModuleName= */ "",
+        /* associatedModuleVersion= */ "",
         StarlarkSemantics.DEFAULT,
         /* repositoryMapping= */ RepositoryMapping.EMPTY,
-        /* mainRepositoryMapping= */ null,
         /* cpuBoundSemaphore= */ null,
         /* generatorMap= */ null,
         /* configSettingVisibilityPolicy= */ null,
@@ -1268,6 +1266,41 @@ public final class RuleClassTest extends PackageLoadingTestCase {
         "second-myrule", "out-third", "out-fourth", "third", "fourth");
     assertWithMessage("invalid output ordering").that(actual).containsExactly("first-myrule",
         "second-myrule", "out-third", "out-fourth", "third", "fourth").inOrder();
+  }
+
+  @Test
+  public void testTwoOutputsAreOrdered() throws Exception {
+    RuleClass ruleClassC =
+        newRuleClass(
+            "ruleC",
+            false,
+            false,
+            false,
+            false,
+            false,
+            ImplicitOutputsFunction.fromTemplates("implicit-%{name}"),
+            null,
+            DUMMY_CONFIGURED_TARGET_FACTORY,
+            AdvertisedProviderSet.EMPTY,
+            null,
+            ImmutableSet.of(),
+            true,
+            attr("outs", OUTPUT_LIST).build());
+
+    Map<String, Object> attributeValues = new HashMap<>();
+    attributeValues.put("outs", ImmutableList.of("explicit"));
+    attributeValues.put("name", "myrule");
+
+    Rule rule = createRule(ruleClassC, "myrule", attributeValues);
+
+    assertThat(Lists.transform(rule.getOutputFiles(), OutputFile::getName))
+        .containsExactly("implicit-myrule", "explicit")
+        .inOrder();
+    assertThat(Lists.transform(rule.getImplicitOutputFiles(), OutputFile::getName))
+        .containsExactly("implicit-myrule");
+    assertThat(rule.getExplicitOutputFileMap().keySet()).containsExactly("outs");
+    assertThat(Lists.transform(rule.getExplicitOutputFileMap().get("outs"), OutputFile::getName))
+        .containsExactly("explicit");
   }
 
   @Test

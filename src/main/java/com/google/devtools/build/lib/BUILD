@@ -73,7 +73,6 @@ filegroup(
         "//src/main/java/com/google/devtools/build/lib/cmdline:srcs",
         "//src/main/java/com/google/devtools/build/lib/collect:srcs",
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset:srcs",
-        "//src/main/java/com/google/devtools/build/lib/compress:srcs",
         "//src/main/java/com/google/devtools/build/lib/concurrent:srcs",
         "//src/main/java/com/google/devtools/build/lib/dynamic:srcs",
         "//src/main/java/com/google/devtools/build/lib/events:srcs",
@@ -102,21 +101,19 @@ filegroup(
         "//src/main/java/com/google/devtools/build/lib/rules:srcs",
         "//src/main/java/com/google/devtools/build/lib/runtime:srcs",
         "//src/main/java/com/google/devtools/build/lib/runtime/commands:srcs",
-        "//src/main/java/com/google/devtools/build/lib/runtime/events:srcs",
         "//src/main/java/com/google/devtools/build/lib/runtime/mobileinstall:srcs",
         "//src/main/java/com/google/devtools/build/lib/sandbox:srcs",
         "//src/main/java/com/google/devtools/build/lib/sandbox/cgroups:srcs",
         "//src/main/java/com/google/devtools/build/lib/server:srcs",
         "//src/main/java/com/google/devtools/build/lib/shell:srcs",
-        "//src/main/java/com/google/devtools/build/lib/skybridge:srcs",
         "//src/main/java/com/google/devtools/build/lib/skyframe:srcs",
+        "//src/main/java/com/google/devtools/build/lib/skymetal:srcs",
         "//src/main/java/com/google/devtools/build/lib/standalone:srcs",
         "//src/main/java/com/google/devtools/build/lib/starlarkbuildapi:srcs",
         "//src/main/java/com/google/devtools/build/lib/starlarkdebug/module:srcs",
         "//src/main/java/com/google/devtools/build/lib/starlarkdebug/proto:srcs",
         "//src/main/java/com/google/devtools/build/lib/starlarkdebug/server:srcs",
         "//src/main/java/com/google/devtools/build/lib/starlarkdocextract:srcs",
-        "//src/main/java/com/google/devtools/build/lib/starlarkprofiler:srcs",
         "//src/main/java/com/google/devtools/build/lib/supplier:srcs",
         "//src/main/java/com/google/devtools/build/lib/testing/common:srcs",
         "//src/main/java/com/google/devtools/build/lib/testing/vfs:srcs",
@@ -270,8 +267,6 @@ genrule(
     cmd = (
         "cat $(location //docs:command-line-reference-prefix.html) > $@ && " +
         "TMP=$$(mktemp -d $${TMPDIR:-/tmp}/tmp.XXXXXXXXXX) && " +
-        # TODO(#11179): Remove when the stub template fix is released.
-        "export JARBIN=$(JAVABASE)/bin/jar && " +
         "$(location //src/main/java/com/google/devtools/build/lib/bazel:BazelServer) " +
         "--batch " +
         "--install_base=$${TMP} --output_base=$${TMP}/output/ --output_user_root=$${TMP} " +
@@ -279,7 +274,6 @@ genrule(
         "help everything-as-html >> $@ 2>$${TMP}/stderr && " +
         "cat $(location //docs:command-line-reference-suffix.html) >> $@"
     ),
-    toolchains = ["@rules_java//toolchains:current_host_java_runtime"],
     tools = [
         "//src/main/java/com/google/devtools/build/lib/bazel:BazelServer",
     ],

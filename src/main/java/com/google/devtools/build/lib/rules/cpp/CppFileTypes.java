@@ -68,8 +68,6 @@ public final class CppFileTypes {
   public static final FileType OBJC_SOURCE = FileType.of(".m");
   public static final FileType OBJCPP_SOURCE = FileType.of(".mm");
   public static final FileType CLIF_INPUT_PROTO = FileType.of(".ipb");
-  public static final FileType CLIF_OUTPUT_PROTO = FileType.of(".opb");
-  public static final FileType BC_SOURCE = FileType.of(".bc");
 
   public static final FileTypeSet ALL_C_CLASS_SOURCE =
       FileTypeSet.of(
@@ -225,9 +223,6 @@ public final class CppFileTypes {
           return ImmutableList.of(ext, ".obj");
         }
       };
-  // Static library artifact created by rustc, can be used as a regular archive.
-  public static final FileType RUST_RLIB = FileType.of(".rlib");
-
   // Minimized bitcode file emitted by the ThinLTO compile step and used just for LTO indexing.
   public static final FileType LTO_INDEXING_OBJECT_FILE = FileType.of(".indexing.o");
 

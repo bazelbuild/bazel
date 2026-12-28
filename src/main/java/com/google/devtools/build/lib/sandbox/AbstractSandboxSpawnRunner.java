@@ -42,6 +42,8 @@ import com.google.devtools.build.lib.exec.SpawnExecutingEvent;
 import com.google.devtools.build.lib.exec.SpawnRunner;
 import com.google.devtools.build.lib.exec.SpawnSchedulingEvent;
 import com.google.devtools.build.lib.exec.TreeDeleter;
+import com.google.devtools.build.lib.exec.local.AllowedLocalActions;
+import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
@@ -53,6 +55,7 @@ import com.google.devtools.build.lib.shell.Subprocess;
 import com.google.devtools.build.lib.shell.SubprocessBuilder;
 import com.google.devtools.build.lib.shell.TerminationStatus;
 import com.google.devtools.build.lib.util.CommandFailureUtils;
+import com.google.devtools.build.lib.util.NetUtil;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.FileSystem;
@@ -80,6 +83,7 @@ abstract class AbstractSandboxSpawnRunner implements SpawnRunner {
       Path statisticsPath) {}
 
   private final SandboxOptions sandboxOptions;
+  private final LocalExecutionOptions localExecutionOptions;
   private final boolean verboseFailures;
   private final boolean expandParamFiles;
   private final ImmutableSet<Path> inaccessiblePaths;
@@ -91,6 +95,7 @@ abstract class AbstractSandboxSpawnRunner implements SpawnRunner {
 
   public AbstractSandboxSpawnRunner(CommandEnvironment cmdEnv) {
     this.sandboxOptions = cmdEnv.getOptions().getOptions(SandboxOptions.class);
+    this.localExecutionOptions = cmdEnv.getOptions().getOptions(LocalExecutionOptions.class);
     ExecutionOptions executionOptions = cmdEnv.getOptions().getOptions(ExecutionOptions.class);
     this.verboseFailures = executionOptions.getVerboseFailures();
     this.expandParamFiles = executionOptions.getExpandParamFiles();
@@ -107,12 +112,18 @@ abstract class AbstractSandboxSpawnRunner implements SpawnRunner {
   public final SpawnResult exec(Spawn spawn, SpawnExecutionContext context)
       throws ExecException, InterruptedException {
     ActionExecutionMetadata owner = spawn.getResourceOwner();
-    context.report(SpawnSchedulingEvent.create(getName()));
 
     Stopwatch totalTimeStopwatch = Stopwatch.createStarted();
     SpawnMetrics.Builder spawnMetrics = SpawnMetrics.Builder.forLocalExec();
 
     try {
+      SpawnResult denied =
+          AllowedLocalActions.denyIfNotAllowed(
+              localExecutionOptions, this, owner.getMnemonic(), context);
+      if (denied != null) {
+        return denied;
+      }
+      context.report(SpawnSchedulingEvent.create(getName()));
       Stopwatch prefetchStopwatch = Stopwatch.createStarted();
       try (SilentCloseable c = Profiler.instance().profile("context.prefetchInputs")) {
         context.prefetchInputsAndWait();
@@ -217,6 +228,7 @@ abstract class AbstractSandboxSpawnRunner implements SpawnRunner {
 
       SpawnResult.Builder spawnResultBuilder =
           getSpawnResultBuilder(context)
+              .setExecutorHostname(NetUtil.getCachedShortHostName())
               .setStatus(subprocessResult.status())
               .setExitCode(subprocessResult.exitCode())
               .setStartTime(subprocessResult.startTime())
@@ -268,7 +280,12 @@ abstract class AbstractSandboxSpawnRunner implements SpawnRunner {
 
     SubprocessBuilder subprocessBuilder = new SubprocessBuilder(clientEnv);
     subprocessBuilder.setWorkingDirectory(sandbox.getSandboxExecRoot().getPathFile());
-    subprocessBuilder.setStdout(outErr.getOutputPath().getPathFile());
+    // If the spawn redirects its standard output into one of its outputs, write to that output
+    // inside the sandbox instead of the regular stdout capture buffer. The file is a regular
+    // output, so no other special handling is necessary.
+    Path stdoutPath = Spawns.getStdoutRedirectPath(originalSpawn, sandbox.getSandboxExecRoot());
+    subprocessBuilder.setStdout(
+        (stdoutPath != null ? stdoutPath : outErr.getOutputPath()).getPathFile());
     subprocessBuilder.setStderr(outErr.getErrorPath().getPathFile());
     subprocessBuilder.setEnv(sandbox.getEnvironment());
     subprocessBuilder.setArgv(sandbox.getArguments());

@@ -15,16 +15,20 @@ package com.google.devtools.build.lib.analysis.producers;
 
 import com.google.common.base.Preconditions;
 import com.google.common.base.Verify;
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.Scope;
 import com.google.devtools.build.lib.analysis.config.transitions.BaselineOptionsValue;
 import com.google.devtools.build.lib.analysis.platform.PlatformValue;
+import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
+import com.google.devtools.build.lib.analysis.starlark.StarlarkTransition.TransitionException;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.skyframe.BuildOptionsScopeFunction.BuildOptionsScopeFunctionException;
-import com.google.devtools.build.lib.skyframe.BuildOptionsScopeValue;
+import com.google.devtools.build.lib.rules.config.ConfigFeatureFlagOptions;
+import com.google.devtools.build.lib.rules.config.FeatureFlagValue;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.config.ParsedFlagsValue;
 import com.google.devtools.build.lib.skyframe.config.PlatformMappingException;
@@ -34,11 +38,10 @@ import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.state.StateMachine;
 import com.google.devtools.build.skyframe.state.StateMachine.ValueOrExceptionSink;
 import com.google.devtools.common.options.OptionsParsingException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
-import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /**
@@ -62,9 +65,9 @@ import javax.annotation.Nullable;
  * Scopes are applied after platform-based flags or platform mappings are applied. The logic is:
  *
  * <ul>
- *   <li>If all starlark flags have ScopeType.UNIVERSAL, no further processing is done.
- *   <li>If any starlark flag has ScopeType.PROJECT or its ScopeType is not yet resolved, a lookup
- *       for {@link BuildOptionsScopeValue} via {@link BuildOptionsScopesFunction} is performed.
+ *   <li>The scopes of the starlark flags are taken from the source configuration if it sets all of
+ *       them and looked up via {@link StarlarkBuildSettingsDetailsValue} otherwise.
+ *   <li>If no starlark flag has ScopeType.PROJECT, no further processing is done.
  *   <li>If the ScopeType for a flag is ScopeType.PROJECT, and the flag is not in the scope of the
  *       current package, the flag is reset to its baseline value if it is present in the baseline.
  *       If the flag is not present in the baseline, it is removed. This is to ensure that we do not
@@ -79,7 +82,6 @@ import javax.annotation.Nullable;
 public final class BuildConfigurationKeyProducer<C>
     implements StateMachine,
         ValueOrExceptionSink<PlatformMappingException>,
-        Consumer<SkyValue>,
         PlatformProducer.ResultSink {
 
   /** Interface for clients to accept results of this computation. */
@@ -91,7 +93,8 @@ public final class BuildConfigurationKeyProducer<C>
 
     void acceptPlatformFlagsError(InvalidPlatformException error);
 
-    void acceptBuildOptionsScopeFunctionError(BuildOptionsScopeFunctionException e);
+    /** Accepts an error resolving the scopes of the options' Starlark flags. */
+    void acceptTransitionError(TransitionException e);
 
     void acceptTransitionedConfiguration(C context, BuildConfigurationKey transitionedOptionKey);
   }
@@ -101,31 +104,53 @@ public final class BuildConfigurationKeyProducer<C>
   private final StateMachine runAfter;
   private final C context;
   private final BuildOptions options;
+  private final boolean forBaseline;
+  private final StarlarkBuildSettingsDetailsValue sourceFlagDetails;
   private final Label label;
 
   // -------------------- Internal State --------------------
   private PlatformValue targetPlatformValue;
   private PlatformMappingValue platformMappingValue;
-  private BuildOptionsScopeValue buildOptionsScopeValue;
+  private StarlarkBuildSettingsDetailsValue flagDetails;
+  private boolean flagDetailsError;
   private BuildOptions postPlatformProcessedOptions;
   private BuildOptions baselineConfiguration;
 
+  /**
+   * @param forBaseline whether {@code options} are the baseline configuration's options, which
+   *     aren't scoped since that would create a cycle
+   * @param sourceFlagDetails the details of the Starlark flags of the configuration {@code options}
+   *     was transitioned from, or {@link StarlarkBuildSettingsDetailsValue#EMPTY} if the caller has
+   *     none.
+   */
   BuildConfigurationKeyProducer(
-      ResultSink<C> sink, StateMachine runAfter, C context, BuildOptions options, Label label) {
+      ResultSink<C> sink,
+      StateMachine runAfter,
+      C context,
+      BuildOptions options,
+      boolean forBaseline,
+      StarlarkBuildSettingsDetailsValue sourceFlagDetails,
+      Label label) {
     this.sink = sink;
     this.runAfter = runAfter;
     this.context = context;
     this.options = options;
+    this.forBaseline = forBaseline;
+    this.sourceFlagDetails = sourceFlagDetails;
     this.label = label;
   }
 
   @Override
   public StateMachine step(Tasks tasks) {
+    // Requested here so that the lookup, if any, is batched with the platform lookups below.
+    // findFlagDetails covers the rare Starlark flags added by platform processing.
+    requestFlagDetails(tasks, options);
+
     // Short-circuit if there are no platform options.
     var platformOptions = options.get(PlatformOptions.class);
     if (platformOptions == null) {
       this.postPlatformProcessedOptions = options;
-      return this::findBuildOptionsScopes;
+      return this::findFlagDetails;
     }
 
     List<Label> targetPlatforms = platformOptions.getPlatforms();
@@ -137,8 +162,9 @@ public final class BuildConfigurationKeyProducer<C>
               targetPlatforms.getFirst(),
               options.get(CoreOptions.class).getCommandLineFlagAliasesMap(),
               this,
-              this::checkTargetPlatformFlags));
-      return runAfter;
+              DONE));
+      // Not the PlatformProducer's runAfter so that it also waits for the flag details lookup.
+      return this::checkTargetPlatformFlags;
     } else {
       Verify.verify(targetPlatforms.isEmpty());
       return this::mergeFromPlatformMapping;
@@ -156,54 +182,64 @@ public final class BuildConfigurationKeyProducer<C>
     }
     Optional<ParsedFlagsValue> parsedFlags = targetPlatformValue.parsedFlags();
     if (parsedFlags.isPresent()) {
-      this.postPlatformProcessedOptions = parsedFlags.get().mergeWith(options).getOptions();
-      return this::findBuildOptionsScopes;
+      try {
+        this.postPlatformProcessedOptions = parsedFlags.get().mergeWith(options).getOptions();
+      } catch (OptionsParsingException e) {
+        sink.acceptOptionsParsingError(e);
+        return DONE;
+      }
+      return this::findFlagDetails;
     } else {
       return this::mergeFromPlatformMapping;
     }
   }
 
   /**
-   * Performs a lookup for {@link BuildOptionsScopeValue} via {@link BuildOptionsScopesFunction}
-   * given {@link postPlatformProcessedOptions}. This is only done if there are any flag that has
-   * {@link ScopeType.PROJECT} or its {@link ScopeType} is not yet resolved.
+   * Sets {@link #flagDetails} to details covering {@code buildOptions}' Starlark flags, looking
+   * them up in Skyframe if {@link #sourceFlagDetails} doesn't cover them.
    */
-  private StateMachine findBuildOptionsScopes(Tasks tasks) {
+  private void requestFlagDetails(Tasks tasks, BuildOptions buildOptions) {
+    if (forBaseline) {
+      return;
+    }
+    ImmutableMap<Label, Object> starlarkOptions = buildOptions.getStarlarkOptions();
+    if (starlarkOptions.isEmpty()) {
+      return;
+    }
+    // Transitions rarely add Starlark flags, so this usually avoids a Skyframe lookup.
+    if (sourceFlagDetails.covers(starlarkOptions)) {
+      this.flagDetails = sourceFlagDetails;
+      return;
+    }
+    // Same key as in BuildConfigurationFunction, so the node is shared.
+    CoreOptions coreOptions = buildOptions.get(CoreOptions.class);
+    tasks.lookUp(
+        StarlarkBuildSettingsDetailsValue.keyForStarlarkOptions(
+            starlarkOptions,
+            coreOptions == null ? ImmutableSet.of() : coreOptions.getHostFlagAliases()),
+        TransitionException.class,
+        this::acceptFlagDetails);
+  }
+
+  private void acceptFlagDetails(@Nullable SkyValue value, @Nullable TransitionException e) {
+    if (value != null) {
+      this.flagDetails = (StarlarkBuildSettingsDetailsValue) value;
+      return;
+    }
+    this.flagDetailsError = true;
+    sink.acceptTransitionError(e);
+  }
+
+  /** Requests details for the Starlark flags added by platform processing, if any. */
+  private StateMachine findFlagDetails(Tasks tasks) {
     Preconditions.checkNotNull(this.postPlatformProcessedOptions);
-    // including platform-based flags in skykey for scopes lookUp
-    if (postPlatformProcessedOptions.getStarlarkOptions().isEmpty()) {
-      return this::possiblyApplyScopes;
+    if (flagDetailsError) {
+      return DONE;
     }
-
-    // the list of flags that are either project scoped or their scopes are not yet resolved.
-    // Lookup via BuildOptionsScopeFunction will be done for these flags
-    List<Label> flagsWithIncompleteScopeInfo = null;
-    for (Map.Entry<Label, Object> entry :
-        postPlatformProcessedOptions.getStarlarkOptions().entrySet()) {
-      Scope.ScopeType scopeType =
-          this.postPlatformProcessedOptions.getScopeTypeMap().get(entry.getKey());
-      // scope is null is applicable for cases where a transition applies starlark flags that are
-      // not already part of the baseline configuration.
-      if (scopeType == null
-          || scopeType.scopeType().equals(Scope.ScopeType.PROJECT)
-          || scopeType.scopeType().startsWith(Scope.CUSTOM_EXEC_SCOPE_PREFIX)) {
-        if (flagsWithIncompleteScopeInfo == null) {
-          flagsWithIncompleteScopeInfo = new ArrayList<>();
-        }
-        flagsWithIncompleteScopeInfo.add(entry.getKey());
-      }
+    if (flagDetails == null
+        || !flagDetails.covers(postPlatformProcessedOptions.getStarlarkOptions())) {
+      requestFlagDetails(tasks, postPlatformProcessedOptions);
     }
-
-    // If no flags need scope information, we do not need to do any further lookup for the
-    // ScopeType and ScopeDefinition
-    if (flagsWithIncompleteScopeInfo == null) {
-      return this::possiblyApplyScopes;
-    }
-
-    BuildOptionsScopeValue.Key buildOptionsScopeValueKey =
-        BuildOptionsScopeValue.Key.create(
-            this.postPlatformProcessedOptions, flagsWithIncompleteScopeInfo);
-    tasks.lookUp(buildOptionsScopeValueKey, (Consumer<SkyValue>) this);
     return this::possiblyApplyScopes;
   }
 
@@ -226,7 +262,7 @@ public final class BuildConfigurationKeyProducer<C>
     }
     try {
       this.postPlatformProcessedOptions = platformMappingValue.map(options).getOptions();
-      return this::findBuildOptionsScopes;
+      return this::findFlagDetails;
     } catch (OptionsParsingException e) {
       sink.acceptOptionsParsingError(e);
       return runAfter;
@@ -266,44 +302,49 @@ public final class BuildConfigurationKeyProducer<C>
     sink.acceptOptionsParsingError(error);
   }
 
-  @Override
-  public void accept(SkyValue value) {
-    this.buildOptionsScopeValue = (BuildOptionsScopeValue) value;
-  }
-
   private StateMachine possiblyApplyScopes(Tasks tasks) {
-    // This is not the same as null associated with Skyframe lookUp. This happens when scoping logic
-    // is not enabled. This means the lookup via BuildOptionsScopesFunction was not performed.
-    if (buildOptionsScopeValue == null
-        || postPlatformProcessedOptions.getStarlarkOptions().isEmpty()) {
+    if (flagDetailsError) {
+      return DONE;
+    }
+    // Null if these options set no scoped Starlark flags or are the baseline.
+    if (flagDetails == null || !flagDetails.hasProjectScopedBuildSettings()) {
       return finishConfigurationKeyProcessing(postPlatformProcessedOptions);
     }
 
+    boolean allFeatureFlagValuesArePresent =
+        allFeatureFlagValuesArePresent(postPlatformProcessedOptions);
+    // The details may cover more flags than these options set.
     boolean shouldApplyScopes =
-        buildOptionsScopeValue.getFullyResolvedScopes().values().stream()
-            .anyMatch(scope -> scope.scopeType().scopeType().equals(Scope.ScopeType.PROJECT));
-
+        postPlatformProcessedOptions.getStarlarkOptions().entrySet().stream()
+            .anyMatch(entry -> {
+              Object flagValue = entry.getValue();
+              if (flagValue == FeatureFlagValue.UnknownValue.INSTANCE
+                  || (!allFeatureFlagValuesArePresent
+                      && flagValue == FeatureFlagValue.DefaultValue.INSTANCE)) {
+                return false;
+              }
+              return flagDetails.projectScopeOf(entry.getKey()) != null;
+            });
     if (!shouldApplyScopes) {
-      return finishConfigurationKeyProcessing(
-          buildOptionsScopeValue.getResolvedBuildOptionsWithScopeTypes());
+      return finishConfigurationKeyProcessing(postPlatformProcessedOptions);
     }
 
-    var resolvedOptions = buildOptionsScopeValue.getResolvedBuildOptionsWithScopeTypes();
     tasks.lookUp(
         BaselineOptionsValue.key(
-            resolvedOptions.get(CoreOptions.class).getIsExec(),
-            !resolvedOptions.contains(TestConfiguration.TestOptions.class),
+            postPlatformProcessedOptions.get(CoreOptions.class).getIsExec(),
+            !postPlatformProcessedOptions.contains(TestConfiguration.TestOptions.class),
             /* newPlatform= */ null),
         val -> this.baselineConfiguration = ((BaselineOptionsValue) val).toOptions());
     return this::applyScopes;
   }
 
   private StateMachine applyScopes(Tasks tasks) {
-    BuildOptions resolved = buildOptionsScopeValue.getResolvedBuildOptionsWithScopeTypes();
     BuildOptions finalBuildOptions =
-        baselineConfiguration.getStarlarkOptions().equals(resolved.getStarlarkOptions())
-            ? resolved
-            : resetFlags(buildOptionsScopeValue, baselineConfiguration, label);
+        baselineConfiguration
+                .getStarlarkOptions()
+                .equals(postPlatformProcessedOptions.getStarlarkOptions())
+            ? postPlatformProcessedOptions
+            : resetFlags(flagDetails, postPlatformProcessedOptions, baselineConfiguration, label);
     return finishConfigurationKeyProcessing(finalBuildOptions);
   }
 
@@ -312,67 +353,72 @@ public final class BuildConfigurationKeyProducer<C>
     return runAfter;
   }
 
+  private static boolean allFeatureFlagValuesArePresent(BuildOptions options) {
+    ConfigFeatureFlagOptions configFeatureFlagOptions = options.get(ConfigFeatureFlagOptions.class);
+    return configFeatureFlagOptions == null
+        || configFeatureFlagOptions.getAllFeatureFlagValuesArePresent();
+  }
+
   /**
    * If a flag is considered to be out of scope, resetFlags does either of the following:
    *
    * <ul>
    *   <li>If the flag is not present in the baseline configuration, remove the flag from the {@link
-   *       BuildOptions}.
+   *       BuildOptions} (or reset a {@link FeatureFlagValue} to {@link
+   *       FeatureFlagValue.DefaultValue#INSTANCE} when feature flags have been trimmed, where
+   *       absence means trimmed rather than defaulted).
    *   <li>If the flag is present in the baseline configuration, set the flag to the baseline value.
    *       <p>This is to ensure that we do not trigger an additional ST-<hash>, which defeats the
    *       <p>purpose of scoping.
    * </ul>
    *
-   * This method returns the final {@link BuildOptions} after scoping is applied and the object only
-   * has the {@link Scope.ScopeType} information for all starlark flags.
+   * This method returns the final {@link BuildOptions} after scoping is applied.
    */
   private static BuildOptions resetFlags(
-      BuildOptionsScopeValue buildOptionsScopeValue,
+      StarlarkBuildSettingsDetailsValue flagDetails,
+      BuildOptions transitionedOptions,
       BuildOptions baselineConfiguration,
       @Nullable Label label) {
-    Preconditions.checkNotNull(buildOptionsScopeValue);
-
-
-    BuildOptions transitionedOptionsWithScopeType =
-        buildOptionsScopeValue.getResolvedBuildOptionsWithScopeTypes();
-    // If there are no scopes, short circuit.
-    if (buildOptionsScopeValue.getFullyResolvedScopes().isEmpty()) {
-      return transitionedOptionsWithScopeType;
-    }
-
-    Preconditions.checkNotNull(baselineConfiguration);
-    boolean flagsRemoved = false;
-    boolean flagsResetToBaseline = false;
-    BuildOptions.Builder optionsWithScopeTypesBuilder =
-        transitionedOptionsWithScopeType.toBuilder();
-    for (Map.Entry<Label, Object> flagEntry :
-        transitionedOptionsWithScopeType.getStarlarkOptions().entrySet()) {
+    boolean flagsChanged = false;
+    boolean allFeatureFlagValuesArePresent = allFeatureFlagValuesArePresent(transitionedOptions);
+    BuildOptions.Builder optionsBuilder = transitionedOptions.toBuilder();
+    for (Map.Entry<Label, Object> flagEntry : transitionedOptions.getStarlarkOptions().entrySet()) {
+      Object flagValue = flagEntry.getValue();
+      if (flagValue == FeatureFlagValue.UnknownValue.INSTANCE) {
+        // Preserve UnknownValue sentinels so --enforce_transitive_configs_for_config_feature_flag
+        // still reports missing transitive_configs if the flag is accessed.
+        continue;
+      }
       Label flagLabel = flagEntry.getKey();
-      Scope scope = buildOptionsScopeValue.getFullyResolvedScopes().get(flagLabel);
-      if (scope == null) {
-        Scope.ScopeType flagScopeType =
-            transitionedOptionsWithScopeType.getScopeTypeMap().get(flagLabel);
-        Verify.verify(!flagScopeType.scopeType().equals(Scope.ScopeType.PROJECT));
-      } else if (scope.scopeType().scopeType().equals(Scope.ScopeType.PROJECT)) {
-        Object flagValue = flagEntry.getValue();
+      Scope scope = flagDetails.projectScopeOf(flagLabel);
+      if (scope != null) {
         Object baselineValue = baselineConfiguration.getStarlarkOptions().get(flagLabel);
-        if (flagValue != baselineValue && !isInScope(label, scope.scopeDefinition())) {
+        if (baselineValue == null
+            && !allFeatureFlagValuesArePresent
+            && flagValue instanceof FeatureFlagValue) {
+          // In trimmed configurations (allFeatureFlagValuesArePresent == false), removing a
+          // feature flag makes it appear trimmed/unknown rather than defaulted; reset to
+          // DefaultValue.INSTANCE instead so targets listing it in transitive_configs remain valid
+          // and ConfigFeatureFlagTaggedTrimmingTransition stays idempotent.
+          baselineValue = FeatureFlagValue.DefaultValue.INSTANCE;
+        }
+        if (!Objects.equals(flagValue, baselineValue)
+            && !isInScope(label, scope.scopeDefinition())) {
           if (baselineValue == null) {
-            optionsWithScopeTypesBuilder.removeStarlarkOption(flagLabel);
-            flagsRemoved = true;
+            optionsBuilder.removeStarlarkOption(flagLabel);
           } else {
-            optionsWithScopeTypesBuilder.addStarlarkOption(flagLabel, baselineValue);
-            flagsResetToBaseline = true;
+            optionsBuilder.addStarlarkOption(flagLabel, baselineValue);
           }
+          flagsChanged = true;
         }
       }
     }
 
-    if (!flagsRemoved && !flagsResetToBaseline) {
-      return transitionedOptionsWithScopeType;
+    if (!flagsChanged) {
+      return transitionedOptions;
     }
 
-    BuildOptions scopedBuildOptions = optionsWithScopeTypesBuilder.build();
+    BuildOptions scopedBuildOptions = optionsBuilder.build();
     if (scopedBuildOptions.equals(baselineConfiguration)) {
       return baselineConfiguration;
     }
@@ -385,8 +431,7 @@ public final class BuildConfigurationKeyProducer<C>
     // A null scopeDefinition means the flag's package has no PROJECT.scl file. Treat the target
     // as not in scope so the flag resets to its baseline value.
     // Also, if the label is null, we are evaluating a configuration without a target, so we also
-    // treat it
-    // as out of scope.
+    // treat it as out of scope.
     if (scopeDefinition == null || label == null) {
       return false;
     }

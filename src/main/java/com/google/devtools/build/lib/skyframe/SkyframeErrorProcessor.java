@@ -13,7 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe;
 
-import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil.configurationIdMessage;
 import static com.google.devtools.build.lib.skyframe.ActionArtifactCycleReporter.ACTION_OR_ARTIFACT_OR_TRANSITIVE_RDEP;
 import static java.util.Objects.requireNonNull;
@@ -23,7 +22,6 @@ import com.google.common.base.Preconditions;
 import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.eventbus.EventBus;
 import com.google.common.flogger.GoogleLogger;
@@ -54,11 +52,11 @@ import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.NoSuchPackageException;
 import com.google.devtools.build.lib.packages.NoSuchTargetException;
-import com.google.devtools.build.lib.pkgcache.LoadingFailureEvent;
 import com.google.devtools.build.lib.server.FailureDetails.Analysis;
 import com.google.devtools.build.lib.server.FailureDetails.Analysis.Code;
 import com.google.devtools.build.lib.server.FailureDetails.Execution;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
+import com.google.devtools.build.lib.skyframe.ArtifactFunction.SourceArtifactException;
 import com.google.devtools.build.lib.skyframe.ArtifactNestedSetFunction.ArtifactNestedSetEvalException;
 import com.google.devtools.build.lib.skyframe.AspectCompletionValue.AspectCompletionKey;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectBaseKey;
@@ -108,6 +106,9 @@ public final class SkyframeErrorProcessor {
    *           execution error specified no {@link DetailedExitCode} at all
    *     </ul>
    *
+   * @param analysisDetailedExitCode the most important {@link DetailedExitCode} among the
+   *     loading/analysis errors that specified one, ranked by {@link DetailedExitCodeComparator},
+   *     or {@code null} if there were no such errors.
    * @param aspectKeysForConflictReporting the aspect keys for conflict reporting.
    */
   public record ErrorProcessingResult(
@@ -115,6 +116,7 @@ public final class SkyframeErrorProcessor {
       boolean hasAnalysisError,
       ImmutableMap<ActionAnalysisMetadata, ActionConflictException> actionConflicts,
       @Nullable DetailedExitCode executionDetailedExitCode,
+      @Nullable DetailedExitCode analysisDetailedExitCode,
       ImmutableList<ActionLookupKey> aspectKeysForConflictReporting) {
     public ErrorProcessingResult {
       requireNonNull(actionConflicts, "actionConflicts");
@@ -131,6 +133,7 @@ public final class SkyframeErrorProcessor {
       private ImmutableMap<ActionAnalysisMetadata, ActionConflictException> actionConflicts =
           ImmutableMap.of();
       @Nullable private DetailedExitCode executionDetailedExitCode = null;
+      @Nullable private DetailedExitCode analysisDetailedExitCode = null;
       private ImmutableList<ActionLookupKey> aspectKeysForConflictReporting = ImmutableList.of();
 
       private void aggregateSingleResult(ClassifiedError error) {
@@ -139,6 +142,9 @@ public final class SkyframeErrorProcessor {
         executionDetailedExitCode =
             DetailedExitCodeComparator.chooseMoreImportantWithFirstIfTie(
                 executionDetailedExitCode, error.executionDetailedExitCode());
+        analysisDetailedExitCode =
+            DetailedExitCodeComparator.chooseMoreImportantWithFirstIfTie(
+                analysisDetailedExitCode, error.analysisDetailedExitCode());
       }
 
       private void addConflicts(ConflictHarvest harvest) {
@@ -155,6 +161,7 @@ public final class SkyframeErrorProcessor {
             hasAnalysisError,
             actionConflicts,
             executionDetailedExitCode,
+            analysisDetailedExitCode,
             aspectKeysForConflictReporting);
       }
     }
@@ -184,16 +191,19 @@ public final class SkyframeErrorProcessor {
    * @param cause the exception that failed the key, or null if it failed because of a cycle.
    * @param executionDetailedExitCode non-null iff {@code reportingPriority} is {@link
    *     ReportingPriority#EXECUTION}.
-   * @param loadingRootCauses the labels of the {@link LoadingFailedCause}s among {@code
-   *     analysisRootCauses}, de-duplicated.
+   * @param analysisDetailedExitCode the {@link DetailedExitCode} extracted from an analysis error's
+   *     cause, or null for execution errors, cycles, and undetailed exceptions.
+   * @param isLoadingError whether {@code analysisRootCauses} contains any {@link
+   *     LoadingFailedCause}.
    */
   private record ClassifiedError(
       SkyKey normalizedKey,
       @Nullable Exception cause,
       ReportingPriority reportingPriority,
       @Nullable DetailedExitCode executionDetailedExitCode,
+      @Nullable DetailedExitCode analysisDetailedExitCode,
       NestedSet<Cause> analysisRootCauses,
-      ImmutableSet<Label> loadingRootCauses) {
+      boolean isLoadingError) {
 
     static ClassifiedError execution(
         SkyKey normalizedKey,
@@ -205,8 +215,9 @@ public final class SkyframeErrorProcessor {
           cause,
           ReportingPriority.EXECUTION,
           executionDetailedExitCode,
+          /* analysisDetailedExitCode= */ null,
           analysisRootCauses,
-          /* loadingRootCauses= */ ImmutableSet.of());
+          /* isLoadingError= */ false);
     }
 
     static ClassifiedError analysis(
@@ -218,14 +229,9 @@ public final class SkyframeErrorProcessor {
               ? ReportingPriority.ASPECT_ANALYSIS
               : ReportingPriority.TARGET_ANALYSIS,
           /* executionDetailedExitCode= */ null,
+          DetailedException.getDetailedExitCode(cause),
           analysisRootCauses,
-          // A Cause carries a message as well as a label, so the same label can appear more
-          // than once. The pre-BEP LoadingFailureEvent protocol only knows about labels, so
-          // de-duplicate. TODO(ulfjack): Remove this once we've migrated to the BEP.
-          analysisRootCauses.toList().stream()
-              .filter(LoadingFailedCause.class::isInstance)
-              .map(Cause::getLabel)
-              .collect(toImmutableSet()));
+          analysisRootCauses.toList().stream().anyMatch(LoadingFailedCause.class::isInstance));
     }
 
     /** A cycle is the only way for a key to fail without an exception. */
@@ -236,10 +242,6 @@ public final class SkyframeErrorProcessor {
     /** True for all non-execution errors, including loading errors. */
     boolean isAnalysisError() {
       return reportingPriority != ReportingPriority.EXECUTION;
-    }
-
-    boolean isLoadingError() {
-      return !loadingRootCauses.isEmpty();
     }
 
     @Nullable
@@ -381,10 +383,8 @@ public final class SkyframeErrorProcessor {
    *       ErrorProcessingResult}.
    * </ul>
    *
-   * <p>A null {@code eventBus} indicates that this is a {@code BuildViewTestCase}. Such tests don't
-   * parse target patterns before requesting analysis, so the {@code result} may contain {@link
-   * SkyKey}s that are neither {@link AspectBaseKey}s nor {@link ConfiguredTargetKey}s, which cannot
-   * happen in production. Those keys are reported to the event handler and otherwise ignored.
+   * <p>When {@code eventBus} is null (in {@code BuildViewTestCase}), root causes are reported to
+   * {@code eventHandler} instead of posted to the event bus.
    *
    * @throws ViewCreationFailedException when the root cause is analysis-related.
    * @throws BuildFailedException when the root cause is execution-related.
@@ -405,8 +405,6 @@ public final class SkyframeErrorProcessor {
           ViewCreationFailedException,
           BuildFailedException,
           TestExecException {
-    boolean inBuildViewTest = eventBus == null;
-
     Map<SkyKey, ErrorInfo> allErrors = result.errorMap();
 
     // Phase 0: report the cycles and take the action conflicts out.
@@ -440,9 +438,7 @@ public final class SkyframeErrorProcessor {
         classifyAll(
             result,
             conflictHarvest.remainingErrors(),
-            eventHandler,
             keepEdges,
-            inBuildViewTest,
             bugReporter,
             includeExecutionPhase);
 
@@ -454,7 +450,7 @@ public final class SkyframeErrorProcessor {
 
     // Phase 2: report.
     for (ClassifiedError error : abortWith == null ? errors : ImmutableList.of(abortWith)) {
-      maybePostFailureEvents(eventHandler, eventBus, inBuildViewTest, error);
+      maybePostFailureEvents(eventHandler, eventBus, error);
       if (keepGoing) {
         logOrPrintWarningsKeepGoing(error, eventHandler);
       }
@@ -476,17 +472,11 @@ public final class SkyframeErrorProcessor {
    * Validates the non-conflict {@link RemainingError}s from {@link #harvestActionConflicts} and
    * converts each one via {@link #classify} into a {@link ClassifiedError} (recording its {@link
    * ReportingPriority}, {@link DetailedExitCode}, and root causes).
-   *
-   * <p>In {@code BuildViewTestCase} ({@code inBuildViewTest}), entries whose key is not a valid
-   * top-level error key are reported directly to {@code eventHandler} and omitted from the returned
-   * list.
    */
   private static ImmutableList<ClassifiedError> classifyAll(
       EvaluationResult<? extends SkyValue> result,
       ImmutableList<RemainingError> remainingErrors,
-      ExtendedEventHandler eventHandler,
       boolean keepEdges,
-      boolean inBuildViewTest,
       @Nullable BugReporter bugReporter,
       boolean includeExecutionPhase)
       throws InterruptedException {
@@ -497,22 +487,12 @@ public final class SkyframeErrorProcessor {
       ErrorInfo errorInfo = remainingError.errorInfo();
 
       if (includeExecutionPhase) {
-        assertValidAnalysisOrExecutionException(
-            errorInfo, errorKey, result.getWalkableGraph(), keepEdges);
+        assertValidAnalysisOrExecutionException(errorInfo, errorKey, result, keepEdges);
       } else {
         assertValidAnalysisException(errorInfo, errorKey, result.getWalkableGraph(), keepEdges);
       }
       Preconditions.checkState(
           errorInfo.getException() != null || !errorInfo.getCycleInfo().isEmpty(), errorInfo);
-
-      // TODO(b/561978611): Can we remove this divergence?
-      if (inBuildViewTest && !isValidErrorKeyType(errorKey)) {
-        // Tests don't call target pattern parsing before requesting the analysis of a target.
-        // Therefore if the package that contains them cannot be loaded, we get an error key that's
-        // neither a ConfiguredTargetKey nor an AspectBaseKey, which cannot happen in production.
-        eventHandler.handle(Event.error(errorInfo.toString()));
-        continue;
-      }
 
       errors.add(classify(result, bugReporter, errorKey, errorInfo));
     }
@@ -545,17 +525,14 @@ public final class SkyframeErrorProcessor {
    * {@link AspectBaseKey} nor a {@link ConfiguredTargetKey} gets nothing.
    */
   private static void maybePostFailureEvents(
-      ExtendedEventHandler eventHandler,
-      @Nullable EventBus eventBus,
-      boolean inBuildViewTest,
-      ClassifiedError error) {
-    if (inBuildViewTest) {
-      // eventBus is null, but tests can still assert on the expected root causes being found.
+      ExtendedEventHandler eventHandler, @Nullable EventBus eventBus, ClassifiedError error) {
+    if (eventBus == null) {
+      // In BuildViewTestCase, eventBus is null, but tests can still assert on the expected root
+      // causes being found.
       eventHandler.handle(Event.error(error.analysisRootCauses().toList().toString()));
       return;
     }
 
-    Preconditions.checkNotNull(eventBus);
     ConfiguredTargetKey attributedTo =
         switch (error.normalizedKey()) {
           case AspectBaseKey aspectKey -> aspectKey.getBaseConfiguredTargetKey();
@@ -564,15 +541,6 @@ public final class SkyframeErrorProcessor {
         };
     if (attributedTo == null) {
       return;
-    }
-
-    // For loading errors, we expect both LoadingFailureEvent and AnalysisFailureEvent.
-    if (error.isLoadingError()) {
-      for (Label loadingRootCause : error.loadingRootCauses()) {
-        // This event is only for backwards compatibility with the old event protocol. Remove
-        // once we've migrated to the build event protocol.
-        eventBus.post(new LoadingFailureEvent(attributedTo.getLabel(), loadingRootCause));
-      }
     }
 
     if (error.isAnalysisError()) {
@@ -638,11 +606,14 @@ public final class SkyframeErrorProcessor {
       ErrorInfo errorInfo) {
     Exception cause = errorInfo.getException();
 
-    if (errorKey instanceof ActionLookupData || isExecutionException(cause)) {
+    if (errorKey instanceof ActionLookupData || isExecutionException(cause, result)) {
       return ClassifiedError.execution(
           errorKey,
           cause,
-          getExecutionDetailedExitCodeFromCause(result, cause, bugReporter),
+          // A cycle is the only way to fail without an exception (cause == null).
+          cause == null
+              ? CYCLE_CODE
+              : getExecutionDetailedExitCodeFromCause(result, cause, bugReporter),
           cause instanceof ActionExecutionException actionExecutionException
               ? actionExecutionException.getRootCauses()
               : NestedSetBuilder.emptySet(Order.STABLE_ORDER));
@@ -726,6 +697,10 @@ public final class SkyframeErrorProcessor {
   private static void logOrPrintWarningsKeepGoing(
       ClassifiedError error, ExtendedEventHandler eventHandler) {
     if (error.reportingPriority() == ReportingPriority.EXECUTION) {
+      if (error.cause() instanceof SourceArtifactException) {
+        eventHandler.handle(Event.error(error.cause().getMessage()));
+        return;
+      }
       // The action machinery has already told the user about this, so only log the exceptions that
       // it doesn't know about.
       if (error.cause() != null && isExecutionCauseWorthLogging(error.cause())) {
@@ -836,7 +811,10 @@ public final class SkyframeErrorProcessor {
   }
 
   private static void assertValidAnalysisOrExecutionException(
-      ErrorInfo errorInfo, SkyKey key, WalkableGraph walkableGraph, boolean keepEdges)
+      ErrorInfo errorInfo,
+      SkyKey key,
+      EvaluationResult<? extends SkyValue> result,
+      boolean keepEdges)
       throws InterruptedException {
     Throwable cause = errorInfo.getException();
     if (cause == null) {
@@ -844,12 +822,12 @@ public final class SkyframeErrorProcessor {
       return;
     }
 
-    if (convertToAnalysisException(cause) != null || isExecutionException(cause)) {
+    if (convertToAnalysisException(cause) != null || isExecutionException(cause, result)) {
       // Valid exception type.
       return;
     }
 
-    logUnexpectedExceptionOrigin(errorInfo, key, walkableGraph, cause, keepEdges);
+    logUnexpectedExceptionOrigin(errorInfo, key, result.getWalkableGraph(), cause, keepEdges);
   }
 
   /**
@@ -914,22 +892,30 @@ public final class SkyframeErrorProcessor {
     return null;
   }
 
-  private static boolean isExecutionException(@Nullable Throwable cause) {
+  private static boolean isExecutionException(
+      @Nullable Throwable cause, EvaluationResult<?> result) {
     return cause instanceof ActionExecutionException
         || cause instanceof InputFileErrorException
         || cause instanceof TestExecException
         // Refer to UnusedInputsFailureIntegrationTest#incrementalFailureOnUnusedInput.
         || cause instanceof ArtifactNestedSetEvalException
         // For top-level outputs errors in CompletionFunction.
-        || cause instanceof TopLevelOutputException;
+        || cause instanceof TopLevelOutputException
+        || isCatastrophicSourceArtifactException(cause, result);
+  }
+
+  private static boolean isCatastrophicSourceArtifactException(
+      @Nullable Throwable cause, EvaluationResult<?> result) {
+    // A catastrophic source error can abort an additional post-analysis dependency of
+    // BuildDriverFunction and bubble up as a SourceArtifactException before any action runs.
+    return result.getCatastrophe() != null && cause instanceof SourceArtifactException;
   }
 
   /**
    * Figure out why an action's analysis/execution failed and rethrow the right kind of exception.
    */
   @VisibleForTesting
-  static void rethrow(
-      Throwable cause, BugReporter bugReporter, EvaluationResult<?> resultForDebugging)
+  static void rethrow(Throwable cause, BugReporter bugReporter, EvaluationResult<?> result)
       throws BuildFailedException, TestExecException {
     Throwables.throwIfUnchecked(cause);
     Throwable innerCause = cause.getCause();
@@ -939,7 +925,10 @@ public final class SkyframeErrorProcessor {
     if (cause instanceof ActionExecutionException actionExecutionCause) {
       String message = cause.getMessage();
       if (actionExecutionCause.getAction() != null) {
-        message = actionExecutionCause.getAction().describe() + " failed: " + message;
+        message =
+            actionExecutionCause.getAction().describe()
+                + " failed"
+                + (message == null ? "" : ": " + message);
       }
       // Sometimes ActionExecutionExceptions are caused by Actions with no owner.
       if (actionExecutionCause.getLocation() != null) {
@@ -957,6 +946,13 @@ public final class SkyframeErrorProcessor {
     if (cause instanceof TopLevelOutputException topLevelOutputException) {
       throw topLevelOutputException;
     }
+    if (isCatastrophicSourceArtifactException(cause, result)) {
+      throw new BuildFailedException(
+          cause.getMessage(),
+          /* catastrophic= */ true,
+          /* errorAlreadyShown= */ false,
+          ((SourceArtifactException) cause).getDetailedExitCode());
+    }
 
     // We encountered an exception we don't think we should have encountered. This can indicate
     // an exception-processing bug in our code, such as lower level exceptions not being properly
@@ -965,17 +961,18 @@ public final class SkyframeErrorProcessor {
     if (cause instanceof DetailedException detailedException) {
       // The exception escaped Skyframe error bubbling, but its failure detail can still be used.
       bugReporter.logUnexpected(
-          (Exception) cause,
-          "action terminated with unexpected exception with result %s",
-          resultForDebugging);
+          (Exception) cause, "action terminated with unexpected exception with result %s", result);
       throw new BuildFailedException(cause.getMessage(), detailedException.getDetailedExitCode());
     }
 
     DetailedExitCode unknownExitCode =
-        sendBugReportAndCreateUnknownExecutionDetailedExitCode(
-            resultForDebugging, cause, bugReporter);
+        sendBugReportAndCreateUnknownExecutionDetailedExitCode(result, cause, bugReporter);
+    // The catastrophe bit is propagated through the ArtifactNestedSetEvalException.
+    boolean catastrophic = cause instanceof ArtifactNestedSetEvalException e && e.isCatastrophic();
     throw new BuildFailedException(
         Preconditions.checkNotNull(unknownExitCode.getFailureDetail()).getMessage(),
+        catastrophic,
+        /* errorAlreadyShown= */ false,
         unknownExitCode);
   }
 

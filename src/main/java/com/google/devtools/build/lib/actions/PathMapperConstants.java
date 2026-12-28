@@ -68,7 +68,9 @@ final class PathMapperConstants {
         }
         String execPathString = execPath.getPathString();
         int startOfConfigSegment = execPathString.indexOf('/') + 1;
-        if (startOfConfigSegment == 0) {
+        if (startOfConfigSegment == 0 || execPathString.indexOf('/', startOfConfigSegment) == -1) {
+          // Files directly below the output root, such as the workspace status files, don't have a
+          // configuration segment and are not path mapped.
           return execPath;
         }
         return PathFragment.createAlreadyNormalized(

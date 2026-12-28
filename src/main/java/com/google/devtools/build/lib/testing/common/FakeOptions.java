@@ -20,7 +20,6 @@ import com.google.devtools.common.options.Options;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsProvider;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
-import java.util.Map;
 import javax.annotation.Nullable;
 
 /**
@@ -109,17 +108,7 @@ public final class FakeOptions implements OptionsProvider {
   }
 
   @Override
-  public ImmutableMap<String, String> getScopesAttributes() {
-    return ImmutableMap.of();
-  }
-
-  @Override
-  public ImmutableMap<String, Object> getOnLeaveScopeValues() {
-    return ImmutableMap.of();
-  }
-
-  @Override
-  public Map<String, Object> getExplicitCommandLineStarlarkOptions() {
+  public ImmutableMap<String, Object> getExplicitCommandLineStarlarkOptions() {
     return ImmutableMap.of();
   }
 

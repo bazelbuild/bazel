@@ -94,4 +94,24 @@ public class CircuitBreakerFactoryTest {
     circuitBreaker.recordFailure(State.ACCEPT_CALLS);
     assertThat(circuitBreaker.state()).isEqualTo(State.REJECT_CALLS);
   }
+
+  @Test
+  public void testCreateCircuitBreaker_breakersShareOneSchedulerThread() {
+    RemoteOptions remoteOptions = Options.getDefaults(RemoteOptions.class);
+    remoteOptions.setCircuitBreakerStrategy(CircuitBreakerStrategy.FAILURE);
+
+    // A breaker schedules its first task when it records a call outcome, which is what starts the
+    // scheduler thread. Simulate several builds, each with its own breakers.
+    for (int build = 0; build < 3; build++) {
+      for (int breaker = 0; breaker < 2; breaker++) {
+        CircuitBreakerFactory.createCircuitBreaker(remoteOptions).recordSuccess(State.ACCEPT_CALLS);
+      }
+    }
+
+    long schedulerThreads =
+        Thread.getAllStackTraces().keySet().stream()
+            .filter(thread -> thread.getName().equals("remote-circuit-breaker"))
+            .count();
+    assertThat(schedulerThreads).isEqualTo(1);
+  }
 }

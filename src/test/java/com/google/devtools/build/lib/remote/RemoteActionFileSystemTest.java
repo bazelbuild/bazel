@@ -30,19 +30,22 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 import com.google.common.base.Utf8;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInputMap;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Priority;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Reason;
 import com.google.devtools.build.lib.actions.ActionOutputDirectoryHelper;
 import com.google.devtools.build.lib.actions.Artifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
+import com.google.devtools.build.lib.actions.Artifact.UnresolvedSymlinkArtifact;
 import com.google.devtools.build.lib.actions.ArtifactPathResolver;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
@@ -51,6 +54,7 @@ import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.remote.options.RemoteOutputsMode;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.testing.vfs.SpiedFileSystem;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileStatusWithDigest;
@@ -67,6 +71,7 @@ import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.Map;
 import org.junit.Before;
 import org.junit.Test;
@@ -206,6 +211,29 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
   }
 
   @Test
+  public void getInputStream_interruptedWhileFetchingRemoteOutputFile_throwsInterruptedIOException()
+      throws Exception {
+    ActionInputMap inputs = new ActionInputMap(1);
+    Artifact artifact = createRemoteArtifact("remote-file", "remote contents", inputs);
+    FileSystem actionFs = createActionFileSystem(inputs);
+    when(inputFetcher.prefetchFiles(
+            any(), any(), any(), any(), eq(Priority.CRITICAL), eq(Reason.INPUTS)))
+        .thenReturn(SettableFuture.create());
+    Path actionFsPath = actionFs.getPath(artifact.getPath().asFragment());
+
+    Thread.currentThread().interrupt();
+    IOException e;
+    try {
+      e = assertThrows(IOException.class, actionFsPath::getInputStream);
+    } finally {
+      assertThat(Thread.interrupted()).isTrue();
+    }
+
+    assertThat(e).isInstanceOf(InterruptedIOException.class);
+    assertThat(e).hasCauseThat().isInstanceOf(InterruptedException.class);
+  }
+
+  @Test
   public void statAndExists_fromInputArtifactData_file() throws Exception {
     ActionInputMap inputs = new ActionInputMap(1);
     Artifact artifact = createLocalArtifact("local-file", "local contents", inputs);
@@ -224,8 +252,7 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
   @Test
   public void statAndExists_fromInputArtifactData_treeSubDir() throws Exception {
     ActionInputMap inputs = new ActionInputMap(1);
-    SpecialArtifact tree =
-        createLocalTreeArtifact("tree", ImmutableMap.of("subdir/file", ""), inputs);
+    TreeArtifact tree = createLocalTreeArtifact("tree", ImmutableMap.of("subdir/file", ""), inputs);
     PathFragment path = tree.getPath().getChild("subdir").asFragment();
     RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
 
@@ -432,8 +459,8 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
     PathFragment path = artifact.getPath().asFragment();
     injectRemoteFile(actionFs, artifact.getPath().asFragment(), "remote contents");
 
-    actionFs.getPath(path).setLastModifiedTime(1234567890);
-    assertThat(actionFs.getPath(path).getLastModifiedTime()).isEqualTo(1234567890);
+    actionFs.getPath(path).setLastModifiedTimeNanos(1234567890);
+    assertThat(actionFs.getPath(path).getLastModifiedTimeNanos()).isEqualTo(1234567890);
   }
 
   @Test
@@ -443,8 +470,8 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
     PathFragment path = artifact.getPath().asFragment();
     writeLocalFile(actionFs, artifact.getPath().asFragment(), "local contents");
 
-    actionFs.getPath(path).setLastModifiedTime(1234567890);
-    assertThat(actionFs.getPath(path).getLastModifiedTime()).isEqualTo(1234567890);
+    actionFs.getPath(path).setLastModifiedTimeNanos(1234567890);
+    assertThat(actionFs.getPath(path).getLastModifiedTimeNanos()).isEqualTo(1234567890);
   }
 
   @Test
@@ -465,9 +492,9 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
       injectRemoteFile(actionFs, targetPath, "content");
     }
 
-    actionFs.getPath(linkPath).setLastModifiedTime(1234567890);
-    assertThat(actionFs.getPath(linkPath).getLastModifiedTime()).isEqualTo(1234567890);
-    assertThat(actionFs.getPath(targetPath).getLastModifiedTime()).isEqualTo(1234567890);
+    actionFs.getPath(linkPath).setLastModifiedTimeNanos(1234567890);
+    assertThat(actionFs.getPath(linkPath).getLastModifiedTimeNanos()).isEqualTo(1234567890);
+    assertThat(actionFs.getPath(targetPath).getLastModifiedTimeNanos()).isEqualTo(1234567890);
   }
 
   @Test
@@ -857,7 +884,7 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
   @Test
   public void readSymbolicLink_fromInputArtifactData_treeSubDir() throws Exception {
     ActionInputMap inputs = new ActionInputMap(1);
-    SpecialArtifact tree =
+    TreeArtifact tree =
         createRemoteTreeArtifact("tree", ImmutableMap.of("subdir/file", ""), inputs);
     RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem(inputs);
 
@@ -949,7 +976,7 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
     ImmutableMap<String, String> contentMap =
         ImmutableMap.of("foo", "foo contents", "bar", "bar contents");
     Artifact localArtifact = createLocalTreeArtifact("remote-dir", contentMap, inputs);
-    SpecialArtifact outputArtifact =
+    TreeArtifact outputArtifact =
         ActionsTestUtil.createTreeArtifactWithGeneratingAction(outputRoot, "out");
     FileSystem actionFs = createActionFileSystem(inputs);
 
@@ -975,7 +1002,7 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
     ImmutableMap<String, String> contentMap =
         ImmutableMap.of("foo", "foo contents", "bar", "bar contents");
     Artifact remoteArtifact = createRemoteTreeArtifact("remote-dir", contentMap, inputs);
-    SpecialArtifact outputArtifact =
+    TreeArtifact outputArtifact =
         ActionsTestUtil.createTreeArtifactWithGeneratingAction(outputRoot, "out");
     FileSystem actionFs = createActionFileSystem(inputs);
 
@@ -998,7 +1025,7 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
   public void createSymbolicLink_unresolvedSymlink() throws Exception {
     // arrange
     ActionInputMap inputs = new ActionInputMap(1);
-    SpecialArtifact outputArtifact =
+    UnresolvedSymlinkArtifact outputArtifact =
         ActionsTestUtil.createUnresolvedSymlinkArtifact(outputRoot, "out");
     FileSystem actionFs = createActionFileSystem(inputs);
     PathFragment targetPath = PathFragment.create("some/path");
@@ -1222,16 +1249,16 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
   }
 
   /** Returns a remote tree artifact and puts its metadata into the action input map. */
-  private SpecialArtifact createRemoteTreeArtifact(
+  private TreeArtifact createRemoteTreeArtifact(
       String pathFragment, Map<String, String> contentMap, ActionInputMap inputs) {
-    SpecialArtifact a =
+    TreeArtifact a =
         ActionsTestUtil.createTreeArtifactWithGeneratingAction(outputRoot, pathFragment);
     inputs.putTreeArtifact(a, createRemoteTreeArtifactValue(a, contentMap));
     return a;
   }
 
   private TreeArtifactValue createRemoteTreeArtifactValue(
-      SpecialArtifact a, Map<String, String> contentMap) {
+      TreeArtifact a, Map<String, String> contentMap) {
     TreeArtifactValue.Builder builder = TreeArtifactValue.newBuilder(a);
     for (Map.Entry<String, String> entry : contentMap.entrySet()) {
       TreeFileArtifact child = TreeFileArtifact.createTreeOutput(a, entry.getKey());
@@ -1266,7 +1293,7 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
 
   /** Returns a local tree artifact and puts its metadata into the action input map. */
   @CanIgnoreReturnValue
-  private SpecialArtifact createLocalTreeArtifact(
+  private TreeArtifact createLocalTreeArtifact(
       String pathFragment, Map<String, String> contentMap, ActionInputMap inputs)
       throws IOException {
     Path dir = outputRoot.getRoot().asPath().getRelative(pathFragment);
@@ -1276,14 +1303,14 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
       child.getParentDirectory().createDirectoryAndParents();
       FileSystemUtils.writeContent(child, entry.getValue().getBytes(UTF_8));
     }
-    SpecialArtifact a =
+    TreeArtifact a =
         ActionsTestUtil.createTreeArtifactWithGeneratingAction(outputRoot, pathFragment);
     inputs.putTreeArtifact(a, createLocalTreeArtifactValue(a, contentMap));
     return a;
   }
 
   private static TreeArtifactValue createLocalTreeArtifactValue(
-      SpecialArtifact a, Map<String, String> contentMap) throws IOException {
+      TreeArtifact a, Map<String, String> contentMap) throws IOException {
     TreeArtifactValue.Builder builder = TreeArtifactValue.newBuilder(a);
     for (String name : contentMap.keySet()) {
       Path path = a.getPath().getRelative(name);
@@ -1296,6 +1323,9 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
   }
 
   private byte[] getDigest(String content) {
-    return fs.getDigestFunction().getHashFunction().hashString(content, UTF_8).asBytes();
+    return fs.getDigestFunction()
+        .getHashFunction()
+        .hashBytes(StringUnsafe.getInternalStringBytes(content))
+        .asBytes();
   }
 }

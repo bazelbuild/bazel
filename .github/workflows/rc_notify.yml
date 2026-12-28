@@ -1,0 +1,155 @@
+name: Bazel RC Notify
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Bazel Version (e.g. 9.4.0)'
+        required: true
+        type: string
+      rc:
+        description: 'RC Number (e.g. 1)'
+        required: true
+        type: string
+      milestone:
+        description: 'Milestone Number (e.g. 111)'
+        required: true
+        type: string
+      base:
+        description: 'Base tag (e.g. 9.3.3 for RC1, 9.4.0rc1 for RC2). Empty = auto'
+        required: false
+        default: ''
+        type: string
+      exclude:
+        description: 'Issue numbers to skip, comma-separated (e.g. 32048)'
+        required: false
+        default: ''
+        type: string
+      only:
+        description: 'Limit to these issue numbers (e.g. 22070). Empty = all'
+        required: false
+        default: ''
+        type: string
+      max_comments:
+        description: 'Refuse to post more than this many comments'
+        required: false
+        default: '80'
+        type: string
+      post:
+        description: 'POST the comments (unticked = preview only)'
+        required: false
+        default: false
+        type: boolean
+      confirm:
+        description: 'To post, type the RC tag exactly (e.g. 9.4.0rc1)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: Preview RC Notifications
+    if: ${{ !inputs.post }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Run preview (read-only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RC_VERSION: ${{ inputs.version }}
+          RC_NUMBER: ${{ inputs.rc }}
+          RC_MILESTONE: ${{ inputs.milestone }}
+          RC_BASE: ${{ inputs.base }}
+          RC_EXCLUDE: ${{ inputs.exclude }}
+          RC_ONLY: ${{ inputs.only }}
+          RC_MAX: ${{ inputs.max_comments }}
+        run: |
+          args=(--version "$RC_VERSION" --rc "$RC_NUMBER" --milestone "$RC_MILESTONE" --repo "$GITHUB_REPOSITORY" --max-comments "$RC_MAX")
+          if [ -n "$RC_BASE" ]; then args+=(--base "$RC_BASE"); fi
+          if [ -n "$RC_EXCLUDE" ]; then args+=(--exclude "$RC_EXCLUDE"); fi
+          if [ -n "$RC_ONLY" ]; then args+=(--only "$RC_ONLY"); fi
+          python3 -B scripts/release/rc_notify.py "${args[@]}"
+
+  post:
+    name: Post RC Comments
+    # Posting is only allowed on the main repository.
+    if: ${{ inputs.post && github.repository == 'bazelbuild/bazel' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Never run two posting jobs at once, so comments can't be posted twice.
+    concurrency:
+      group: rc-notify-post
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+
+      - name: Check confirmation and token
+        env:
+          RC_CONFIRM: ${{ inputs.confirm }}
+          RC_EXPECTED: ${{ inputs.version }}rc${{ inputs.rc }}
+          HAS_TOKEN: ${{ secrets.RC_POST_TOKEN != '' }}
+        run: |
+          if [ "$RC_CONFIRM" != "$RC_EXPECTED" ]; then
+            echo "::error::To post, set 'confirm' to exactly '$RC_EXPECTED' (got '$RC_CONFIRM'). Nothing was posted."
+            exit 1
+          fi
+          if [ "$HAS_TOKEN" != "true" ]; then
+            echo "::error::The RC_POST_TOKEN repository secret is not set. Nothing was posted."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Post RC comments
+        env:
+          # Fine-grained PAT scoped to bazelbuild/bazel:
+          # Issues read/write, Contents read, Pull requests read.
+          GH_TOKEN: ${{ secrets.RC_POST_TOKEN }}
+          RC_VERSION: ${{ inputs.version }}
+          RC_NUMBER: ${{ inputs.rc }}
+          RC_MILESTONE: ${{ inputs.milestone }}
+          RC_BASE: ${{ inputs.base }}
+          RC_EXCLUDE: ${{ inputs.exclude }}
+          RC_ONLY: ${{ inputs.only }}
+          RC_MAX: ${{ inputs.max_comments }}
+        run: |
+          args=(--version "$RC_VERSION" --rc "$RC_NUMBER" --milestone "$RC_MILESTONE" --repo bazelbuild/bazel --max-comments "$RC_MAX" --post)
+          if [ -n "$RC_BASE" ]; then args+=(--base "$RC_BASE"); fi
+          if [ -n "$RC_EXCLUDE" ]; then args+=(--exclude "$RC_EXCLUDE"); fi
+          if [ -n "$RC_ONLY" ]; then args+=(--only "$RC_ONLY"); fi
+          python3 -B scripts/release/rc_notify.py "${args[@]}"

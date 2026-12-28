@@ -460,7 +460,7 @@ function test_strip_import_prefix_fails() {
   # Don't specify the "strip_import_prefix" attribute and expect failure.
   write_setup "proto_library" "" 'load("@com_google_protobuf//bazel:proto_library.bzl", "proto_library")'
   bazel build //x/person:person_proto >& "$TEST_log"  && fail "Expected failure"
-  expect_log "phonenumber/phonenumber.proto: File not found."
+  expect_log 'Import "phonenumber/phonenumber.proto" was not found or had errors.'
 }
 
 function test_strip_import_prefix_macro() {

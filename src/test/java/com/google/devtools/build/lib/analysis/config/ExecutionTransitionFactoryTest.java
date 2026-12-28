@@ -22,12 +22,18 @@ import static org.junit.Assert.assertThrows;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.analysis.PlatformOptions;
+import com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoader.StarlarkExecTransitionLoadingException;
 import com.google.devtools.build.lib.analysis.config.transitions.PatchTransition;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.events.StoredEventHandler;
 import com.google.devtools.build.lib.packages.AttributeTransitionData;
+import com.google.devtools.build.lib.server.FailureDetails.BuildConfiguration;
+import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
+import com.google.devtools.build.lib.server.FailureDetails.StarlarkLoading;
 import com.google.devtools.build.lib.testutil.FakeAttributeMapper;
+import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.common.options.OptionMetadataTag;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import com.google.testing.junit.testparameterinjector.TestParameters;
@@ -41,13 +47,16 @@ public class ExecutionTransitionFactoryTest extends BuildViewTestCase {
   private static final Label EXECUTION_PLATFORM = Label.parseCanonicalUnchecked("//platform:exec");
 
   private PatchTransition getExecTransition(Label execPlatform) throws Exception {
+    return getExecTransition(execPlatform, targetConfig.getOptions());
+  }
+
+  private PatchTransition getExecTransition(Label execPlatform, BuildOptions options)
+      throws Exception {
     return ExecutionTransitionFactory.createFactory()
         .create(
             AttributeTransitionData.builder()
                 .attributes(FakeAttributeMapper.empty())
-                .analysisData(
-                    getSkyframeExecutor()
-                        .getStarlarkExecTransition(targetConfig.getOptions(), reporter))
+                .analysisData(getSkyframeExecutor().getStarlarkExecTransition(options, reporter))
                 .executionPlatform(execPlatform)
                 .build());
   }
@@ -56,6 +65,60 @@ public class ExecutionTransitionFactoryTest extends BuildViewTestCase {
   public void executionTransition_cached() throws Exception {
     PatchTransition transition = getExecTransition(EXECUTION_PLATFORM);
     assertThat(getExecTransition(EXECUTION_PLATFORM)).isSameInstanceAs(transition);
+  }
+
+  @Test
+  public void executionTransition_cacheDistinguishesScopeDetails() throws Exception {
+    scratch.file(
+        "test/flags.bzl",
+        """
+        string_flag = rule(
+            implementation = lambda ctx: [],
+            build_setting = config.string(flag = True),
+            attrs = {"scope": attr.string()},
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load(":flags.bzl", "string_flag")
+        string_flag(name = "flag", build_setting_default = "default", scope = "universal")
+        """);
+    useConfiguration("--experimental_exclude_starlark_flags_from_exec_config=true");
+    BuildOptions withoutFlag = targetConfig.getOptions();
+    Label flag = Label.parseCanonicalUnchecked("//test:flag");
+    BuildOptions withFlag = withoutFlag.toBuilder().addStarlarkOption(flag, "custom").build();
+
+    PatchTransition withoutFlagTransition = getExecTransition(EXECUTION_PLATFORM, withoutFlag);
+    PatchTransition withFlagTransition = getExecTransition(EXECUTION_PLATFORM, withFlag);
+    assertThat(withFlagTransition).isNotSameInstanceAs(withoutFlagTransition);
+    assertThat(getExecTransition(EXECUTION_PLATFORM, withFlag))
+        .isSameInstanceAs(withFlagTransition);
+    assertThat(
+            withFlagTransition
+                .patch(
+                    new BuildOptionsView(withFlag, withFlagTransition.requiresOptionFragments()),
+                    reporter)
+                .getStarlarkOptions())
+        .containsEntry(flag, "custom");
+
+    // Editing the definition must also replace the cached transition, even with identical options.
+    scratch.overwriteFile(
+        "test/BUILD",
+        """
+        load(":flags.bzl", "string_flag")
+        string_flag(name = "flag", build_setting_default = "default", scope = "target")
+        """);
+    invalidatePackages(/* alsoConfigs= */ false);
+    PatchTransition updatedTransition = getExecTransition(EXECUTION_PLATFORM, withFlag);
+    assertThat(updatedTransition).isNotSameInstanceAs(withFlagTransition);
+    assertThat(
+            updatedTransition
+                .patch(
+                    new BuildOptionsView(withFlag, updatedTransition.requiresOptionFragments()),
+                    reporter)
+                .getStarlarkOptions())
+        .doesNotContainKey(flag);
   }
 
   @Test
@@ -142,6 +205,54 @@ public class ExecutionTransitionFactoryTest extends BuildViewTestCase {
             InvalidConfigurationException.class,
             () -> useConfiguration("--experimental_exec_config=" + cmdLineRef));
     assertThat(e).hasMessageThat().contains(expectedError);
+    assertThat(e.getDetailedExitCode().getExitCode()).isEqualTo(ExitCode.COMMAND_LINE_ERROR);
+    assertThat(e.getDetailedExitCode().getFailureDetail().getBuildConfiguration().getCode())
+        .isEqualTo(BuildConfiguration.Code.INVALID_CONFIGURATION);
+  }
+
+  @Test
+  public void starlarkExecTransitionLoadingException_preservesOnlyInfrastructureDetailedExitCode() {
+    DetailedExitCode infraExitCode =
+        DetailedExitCode.of(
+            FailureDetail.newBuilder()
+                .setMessage("io error")
+                .setStarlarkLoading(
+                    StarlarkLoading.newBuilder().setCode(StarlarkLoading.Code.IO_ERROR))
+                .build());
+    DetailedExitCode userExitCode =
+        DetailedExitCode.of(
+            FailureDetail.newBuilder()
+                .setMessage("compile error")
+                .setStarlarkLoading(
+                    StarlarkLoading.newBuilder().setCode(StarlarkLoading.Code.COMPILE_ERROR))
+                .build());
+
+    StarlarkExecTransitionLoadingException fromInfra =
+        new StarlarkExecTransitionLoadingException(
+            new InvalidConfigurationException(infraExitCode, new Exception("io error")));
+    assertThat(fromInfra.getDetailedExitCode()).isEqualTo(infraExitCode);
+    assertThat(fromInfra.getInfrastructureDetailedExitCode()).isEqualTo(infraExitCode);
+
+    StarlarkExecTransitionLoadingException fromUser =
+        new StarlarkExecTransitionLoadingException(
+            new InvalidConfigurationException(userExitCode, new Exception("compile error")));
+    assertThat(fromUser.getDetailedExitCode()).isEqualTo(userExitCode);
+    assertThat(fromUser.getInfrastructureDetailedExitCode()).isNull();
+
+    StarlarkExecTransitionLoadingException fromPlain =
+        new StarlarkExecTransitionLoadingException(new IllegalStateException("plain"));
+    assertThat(fromPlain.getDetailedExitCode()).isNull();
+    assertThat(fromPlain.getInfrastructureDetailedExitCode()).isNull();
+
+    StarlarkExecTransitionLoadingException fromMessage =
+        new StarlarkExecTransitionLoadingException("bad transition");
+    assertThat(fromMessage.getDetailedExitCode()).isNull();
+    assertThat(fromMessage.getInfrastructureDetailedExitCode()).isNull();
+
+    StarlarkExecTransitionLoadingException fromContext =
+        new StarlarkExecTransitionLoadingException("flag", "//bad:ref", "missing");
+    assertThat(fromContext.getDetailedExitCode()).isNull();
+    assertThat(fromContext.getInfrastructureDetailedExitCode()).isNull();
   }
 
   /** Checks all incompatible options propagate to the exec configuration. */

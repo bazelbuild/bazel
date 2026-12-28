@@ -16,7 +16,6 @@ package com.google.devtools.build.lib.profiler;
 
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
-import com.google.devtools.build.lib.profiler.statistics.PhaseSummaryStatistics;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import java.io.BufferedReader;
@@ -25,7 +24,6 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.time.Duration;
 import java.util.List;
 import java.util.zip.GZIPInputStream;
 import javax.annotation.Nullable;
@@ -38,7 +36,6 @@ import javax.annotation.Nullable;
  */
 public final class JsonProfile {
   private BuildMetadata buildMetadata;
-  private PhaseSummaryStatistics phaseSummaryStatistics;
   private List<TraceEvent> traceEvents;
 
   public JsonProfile(File profileFile) throws IOException {
@@ -56,33 +53,6 @@ public final class JsonProfile {
             buildMetadata = parseBuildMetadata(reader);
           } else if ("traceEvents".equals(objectKey)) {
             traceEvents = TraceEvent.parseTraceEvents(reader);
-            phaseSummaryStatistics = new PhaseSummaryStatistics();
-            TraceEvent lastPhaseEvent = null;
-            Duration maxEndTime = Duration.ZERO;
-            for (TraceEvent traceEvent : traceEvents) {
-              if (traceEvent.timestamp() != null) {
-                Duration curEndTime = traceEvent.timestamp();
-                if (traceEvent.duration() != null) {
-                  curEndTime = curEndTime.plus(traceEvent.duration());
-                }
-                if (curEndTime.compareTo(maxEndTime) > 0) {
-                  maxEndTime = curEndTime;
-                }
-              }
-              if (ProfilerTask.PHASE.description.equals(traceEvent.category())) {
-                if (lastPhaseEvent != null) {
-                  phaseSummaryStatistics.addProfilePhase(
-                      getPhaseFromDescription(lastPhaseEvent.name()),
-                      traceEvent.timestamp().minus(lastPhaseEvent.timestamp()));
-                }
-                lastPhaseEvent = traceEvent;
-              }
-            }
-            if (lastPhaseEvent != null) {
-              phaseSummaryStatistics.addProfilePhase(
-                  getPhaseFromDescription(lastPhaseEvent.name()),
-                  maxEndTime.minus(lastPhaseEvent.timestamp()));
-            }
           } else {
             reader.skipValue();
           }
@@ -120,10 +90,6 @@ public final class JsonProfile {
     return BuildMetadata.create(buildId, date, outputBase);
   }
 
-  public PhaseSummaryStatistics getPhaseSummaryStatistics() {
-    return phaseSummaryStatistics;
-  }
-
   public List<TraceEvent> getTraceEvents() {
     return traceEvents;
   }
@@ -139,30 +105,6 @@ public final class JsonProfile {
     public static BuildMetadata create(
         @Nullable String buildId, @Nullable String date, @Nullable String outputBase) {
       return new BuildMetadata(buildId, date, outputBase);
-    }
-  }
-
-  private static ProfilePhase getPhaseFromDescription(String description) {
-    if (ProfilePhase.LAUNCH.description.equals(description)) {
-      return ProfilePhase.LAUNCH;
-    } else if (ProfilePhase.INIT.description.equals(description)) {
-      return ProfilePhase.INIT;
-    } else if (ProfilePhase.TARGET_PATTERN_EVAL.description.equals(description)) {
-      return ProfilePhase.TARGET_PATTERN_EVAL;
-    } else if (ProfilePhase.ANALYZE.description.equals(description)) {
-      return ProfilePhase.ANALYZE;
-    } else if (ProfilePhase.ANALYZE_AND_EXECUTE.description.equals(description)) {
-      return ProfilePhase.ANALYZE_AND_EXECUTE;
-    } else if (ProfilePhase.LICENSE.description.equals(description)) {
-      return ProfilePhase.LICENSE;
-    } else if (ProfilePhase.PREPARE.description.equals(description)) {
-      return ProfilePhase.PREPARE;
-    } else if (ProfilePhase.EXECUTE.description.equals(description)) {
-      return ProfilePhase.EXECUTE;
-    } else if (ProfilePhase.FINISH.description.equals(description)) {
-      return ProfilePhase.FINISH;
-    } else {
-      return ProfilePhase.UNKNOWN;
     }
   }
 }

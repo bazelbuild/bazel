@@ -19,7 +19,9 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.ImmutableSortedSet;
 import com.google.common.collect.Iterables;
+import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.analysis.configuredtargets.InputFileConfiguredTarget;
 import com.google.devtools.build.lib.analysis.configuredtargets.RuleConfiguredTarget;
@@ -95,10 +97,21 @@ public final class TopLevelArtifactHelper {
 
     /** Returns the artifacts that the user should know about. */
     public NestedSet<Artifact> getImportantArtifacts() {
+      return getImportantArtifactsExcluding(/* outputGroupsToExclude= */ ImmutableSet.of());
+    }
+
+    /**
+     * Returns the artifacts that the user should know about, excluding those that are only in the
+     * output groups named in {@code outputGroupsToExclude}.
+     *
+     * <p>An artifact that also belongs to an important output group not in {@code
+     * outputGroupsToExclude} is still returned.
+     */
+    public NestedSet<Artifact> getImportantArtifactsExcluding(Set<String> outputGroupsToExclude) {
       NestedSetBuilder<Artifact> builder = NestedSetBuilder.stableOrder();
-      for (ArtifactsInOutputGroup artifactsInOutputGroup : artifacts.values()) {
-        if (artifactsInOutputGroup.areImportant()) {
-          builder.addTransitive(artifactsInOutputGroup.getArtifacts());
+      for (Map.Entry<String, ArtifactsInOutputGroup> entry : artifacts.entrySet()) {
+        if (entry.getValue().areImportant() && !outputGroupsToExclude.contains(entry.getKey())) {
+          builder.addTransitive(entry.getValue().getArtifacts());
         }
       }
       return builder.build();
@@ -137,6 +150,11 @@ public final class TopLevelArtifactHelper {
   }
 
   private static final Duration MIN_LOGGING = Duration.ofMillis(10);
+
+  static final String FORCED_ACTION_MNEMONICS_OUTPUT_GROUP =
+      OutputGroupInfo.HIDDEN_OUTPUT_GROUP_PREFIX
+          + "forced_action_mnemonics"
+          + OutputGroupInfo.INTERNAL_SUFFIX;
 
   /**
    * Returns the set of all top-level output artifacts.
@@ -198,16 +216,31 @@ public final class TopLevelArtifactHelper {
    */
   public static ArtifactsToBuild getAllArtifactsToBuild(
       ProviderCollection target, TopLevelArtifactContext context) {
-    return getAllArtifactsToBuild(OutputGroupInfo.get(target), getFilesToBuild(target), context);
+    return getAllArtifactsToBuild(
+        OutputGroupInfo.get(target),
+        getFilesToBuild(target),
+        getForcedMnemonicArtifacts(target, context.forcedActionMnemonics()),
+        context);
   }
 
   static ArtifactsToBuild getAllArtifactsToBuild(
       @Nullable OutputGroupInfo outputGroupInfo,
       @Nullable NestedSet<Artifact> filesToBuild,
       TopLevelArtifactContext context) {
+    return getAllArtifactsToBuild(
+        outputGroupInfo, filesToBuild, /* forcedMnemonicArtifacts= */ null, context);
+  }
+
+  private static ArtifactsToBuild getAllArtifactsToBuild(
+      @Nullable OutputGroupInfo outputGroupInfo,
+      @Nullable NestedSet<Artifact> filesToBuild,
+      @Nullable NestedSet<Artifact> forcedMnemonicArtifacts,
+      TopLevelArtifactContext context) {
     ImmutableMap.Builder<String, ArtifactsInOutputGroup> allOutputGroups =
-        ImmutableMap.builderWithExpectedSize(context.outputGroups().size());
+        ImmutableMap.builderWithExpectedSize(
+            context.outputGroups().size() + (forcedMnemonicArtifacts != null ? 1 : 0));
     boolean allOutputGroupsImportant = true;
+    boolean addedForcedMnemonicArtifacts = false;
     for (String outputGroup : context.outputGroups()) {
       NestedSetBuilder<Artifact> results = NestedSetBuilder.stableOrder();
 
@@ -217,6 +250,12 @@ public final class TopLevelArtifactHelper {
 
       if (outputGroupInfo != null) {
         results.addTransitive(outputGroupInfo.getOutputGroup(outputGroup));
+      }
+
+      if (outputGroup.equals(FORCED_ACTION_MNEMONICS_OUTPUT_GROUP)
+          && forcedMnemonicArtifacts != null) {
+        results.addTransitive(forcedMnemonicArtifacts);
+        addedForcedMnemonicArtifacts = true;
       }
 
       // Ignore output groups that have no artifacts.
@@ -235,8 +274,35 @@ public final class TopLevelArtifactHelper {
       allOutputGroups.put(outputGroup, artifacts);
     }
 
+    if (!addedForcedMnemonicArtifacts
+        && forcedMnemonicArtifacts != null
+        && !forcedMnemonicArtifacts.isEmpty()) {
+      allOutputGroupsImportant = false;
+      allOutputGroups.put(
+          FORCED_ACTION_MNEMONICS_OUTPUT_GROUP,
+          new ArtifactsInOutputGroup(
+              /* important= */ false, /* incomplete= */ false, forcedMnemonicArtifacts));
+    }
+
     return new ArtifactsToBuild(
         allOutputGroups.buildOrThrow(), /*allOutputGroupsImportant=*/ allOutputGroupsImportant);
+  }
+
+  @Nullable
+  private static NestedSet<Artifact> getForcedMnemonicArtifacts(
+      ProviderCollection target, ImmutableSortedSet<String> forcedActionMnemonics) {
+    if (forcedActionMnemonics.isEmpty()
+        || !(target instanceof ConfiguredTarget configuredTarget)
+        || !(configuredTarget.getActual() instanceof RuleConfiguredTarget ruleConfiguredTarget)) {
+      return null;
+    }
+    NestedSetBuilder<Artifact> builder = NestedSetBuilder.stableOrder();
+    for (ActionAnalysisMetadata action : ruleConfiguredTarget.getActions()) {
+      if (forcedActionMnemonics.contains(action.getMnemonic())) {
+        builder.addAll(action.getOutputs());
+      }
+    }
+    return builder.isEmpty() ? null : builder.build();
   }
 
   /**

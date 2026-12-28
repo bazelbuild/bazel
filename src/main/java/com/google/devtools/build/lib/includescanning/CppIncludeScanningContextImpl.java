@@ -41,6 +41,7 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -114,12 +115,21 @@ public final class CppIncludeScanningContextImpl implements CppIncludeScanningCo
           action,
           actionExecutionContext,
           action.getGrepIncludes(),
-          action.getExecutionPlatform());
+          action.getGrepIncludesExecutionPlatform() != null
+              ? action.getGrepIncludesExecutionPlatform()
+              : action.getExecutionPlatform());
       if (actionExecutionContext.getEnvironmentForDiscoveringInputs().valuesMissing()) {
         return null;
       }
       return collect(
           actionExecutionContext, includes, absoluteBuiltInIncludeDirs, action.getSourceFile());
+    } catch (InterruptedIOException e) {
+      // Clear the interrupt bit, which may have been set again by whoever threw the
+      // InterruptedIOException: it is conveyed by the InterruptedException from here on.
+      var _ = Thread.interrupted();
+      var interruptedException = new InterruptedException(e.getMessage());
+      interruptedException.initCause(e);
+      throw interruptedException;
     } catch (IOException e) {
       throw new EnvironmentalExecException(
           e, createFailureDetail("Include scanning IOException", Code.SCANNING_IO_EXCEPTION));

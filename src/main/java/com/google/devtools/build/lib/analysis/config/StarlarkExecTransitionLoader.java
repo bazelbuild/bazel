@@ -17,12 +17,17 @@ import static java.util.Objects.requireNonNull;
 
 import com.google.common.base.Splitter;
 import com.google.common.base.Verify;
+import com.google.devtools.build.lib.analysis.config.transitions.SplitTransition;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider;
+import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.lib.packages.AttributeTransitionData;
 import com.google.devtools.build.lib.skyframe.BzlLoadFailedException;
 import com.google.devtools.build.lib.skyframe.BzlLoadValue;
+import com.google.devtools.build.lib.skyframe.DetailedException;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -36,18 +41,44 @@ public final class StarlarkExecTransitionLoader {
 
   /** Thrown when the Starlark transition failed to load. */
   public static class StarlarkExecTransitionLoadingException extends Exception {
+    @Nullable private final DetailedExitCode detailedExitCode;
+
     public StarlarkExecTransitionLoadingException(String context, String ref, String message) {
-      this(
+      this(context, ref, message, /* detailedExitCode= */ null);
+    }
+
+    public StarlarkExecTransitionLoadingException(
+        String context, String ref, String message, @Nullable DetailedExitCode detailedExitCode) {
+      super(
           String.format(
               "Bad Starlark transition reference from %s: %s. %s.", context, ref, message));
+      this.detailedExitCode = detailedExitCode;
     }
 
     public StarlarkExecTransitionLoadingException(String message) {
       super(message);
+      this.detailedExitCode = null;
     }
 
-    public StarlarkExecTransitionLoadingException(Throwable cause) {
+    public StarlarkExecTransitionLoadingException(Exception cause) {
       super(cause);
+      this.detailedExitCode = DetailedException.getDetailedExitCode(cause);
+    }
+
+    @Nullable
+    public DetailedExitCode getDetailedExitCode() {
+      return detailedExitCode;
+    }
+
+    /**
+     * Returns the underlying {@link DetailedExitCode} if it represents an infrastructure failure,
+     * or {@code null} so callers preserve their default user-error codes.
+     */
+    @Nullable
+    public DetailedExitCode getInfrastructureDetailedExitCode() {
+      return detailedExitCode != null && detailedExitCode.getExitCode().isInfrastructureFailure()
+          ? detailedExitCode
+          : null;
     }
   }
 
@@ -68,6 +99,9 @@ public final class StarlarkExecTransitionLoader {
    * @param options the current configured target's {@link BuildOptions}. This is used to find the
    *     value for {@link CoreOptions#starlarkExecConfig}.
    * @param bzlFileLoader caller-provided logic for loading {@link BzlLoadValue.Key} skyvalues.
+   * @param scopeDetails the details of {@code options}' Starlark flags as stored on their {@code
+   *     BuildConfigurationValue}, or {@link StarlarkBuildSettingsDetailsValue#EMPTY} if the caller
+   *     has no configuration, in which case every flag has the default scope.
    * @return null if Skyframe deps need loading. A filled {@link Optional} if this build implements
    *     the exec transition with a Starlark transition. An empty {@link Optional} if this build
    *     implements the exec transition with native logic.
@@ -76,7 +110,9 @@ public final class StarlarkExecTransitionLoader {
    */
   @Nullable
   public static Optional<StarlarkAttributeTransitionProvider> loadStarlarkExecTransition(
-      @Nullable BuildOptions options, BzlFileLoader bzlFileLoader)
+      @Nullable BuildOptions options,
+      BzlFileLoader bzlFileLoader,
+      StarlarkBuildSettingsDetailsValue scopeDetails)
       throws StarlarkExecTransitionLoadingException, InterruptedException {
     if (options == null || options.equals(CommonOptions.EMPTY_OPTIONS)) {
       return Optional.empty();
@@ -95,7 +131,8 @@ public final class StarlarkExecTransitionLoader {
                   ? BzlLoadValue.keyForBuiltins(parsedRef.bzlFile())
                   : BzlLoadValue.keyForBuild(parsedRef.bzlFile()));
     } catch (BzlLoadFailedException e) {
-      throw new StarlarkExecTransitionLoadingException(flagName, userRef, e.getMessage());
+      throw new StarlarkExecTransitionLoadingException(
+          flagName, userRef, e.getMessage(), e.getDetailedExitCode());
     }
     if (bzlValue == null) {
       return null;
@@ -111,13 +148,39 @@ public final class StarlarkExecTransitionLoader {
           flagName, userRef, parsedRef.starlarkSymbolName() + " is not a Starlark transition");
     }
     return Optional.of(
-        new StarlarkExecTransitionProvider((StarlarkDefinedConfigTransition) transition));
+        new StarlarkExecTransitionProvider(
+            (StarlarkDefinedConfigTransition) transition, scopeDetails));
   }
 
   /** A marker class to distinguish the exec transition from other starlark transitions. */
   static class StarlarkExecTransitionProvider extends StarlarkAttributeTransitionProvider {
-    StarlarkExecTransitionProvider(StarlarkDefinedConfigTransition execTransition) {
+    /** The details of the source configuration's Starlark flags. */
+    private final StarlarkBuildSettingsDetailsValue scopeDetails;
+
+    StarlarkExecTransitionProvider(
+        StarlarkDefinedConfigTransition execTransition,
+        StarlarkBuildSettingsDetailsValue scopeDetails) {
       super(execTransition);
+      this.scopeDetails = scopeDetails;
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      // Comparing and hashing the details by identity tells configurations and edited flag
+      // definitions apart without hashing the details for every configured target.
+      return obj instanceof StarlarkExecTransitionProvider other
+          && scopeDetails == other.scopeDetails
+          && super.equals(other);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * super.hashCode() + System.identityHashCode(scopeDetails);
+    }
+
+    @Override
+    public SplitTransition create(AttributeTransitionData data) {
+      return createWithScopeDetails(data, scopeDetails);
     }
 
     @Override

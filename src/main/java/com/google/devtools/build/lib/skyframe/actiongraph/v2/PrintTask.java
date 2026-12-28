@@ -27,7 +27,7 @@ import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.Message;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.io.PrintStream;
+import java.io.Writer;
 import javax.annotation.Nullable;
 
 /**
@@ -126,12 +126,13 @@ public interface PrintTask {
       return new AutoValue_PrintTask_TextProtoPrintTask(message, messageLabel);
     }
 
-    public static void print(PrintStream printStream, TextProtoPrintTask task) {
-      print(printStream, task.message(), task.messageLabel());
+    public static void print(Writer writer, TextProtoPrintTask task) throws IOException {
+      print(writer, task.message(), task.messageLabel());
     }
 
-    public static void print(PrintStream printStream, Message message, String messageLabel) {
-      printStream.print(messageLabel + " {\n" + message + "}\n");
+    public static void print(Writer writer, Message message, String messageLabel)
+        throws IOException {
+      writer.write(messageLabel + " {\n" + message + "}\n");
     }
   }
 }

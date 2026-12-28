@@ -19,7 +19,6 @@ import com.google.testing.junit.runner.util.TestClock.TestInstant;
 import com.google.testing.junit.runner.util.TestIntegration;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import org.junit.runner.Description;
@@ -99,7 +98,7 @@ class TestSuiteNode extends TestNode {
     TestInterval runTime = null;
     int numTests = 0;
     int numFailures = 0;
-    LinkedList<TestResult> childResults = new LinkedList<>();
+    List<TestResult> childResults = new ArrayList<>(children.size());
 
     for (TestNode child : children) {
       TestResult childResult = child.getResult();

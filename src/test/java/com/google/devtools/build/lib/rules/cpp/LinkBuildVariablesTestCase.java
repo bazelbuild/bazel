@@ -18,9 +18,7 @@ import static com.google.common.truth.Truth.assertThat;
 
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
-import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
-import com.google.devtools.build.lib.analysis.actions.SpawnAction;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.packages.util.ResourceLoader;
 import com.google.devtools.build.lib.rules.cpp.CcToolchainFeatures.FeatureConfiguration;
@@ -80,46 +78,6 @@ public class LinkBuildVariablesTestCase extends BuildViewTestCase {
     public String getVariableName() {
       return variableName;
     }
-  }
-
-  protected SpawnAction getCppLinkAction(ConfiguredTarget target, Link.LinkTargetType type) {
-    Artifact linkerOutput = null;
-    switch (type) {
-      case STATIC_LIBRARY:
-      case ALWAYS_LINK_STATIC_LIBRARY:
-        linkerOutput = getBinArtifact("lib" + target.getLabel().getName() + ".a", target);
-        break;
-      case PIC_STATIC_LIBRARY:
-      case ALWAYS_LINK_PIC_STATIC_LIBRARY:
-        linkerOutput = getBinArtifact("lib" + target.getLabel().getName() + "pic.a", target);
-        break;
-      case NODEPS_DYNAMIC_LIBRARY:
-        linkerOutput = getBinArtifact("lib" + target.getLabel().getName() + ".so", target);
-        break;
-      case DYNAMIC_LIBRARY:
-        linkerOutput = getBinArtifact(target.getLabel().getName(), target);
-        break;
-      case EXECUTABLE:
-        linkerOutput = getExecutable(target);
-        break;
-      default:
-        throw new IllegalArgumentException(
-            String.format("Cannot get SpawnAction for link type %s", type));
-    }
-    return (SpawnAction) getGeneratingAction(linkerOutput);
-  }
-
-  protected LinkCommandLine getLinkCommandLine(SpawnAction cppLinkAction) {
-    var commandLines = cppLinkAction.getCommandLines().unpack();
-    assertThat(commandLines).hasSize(2);
-    assertThat(commandLines.get(1).commandLine).isInstanceOf(LinkCommandLine.class);
-    return (LinkCommandLine) commandLines.get(1).commandLine;
-  }
-
-  /** Returns active build variables for a link action of given type for given target. */
-  protected CcToolchainVariables getLinkBuildVariables(
-      ConfiguredTarget target, Link.LinkTargetType type) {
-    return getLinkCommandLine(getCppLinkAction(target, type)).getBuildVariables();
   }
 
   /** Returns the value of a given sequence variable in context of the given Variables instance. */

@@ -41,7 +41,7 @@ public class TestTimeoutConverterTest {
   }
 
   protected void assertDefaultTimeout(TestTimeout timeout) {
-    assertTimeout(timeout, timeout.getTimeoutSeconds());
+    assertThat(timeouts).containsEntry(timeout, timeout.getTimeout());
   }
 
   protected void assertFailure(String option) {

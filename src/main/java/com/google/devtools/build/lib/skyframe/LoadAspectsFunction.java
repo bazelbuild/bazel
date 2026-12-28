@@ -72,9 +72,14 @@ final class LoadAspectsFunction implements SkyFunction {
       starlarkAspect = AspectFunction.loadAspectFromBzl(aspectClass, bzlLoadValue);
     } catch (BzlLoadFailedException | AspectCreationException e) {
       env.getListener().handle(Event.error(e.getMessage()));
+      // Keep ASPECT_CREATION_FAILED for ordinary user errors, but do not mask infrastructure
+      // failures such as I/O errors while locating the aspect's package or reading its .bzl file.
       throw new LoadAspectsFunctionException(
-          new TopLevelAspectsDetailsBuildFailedException(
-              e.getMessage(), Code.ASPECT_CREATION_FAILED));
+          e.getDetailedExitCode().getExitCode().isInfrastructureFailure()
+              ? new TopLevelAspectsDetailsBuildFailedException(
+                  e.getMessage(), e.getDetailedExitCode())
+              : new TopLevelAspectsDetailsBuildFailedException(
+                  e.getMessage(), Code.ASPECT_CREATION_FAILED));
     }
     return starlarkAspect;
   }
@@ -115,8 +120,8 @@ final class LoadAspectsFunction implements SkyFunction {
 
     AspectsList aspectsList = builder.build();
     try {
-        aspectsList.validateTopLevelAspectsParameters(topLevelAspectsParameters);
-        return aspectsList.buildAspects(topLevelAspectsParameters);
+      aspectsList.validateTopLevelAspectsParameters(topLevelAspectsParameters);
+      return aspectsList.buildAspects(topLevelAspectsParameters);
     } catch (EvalException e) {
       env.getListener().handle(Event.error(e.getInnermostLocation(), e.getMessageWithStack()));
       throw new LoadAspectsFunctionException(

@@ -17,6 +17,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
+import com.github.luben.zstd.RecyclingBufferPool;
+import com.github.luben.zstd.ZstdOutputStreamNoFinalizer;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Stopwatch;
 import com.google.common.collect.ImmutableList;
@@ -53,13 +55,12 @@ import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.Local
 import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader;
 import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader.UploadContext;
 import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.BuildResult.BuildToolLogCollection;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.ExecutionStartingEvent;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.clock.BlazeClock.NanosToMillisSinceEpochConverter;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
-import com.google.devtools.build.lib.compress.CompressionService;
 import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
 import com.google.devtools.build.lib.runtime.BuildEventArtifactUploaderFactory.InvalidPackagePathSymlinkException;
 import com.google.devtools.build.lib.server.FailureDetails.BuildReport;
@@ -293,10 +294,10 @@ public class ExecutionGraphModule extends BlazeModule {
     }
   }
 
-  @Subscribe
-  public void buildComplete(BuildCompleteEvent event) {
+  @Override
+  public void buildComplete(BuildResult result) {
     try {
-      shutdown(event.getResult().getBuildToolLogCollection());
+      shutdown(result.getBuildToolLogCollection());
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       // Env might be set to null by a concurrent call to shutdown (via afterCommand).
@@ -605,6 +606,10 @@ public class ExecutionGraphModule extends BlazeModule {
           //   - Dynamic execution with `--experimental_local_lockfree_output`--with that setting,
           //     it is possible for both local and remote spawns to finish and send a corresponding
           //     event.
+          //   - Dynamic execution when the build is aborted: the interrupted action thread posts
+          //     ActionCompletionEvent while a branch thread, which is not awaited on interrupt,
+          //     finishes and posts SpawnExecutedEvent for the same action. See
+          //     b/227635546#comment39.
           if (previousAttempt.finishMs <= startMillis) {
             nodeBuilder.setRetryOf(previousAttempt.index);
           } else if (localLockFreeOutputEnabled) {
@@ -612,15 +617,6 @@ public class ExecutionGraphModule extends BlazeModule {
             // `--experimental_local_lockfree_output`, skip adding the dependencies for the second
             // spawn, but report both spawns.
             return;
-          } else {
-            // TODO(b/227635546): Remove the bug report once we capture all cases when it can
-            //  fire.
-            bugReporter.sendNonFatalBugReport(
-                new IllegalStateException(
-                    String.format(
-                        "See b/227635546. Multiple spawns produced '%s' with overlapping execution"
-                            + " time. Previous index: %s. Current index: %s",
-                        primaryOutput.getExecPathString(), previousAttempt.index, index)));
           }
         }
 
@@ -703,7 +699,6 @@ public class ExecutionGraphModule extends BlazeModule {
       }
     }
 
-    private final CompressionService compressionService;
     private final BugReporter bugReporter;
     private final EventBus eventBus;
     private final boolean localLockFreeOutputEnabled;
@@ -738,7 +733,6 @@ public class ExecutionGraphModule extends BlazeModule {
     private static final int OUTPUT_BUFFER_SIZE = 1 << 21;
 
     ActionDumpWriter(
-        CompressionService compressionService,
         BugReporter bugReporter,
         EventBus eventBus,
         boolean localLockFreeOutputEnabled,
@@ -747,7 +741,6 @@ public class ExecutionGraphModule extends BlazeModule {
         DependencyInfo depType,
         int queueSize,
         int queuedBytesLimit) {
-      this.compressionService = compressionService;
       this.bugReporter = bugReporter;
       this.eventBus = eventBus;
       this.localLockFreeOutputEnabled = localLockFreeOutputEnabled;
@@ -895,14 +888,14 @@ public class ExecutionGraphModule extends BlazeModule {
 
     /** Test hook to allow injecting failures in tests. */
     @VisibleForTesting
-    OutputStream createCompressingOutputStream() throws IOException {
+    ZstdOutputStreamNoFinalizer createCompressingOutputStream() throws IOException {
       // zstd compression at the default level produces 20% smaller outputs than gzip, while being
       // faster to compress and decompress. Higher levels get slower quickly, without much benefit
       // in size. For example, level 4 produces 1% smaller outputs, but takes twice as long to
       // compress in standalone benchmarks. Lower levels quickly increase size, without much benefit
       // in speed. For example, level -3 produces 60% bigger outputs, but only runs 10% faster in
       // standalone benchmarks.
-      return compressionService.newZstdOutputStream(outStream);
+      return new ZstdOutputStreamNoFinalizer(outStream, RecyclingBufferPool.INSTANCE);
     }
 
     /**
@@ -957,14 +950,9 @@ public class ExecutionGraphModule extends BlazeModule {
         checkNotNull(parsingResult.getOptions(BuildEventProtocolOptions.class));
     ExecutionGraphOptions executionGraphOptions =
         checkNotNull(parsingResult.getOptions(ExecutionGraphOptions.class));
-    CompressionService compressionService =
-        checkNotNull(
-            env.getRuntime().getBlazeService(CompressionService.class),
-            "expected CompressionService to be available");
     if (bepOptions.getStreamingLogFileUploads()
         && executionGraphOptions.getExecutionGraphLogPath().isBlank()) {
       return new StreamingActionDumpWriter(
-          compressionService,
           env.getRuntime().getBugReporter(),
           env.getEventBus(),
           env.getOptions().getOptions(LocalExecutionOptions.class).getLocalLockfreeOutput(),
@@ -984,7 +972,6 @@ public class ExecutionGraphModule extends BlazeModule {
     }
     try {
       return new FilesystemActionDumpWriter(
-          compressionService,
           env.getRuntime().getBugReporter(),
           env.getEventBus(),
           env.getOptions().getOptions(LocalExecutionOptions.class).getLocalLockfreeOutput(),
@@ -1018,7 +1005,6 @@ public class ExecutionGraphModule extends BlazeModule {
     private final Path actionGraphFile;
 
     FilesystemActionDumpWriter(
-        CompressionService compressionService,
         BugReporter bugReporter,
         EventBus eventBus,
         boolean localLockFreeOutputEnabled,
@@ -1029,7 +1015,6 @@ public class ExecutionGraphModule extends BlazeModule {
         int queuedBytesLimit)
         throws IOException {
       super(
-          compressionService,
           bugReporter,
           eventBus,
           localLockFreeOutputEnabled,
@@ -1070,7 +1055,6 @@ public class ExecutionGraphModule extends BlazeModule {
     private final UploadContext uploadContext;
 
     public StreamingActionDumpWriter(
-        CompressionService compressionService,
         BugReporter bugReporter,
         EventBus eventBus,
         boolean localLockFreeOutputEnabled,
@@ -1080,7 +1064,6 @@ public class ExecutionGraphModule extends BlazeModule {
         int queueSize,
         int queuedBytesLimit) {
       super(
-          compressionService,
           bugReporter,
           eventBus,
           localLockFreeOutputEnabled,

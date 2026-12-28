@@ -14,7 +14,9 @@
 
 package com.google.devtools.build.lib.bazel.repository.downloader;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.devtools.build.lib.bazel.repository.downloader.DownloaderTestUtils.sendLines;
 import static com.google.devtools.build.lib.bazel.repository.downloader.HttpParser.readHttpRequest;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
@@ -23,7 +25,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.matches;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -41,12 +46,18 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
+import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.MalformedURLException;
+import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLConnection;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -75,6 +86,9 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public class HttpConnectorTest {
 
+  /** The Proxy-Authorization value for the user "user" with the password "pass". */
+  private static final String BASIC_USER_PASS = "Basic dXNlcjpwYXNz";
+
   @Rule
   public final ExpectedException thrown = ExpectedException.none();
 
@@ -93,6 +107,32 @@ public class HttpConnectorTest {
   private final ProxyHelper proxyHelper = mock(ProxyHelper.class);
   private final HttpConnector connector =
       new HttpConnector(Locale.US, eventHandler, proxyHelper, sleeper, timeoutScaling);
+
+  /** Connections handed out by {@link #stubConnector}, keyed by the URL they are opened for. */
+  private final Map<URI, HttpURLConnection> stubConnections = new HashMap<>();
+
+  /** Proxies passed to {@link #stubConnector}'s {@code openConnection}, keyed by URL. */
+  private final Map<URI, Proxy> openedProxies = new HashMap<>();
+
+  /** A connector that hands out {@link #stubConnections} instead of opening sockets. */
+  private final HttpConnector stubConnector =
+      new HttpConnector(Locale.US, eventHandler, proxyHelper, sleeper, timeoutScaling) {
+        @Override
+        HttpURLConnection openConnection(URI url, Proxy proxy) {
+          openedProxies.put(url, proxy);
+          return checkNotNull(stubConnections.get(url), "no stub connection for %s", url);
+        }
+      };
+
+  /** The URLs that {@link #recordingCredentials} was asked for, in order. */
+  private final List<URI> credentialRequests = new ArrayList<>();
+
+  /** Stands in for a credential helper, which is asked for each URL before it is requested. */
+  private final HttpConnector.RequestHeadersProvider recordingCredentials =
+      url -> {
+        credentialRequests.add(url);
+        return ImmutableMap.of();
+      };
 
   @Before
   public void before() throws Exception {
@@ -113,6 +153,37 @@ public class HttpConnectorTest {
                     .connect(createTempFile(fileContents).toURI(), url -> ImmutableMap.of())
                     .getInputStream()))
         .isEqualTo(fileContents);
+  }
+
+  @Test
+  public void localhostFileDownload() throws Exception {
+    byte[] fileContents = "this is a test".getBytes(UTF_8);
+    URI fileUri = createTempFile(fileContents).toURI();
+    URI localhostUri = new URI("file", "localhost", fileUri.getPath(), null);
+    assertThat(
+            connector
+                .connect(localhostUri, url -> ImmutableMap.of())
+                .getInputStream()
+                .readAllBytes())
+        .isEqualTo(fileContents);
+  }
+
+  @Test
+  public void remoteFileUrl_throwsIOException() {
+    ImmutableList<String> rejectedUrls =
+        ImmutableList.of(
+            "file://remote.example/share/archive.tar.gz",
+            "file://remote_host/share/archive.tar.gz",
+            "FILE://remote.example/share/archive.tar.gz");
+    for (String url : rejectedUrls) {
+      URI uri = URI.create(url);
+      IOException e =
+          assertThrows(
+              IOException.class, () -> connector.connect(uri, ignored -> ImmutableMap.of()));
+      assertThat(e).isNotInstanceOf(MalformedURLException.class);
+      assertThat(e).hasMessageThat().contains("Non-local file URLs are not supported");
+    }
+    verifyNoInteractions(proxyHelper);
   }
 
   @Test
@@ -745,6 +816,192 @@ public class HttpConnectorTest {
       assertThat(headers1).containsEntry("authentication", ImmutableList.of(basic1));
       assertThat(headers2).containsEntry("authentication", ImmutableList.of(basic2));
     }
+  }
+
+  @Test
+  public void authenticatedHttpProxy_httpUrl_setsProxyAuthorization() throws Exception {
+    Proxy proxy = useAuthenticatedProxy(Proxy.Type.HTTP);
+    for (String urlString :
+        ImmutableList.of("http://example.com/file", "HTTP://example.com/file")) {
+      stubConnections.clear();
+      openedProxies.clear();
+      URI url = URI.create(urlString);
+      HttpURLConnection connection = stubResponse(url, 200);
+
+      assertWithMessage("url=%s", urlString)
+          .that(stubConnector.connect(url, _ -> ImmutableMap.of()))
+          .isSameInstanceAs(connection);
+
+      assertWithMessage("url=%s", urlString).that(openedProxies).containsEntry(url, proxy);
+      verify(connection).connect();
+      verify(connection).setRequestProperty("Proxy-Authorization", BASIC_USER_PASS);
+    }
+  }
+
+  @Test
+  public void authenticatedSocksProxy_httpUrl_omitsProxyAuthorization() throws Exception {
+    assertOmitsProxyAuthorization(Proxy.Type.SOCKS, "http://example.com/file");
+  }
+
+  @Test
+  public void authenticatedProxy_httpsUrl_omitsProxyAuthorization() throws Exception {
+    assertOmitsProxyAuthorization(Proxy.Type.HTTP, "https://example.com/file");
+    assertOmitsProxyAuthorization(Proxy.Type.HTTP, "HTTPS://example.com/file");
+    assertOmitsProxyAuthorization(Proxy.Type.SOCKS, "https://example.com/file");
+  }
+
+  @Test
+  public void authenticatedHttpProxy_httpRedirectsToHttps_setsProxyAuthorizationForHttpOnly()
+      throws Exception {
+    URI httpUrl = URI.create("http://example.com/file");
+    URI httpsUrl = URI.create("https://example.com/file");
+    HttpURLConnection httpConnection = stubRedirect(httpUrl, 302, httpsUrl.toString());
+    HttpURLConnection httpsConnection = stubResponse(httpsUrl, 200);
+    Proxy proxy = useAuthenticatedProxy(Proxy.Type.HTTP);
+
+    assertThat(stubConnector.connect(httpUrl, _ -> ImmutableMap.of()))
+        .isSameInstanceAs(httpsConnection);
+
+    assertThat(openedProxies).containsExactly(httpUrl, proxy, httpsUrl, proxy);
+    verify(httpConnection).connect();
+    verify(httpConnection).setRequestProperty("Proxy-Authorization", BASIC_USER_PASS);
+    verify(httpsConnection).connect();
+    verifyNoProxyAuthorization(httpsConnection);
+  }
+
+  @Test
+  public void httpsRedirectToHttp_isRefused() throws Exception {
+    // Cover every HTTP redirect status code followed by HttpConnector.connect:
+    // 301 Moved Permanently, 302 Found, 303 See Other, and 307 Temporary Redirect.
+    assertHttpsRedirectToHttpRefused(301);
+    assertHttpsRedirectToHttpRefused(302);
+    assertHttpsRedirectToHttpRefused(303);
+    assertHttpsRedirectToHttpRefused(307);
+  }
+
+  @Test
+  public void httpsRedirectToHttp_inRedirectChain_isRefused() throws Exception {
+    assertRedirectToHttpsThenHttpRefused("https://a.example/1");
+    assertRedirectToHttpsThenHttpRefused("http://a.example/1");
+  }
+
+  /**
+   * Asserts that a request for {@code url} through a proxy of the given type that requires
+   * credentials opens the connection through that proxy and carries no Proxy-Authorization header.
+   */
+  private void assertOmitsProxyAuthorization(Proxy.Type proxyType, String url) throws Exception {
+    stubConnections.clear();
+    openedProxies.clear();
+    URI uri = URI.create(url);
+    HttpURLConnection connection = stubResponse(uri, 200);
+    Proxy proxy = useAuthenticatedProxy(proxyType);
+
+    assertWithMessage("proxyType=%s, url=%s", proxyType, url)
+        .that(stubConnector.connect(uri, _ -> ImmutableMap.of()))
+        .isSameInstanceAs(connection);
+
+    assertWithMessage("proxyType=%s, url=%s", proxyType, url)
+        .that(openedProxies)
+        .containsEntry(uri, proxy);
+    verify(connection).connect();
+    verifyNoProxyAuthorization(connection);
+  }
+
+  private static void verifyNoProxyAuthorization(HttpURLConnection connection) {
+    verify(connection, never()).setRequestProperty(matches("(?i)proxy-authorization"), any());
+    verify(connection, never()).addRequestProperty(matches("(?i)proxy-authorization"), any());
+  }
+
+  /**
+   * Asserts that a redirect with the given status code from an https URL to an http URL fails
+   * without retries, and without requesting credentials for or connecting to the http URL.
+   */
+  private void assertHttpsRedirectToHttpRefused(int responseCode) throws Exception {
+    stubConnections.clear();
+    openedProxies.clear();
+    credentialRequests.clear();
+    URI httpsUrl = URI.create("https://a.example/file");
+    URI httpUrl = URI.create("http://b.example/file");
+    HttpURLConnection httpsConnection = stubRedirect(httpsUrl, responseCode, httpUrl.toString());
+    HttpURLConnection httpConnection = stubResponse(httpUrl, 200);
+
+    UnrecoverableHttpException e =
+        assertThrows(
+            UnrecoverableHttpException.class,
+            () -> stubConnector.connect(httpsUrl, recordingCredentials));
+
+    assertWithMessage("responseCode=%s", responseCode)
+        .that(e)
+        .hasMessageThat()
+        .contains("Refusing to follow redirect from https to http");
+    verify(httpsConnection).connect();
+    assertWithMessage("responseCode=%s", responseCode)
+        .that(clock.currentTimeMillis())
+        .isEqualTo(0L);
+    assertWithMessage("responseCode=%s", responseCode)
+        .that(credentialRequests)
+        .containsExactly(httpsUrl);
+    verifyNoInteractions(httpConnection);
+  }
+
+  /**
+   * Asserts that the redirect from {@code firstUrl} to an https URL is followed, but that the
+   * subsequent redirect to an http URL fails without requesting credentials for or connecting to
+   * the http URL.
+   */
+  private void assertRedirectToHttpsThenHttpRefused(String firstUrl) throws Exception {
+    stubConnections.clear();
+    openedProxies.clear();
+    credentialRequests.clear();
+    URI first = URI.create(firstUrl);
+    URI second = URI.create("https://b.example/2");
+    URI third = URI.create("http://c.example/3");
+    HttpURLConnection firstConnection = stubRedirect(first, 302, second.toString());
+    HttpURLConnection secondConnection = stubRedirect(second, 302, third.toString());
+    HttpURLConnection thirdConnection = stubResponse(third, 200);
+
+    UnrecoverableHttpException e =
+        assertThrows(
+            UnrecoverableHttpException.class,
+            () -> stubConnector.connect(first, recordingCredentials));
+
+    assertWithMessage("firstUrl=%s", firstUrl)
+        .that(e)
+        .hasMessageThat()
+        .contains("Refusing to follow redirect from https to http");
+    verify(firstConnection).connect();
+    verify(secondConnection).connect();
+    assertWithMessage("firstUrl=%s", firstUrl).that(clock.currentTimeMillis()).isEqualTo(0L);
+    assertWithMessage("firstUrl=%s", firstUrl)
+        .that(credentialRequests)
+        .containsExactly(first, second)
+        .inOrder();
+    verifyNoInteractions(thirdConnection);
+  }
+
+  /** Routes all requests through a proxy of the given type that requires credentials. */
+  private Proxy useAuthenticatedProxy(Proxy.Type proxyType) throws Exception {
+    Proxy proxy = new Proxy(proxyType, InetSocketAddress.createUnresolved("proxy.example", 3128));
+    when(proxyHelper.createProxyIfNeeded(any(URI.class)))
+        .thenReturn(new ProxyInfo(proxy, "user", "pass"));
+    return proxy;
+  }
+
+  /** Makes {@link #stubConnector} answer requests for {@code url} with {@code responseCode}. */
+  private HttpURLConnection stubResponse(URI url, int responseCode) throws Exception {
+    HttpURLConnection connection = mock(HttpURLConnection.class);
+    when(connection.getURL()).thenReturn(url.toURL());
+    when(connection.getResponseCode()).thenReturn(responseCode);
+    stubConnections.put(url, connection);
+    return connection;
+  }
+
+  /** Makes {@link #stubConnector} answer requests for {@code url} with a redirect. */
+  private HttpURLConnection stubRedirect(URI url, int responseCode, String location)
+      throws Exception {
+    HttpURLConnection connection = stubResponse(url, responseCode);
+    when(connection.getHeaderField("Location")).thenReturn(location);
+    return connection;
   }
 
   private File createTempFile(byte[] fileContents) throws IOException {

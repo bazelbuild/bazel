@@ -24,6 +24,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
+import com.google.devtools.build.lib.bazel.bzlmod.ModuleFileValue.RootModuleFileValue;
 import com.google.devtools.build.lib.bazel.repository.RepoMetadataRequirements;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RequireRepoExtensionMetadataMode;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -1673,7 +1674,7 @@ public class ModuleExtensionResolutionTest extends BuildViewTestCase {
     assertThat(result.hasError()).isTrue();
     assertContainsEvent(
         "if one of root_module_direct_deps and root_module_direct_dev_deps is \"all\", the other"
-            + " must be an empty list");
+            + " must be an empty list or dict");
   }
 
   @Test
@@ -1685,7 +1686,7 @@ public class ModuleExtensionResolutionTest extends BuildViewTestCase {
     assertThat(result.hasError()).isTrue();
     assertContainsEvent(
         "if one of root_module_direct_deps and root_module_direct_dev_deps is \"all\", the other"
-            + " must be an empty list");
+            + " must be an empty list or dict");
   }
 
   @Test
@@ -1696,8 +1697,8 @@ public class ModuleExtensionResolutionTest extends BuildViewTestCase {
 
     assertThat(result.hasError()).isTrue();
     assertContainsEvent(
-        "root_module_direct_deps and root_module_direct_dev_deps must be None, \"all\", or a list"
-            + " of strings");
+        "root_module_direct_deps and root_module_direct_dev_deps must be None, \"all\", a list of"
+            + " strings, or a dict of strings");
   }
 
   @Test
@@ -1708,8 +1709,8 @@ public class ModuleExtensionResolutionTest extends BuildViewTestCase {
 
     assertThat(result.hasError()).isTrue();
     assertContainsEvent(
-        "root_module_direct_deps and root_module_direct_dev_deps must be None, \"all\", or a list"
-            + " of strings");
+        "root_module_direct_deps and root_module_direct_dev_deps must be None, \"all\", a list of"
+            + " strings, or a dict of strings");
   }
 
   @Test
@@ -1769,7 +1770,244 @@ public class ModuleExtensionResolutionTest extends BuildViewTestCase {
 
     assertThat(result.hasError()).isTrue();
     assertContainsEvent(
-        "in root_module_direct_dev_deps: entry 'dep' is also in root_module_direct_deps");
+        "in root_module_direct_dev_deps: module-local name 'dep' is also in"
+            + " root_module_direct_deps");
+  }
+
+  @Test
+  public void extensionMetadata_dictMapping() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps={'my_dep':'dep1'},root_module_direct_dev_deps={})");
+
+    assertThat(result.hasError()).isFalse();
+  }
+
+  @Test
+  public void extensionMetadata_dictMappingIdentity() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps={'dep1':'dep1'},root_module_direct_dev_deps={})");
+
+    assertThat(result.hasError()).isFalse();
+  }
+
+  @Test
+  public void extensionMetadata_dictMappingMixed() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps={'my_dep':'dep1','dep2':'dep2'},root_module_direct_dev_deps={})");
+
+    assertThat(result.hasError()).isFalse();
+  }
+
+  @Test
+  public void extensionMetadata_dictInvalidModuleLocalName() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps={'+invalid':'dep1'},root_module_direct_dev_deps={})");
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "in root_module_direct_deps: invalid module-local name '+invalid': invalid"
+            + " user-provided repo name '+invalid': valid names may contain only A-Z, a-z, 0-9,"
+            + " '-', '_', '.', and must start with a letter");
+  }
+
+  @Test
+  public void extensionMetadata_dictInvalidExtensionName() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps={'my_dep':'+invalid'},root_module_direct_dev_deps={})");
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "in root_module_direct_deps: invalid extension name '+invalid': invalid user-provided"
+            + " repo name '+invalid': valid names may contain only A-Z, a-z, 0-9, '-', '_', '.',"
+            + " and must start with a letter");
+  }
+
+  @Test
+  public void extensionMetadata_dictDuplicateModuleLocalName() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps=['my_dep'],root_module_direct_dev_deps={'my_dep':'dep2'})");
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "in root_module_direct_dev_deps: module-local name 'my_dep' is also in"
+            + " root_module_direct_deps");
+  }
+
+  @Test
+  public void extensionMetadata_dictDuplicateExtensionName() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps={'my_dep1':'dep1'},root_module_direct_dev_deps={'my_dep2':'dep1'})");
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "in root_module_direct_dev_deps: extension name 'dep1' is also in"
+            + " root_module_direct_deps");
+  }
+
+  @Test
+  public void extensionMetadata_dictDuplicateExtensionNameSameParam() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps={'dep1':'same','dep2':'same'},root_module_direct_dev_deps=[])");
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent("in root_module_direct_deps: duplicate extension name 'same'");
+  }
+
+  // The root module of evaluateSimpleModuleExtension has no module() call, so {name} and {version}
+  // expand to empty strings in the following tests.
+
+  @Test
+  public void extensionMetadata_duplicateAfterExpansion() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            """
+            return ctx.extension_metadata(
+                root_module_direct_deps = {"one": "dep1", "two": "dep1{version}"},
+                root_module_direct_dev_deps = [],
+            )
+            """);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent("in root_module_direct_deps: duplicate extension name 'dep1'");
+  }
+
+  @Test
+  public void extensionMetadata_overlapAfterExpansion() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            """
+            return ctx.extension_metadata(
+                root_module_direct_deps = ["dep1"],
+                root_module_direct_dev_deps = {"two": "{name}dep1"},
+            )
+            """);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "in root_module_direct_dev_deps: extension name 'dep1' is also in root_module_direct_deps");
+  }
+
+  @Test
+  public void extensionMetadata_unknownPlaceholder() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            """
+            return ctx.extension_metadata(
+                root_module_direct_deps = {"one": "dep{unknown}"},
+                root_module_direct_dev_deps = [],
+            )
+            """);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent("in root_module_direct_deps: invalid extension name 'dep{unknown}'");
+  }
+
+  @Test
+  public void extensionMetadata_invalidExpansion() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            """
+            return ctx.extension_metadata(
+                root_module_direct_deps = {"one": "{name}_dep1"},
+                root_module_direct_dev_deps = [],
+            )
+            """);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "in root_module_direct_deps: invalid expansion of '{name}_dep1' with root module name ''"
+            + " and version ''");
+  }
+
+  @Test
+  public void extensionMetadata_dictValueNotGeneratedByExtension() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps={'my_dep':'nonexistent'},root_module_direct_dev_deps={})");
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "root_module_direct_deps contained the following repositories not generated by the"
+            + " extension: nonexistent");
+  }
+
+  @Test
+  public void extensionMetadata_dictNonIdentifierLocalName() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps={'my-dep':'dep1'},root_module_direct_dev_deps={})");
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "in root_module_direct_deps: module-local name 'my-dep' must be a valid Starlark"
+            + " identifier that is not a keyword, since it differs from the extension name"
+            + " 'dep1'");
+  }
+
+  @Test
+  public void extensionMetadata_dictDottedLocalName() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps={},root_module_direct_dev_deps={'foo.2':'dep1'})");
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "in root_module_direct_dev_deps: module-local name 'foo.2' must be a valid Starlark"
+            + " identifier that is not a keyword, since it differs from the extension name"
+            + " 'dep1'");
+  }
+
+  @Test
+  public void extensionMetadata_dictKeywordLocalName() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps={'for':'dep1'},root_module_direct_dev_deps={})");
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent(
+        "in root_module_direct_deps: module-local name 'for' must be a valid Starlark identifier"
+            + " that is not a keyword, since it differs from the extension name 'dep1'");
+  }
+
+  @Test
+  public void extensionMetadata_allAndEmptyDict() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps='all',root_module_direct_dev_deps={})");
+
+    assertThat(result.hasError()).isFalse();
+  }
+
+  @Test
+  public void extensionMetadata_allDevAndEmptyDict() throws Exception {
+    var result =
+        evaluateSimpleModuleExtension(
+            "return"
+                + " ctx.extension_metadata(root_module_direct_deps={},root_module_direct_dev_deps='all')",
+            /* devDependency= */ true);
+
+    assertThat(result.hasError()).isFalse();
   }
 
   @Test
@@ -2967,6 +3205,143 @@ public class ModuleExtensionResolutionTest extends BuildViewTestCase {
     assertThat(result.get(skyKey).getModule().getGlobal("ext3_data")).isEqualTo("ext3: True");
   }
 
+  private static final String DESCRIBE_ROOT_AND_DEFINING_MODULE =
+      """
+      def _describe(mod):
+        if mod == None:
+          return 'None'
+        return mod.name + '@' + mod.version + (' (root)' if mod.is_root else '')
+      def _describe_ctx(ctx):
+        return ('root=' + _describe(ctx.root_module)
+                + ' defining=' + _describe(ctx.defining_module))
+      """;
+
+  @Test
+  public void rootModuleAndDefiningModule() throws Exception {
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        "module(name='root',version='1.0')",
+        // Use a different apparent name to check that the defining module is identified by its
+        // repository rather than by the name it's referenced under.
+        "bazel_dep(name='ext',version='1.0',repo_name='my_ext')",
+        "bazel_dep(name='foo',version='1.0')",
+        "ext = use_extension('@my_ext//:defs.bzl','ext')",
+        "use_repo(ext,'ext_repo')");
+    scratch.overwriteFile("BUILD");
+    scratch.file("data.bzl", "load('@ext_repo//:data.bzl', ext_data='data')", "data=ext_data");
+
+    registry.addModule(
+        createModuleKey("foo", "1.0"),
+        "module(name='foo',version='1.0')",
+        "bazel_dep(name='ext',version='1.0')",
+        "ext = use_extension('@ext//:defs.bzl','ext')");
+    registry.addModule(
+        createModuleKey("ext", "1.0"),
+        "module(name='ext',version='1.0')",
+        "bazel_dep(name='data_repo',version='1.0')",
+        "ext = use_extension('//:defs.bzl','ext')");
+    scratch.file(moduleRoot.getRelative("ext+1.0/REPO.bazel").getPathString());
+    scratch.file(moduleRoot.getRelative("ext+1.0/BUILD").getPathString());
+    scratch.file(
+        moduleRoot.getRelative("ext+1.0/defs.bzl").getPathString(),
+        "load('@data_repo//:defs.bzl','data_repo')",
+        DESCRIBE_ROOT_AND_DEFINING_MODULE,
+        "def _ext_impl(ctx):",
+        "  data_str = _describe_ctx(ctx)",
+        "  data_str += ' root_is_first=' + str(ctx.root_module == ctx.modules[0])",
+        "  data_str += ' defining_in_modules=' + str(ctx.defining_module in ctx.modules)",
+        "  data_repo(name='ext_repo',data=data_str)",
+        "ext=module_extension(implementation=_ext_impl)");
+    invalidatePackages(false);
+
+    SkyKey skyKey = BzlLoadValue.keyForBuild(Label.parseCanonical("//:data.bzl"));
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(skyframeExecutor, skyKey, false, reporter);
+    if (result.hasError()) {
+      throw result.getError().getException();
+    }
+    assertThat(result.get(skyKey).getModule().getGlobal("data"))
+        .isEqualTo(
+            "root=root@1.0 (root) defining=ext@1.0 root_is_first=True defining_in_modules=True");
+  }
+
+  @Test
+  public void rootModuleAndDefiningModule_extensionDefinedInRootModule() throws Exception {
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        "module(name='root',version='1.0')",
+        "bazel_dep(name='data_repo',version='1.0')",
+        "ext = use_extension('//:defs.bzl','ext')",
+        "use_repo(ext,'ext_repo')");
+    scratch.overwriteFile("BUILD");
+    scratch.file("data.bzl", "load('@ext_repo//:data.bzl', ext_data='data')", "data=ext_data");
+    scratch.file(
+        "defs.bzl",
+        "load('@data_repo//:defs.bzl','data_repo')",
+        DESCRIBE_ROOT_AND_DEFINING_MODULE,
+        "def _ext_impl(ctx):",
+        "  data_repo(name='ext_repo',data=_describe_ctx(ctx))",
+        "ext=module_extension(implementation=_ext_impl)");
+    invalidatePackages(false);
+
+    SkyKey skyKey = BzlLoadValue.keyForBuild(Label.parseCanonical("//:data.bzl"));
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(skyframeExecutor, skyKey, false, reporter);
+    if (result.hasError()) {
+      throw result.getError().getException();
+    }
+    assertThat(result.get(skyKey).getModule().getGlobal("data"))
+        .isEqualTo("root=root@1.0 (root) defining=root@1.0 (root)");
+  }
+
+  @Test
+  public void rootModuleAndDefiningModule_notUsingExtension() throws Exception {
+    // The root module only uses the extension as a dev dependency, which is ignored below, and the
+    // defining module doesn't use its own extension.
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        "module(name='root',version='1.0')",
+        "bazel_dep(name='ext',version='1.0')",
+        "bazel_dep(name='bar',version='2.0')",
+        "ext = use_extension('@ext//:defs.bzl','ext',dev_dependency=True)",
+        "use_repo(ext,'ext_repo')");
+    scratch.overwriteFile("BUILD");
+
+    registry.addModule(
+        createModuleKey("bar", "2.0"),
+        "module(name='bar',version='2.0')",
+        "bazel_dep(name='ext',version='1.0')",
+        "ext = use_extension('@ext//:defs.bzl','ext')");
+    registry.addModule(
+        createModuleKey("ext", "1.0"),
+        "module(name='ext',version='1.0')",
+        "bazel_dep(name='data_repo',version='1.0')");
+    scratch.file(moduleRoot.getRelative("ext+1.0/REPO.bazel").getPathString());
+    scratch.file(moduleRoot.getRelative("ext+1.0/BUILD").getPathString());
+    scratch.file(
+        moduleRoot.getRelative("ext+1.0/defs.bzl").getPathString(),
+        "load('@data_repo//:defs.bzl','data_repo')",
+        DESCRIBE_ROOT_AND_DEFINING_MODULE,
+        "def _ext_impl(ctx):",
+        "  data_str = _describe_ctx(ctx)",
+        "  data_str += ' modules=' + ','.join([mod.name for mod in ctx.modules])",
+        "  data_repo(name='ext_repo',data=data_str)",
+        "ext=module_extension(implementation=_ext_impl)");
+    skyframeExecutor.injectExtraPrecomputedValues(
+        ImmutableList.of(PrecomputedValue.injected(ModuleFileFunction.IGNORE_DEV_DEPS, true)));
+    invalidatePackages(false);
+
+    SkyKey skyKey =
+        BzlLoadValue.keyForBuild(Label.parseCanonical("@@ext++ext+ext_repo//:data.bzl"));
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(skyframeExecutor, skyKey, false, reporter);
+    if (result.hasError()) {
+      throw result.getError().getException();
+    }
+    assertThat(result.get(skyKey).getModule().getGlobal("data"))
+        .isEqualTo("root=None defining=None modules=bar");
+  }
+
   @Test
   public void printAndFailOnTag() throws Exception {
     scratch.overwriteFile(
@@ -3373,6 +3748,203 @@ public class ModuleExtensionResolutionTest extends BuildViewTestCase {
             "@@+other_ext+other_bar//:target8",
             "@@+other_ext+other_foo//:foo",
             "@@+other_ext+other_bar//:bar")
+        .inOrder();
+  }
+
+  @Test
+  public void overrideRepo_mainRepoCannotBeImported(
+      @TestParameter boolean customRepoName,
+      @TestParameter boolean importFirst,
+      @TestParameter boolean devDependency)
+      throws Exception {
+    String repoName = customRepoName ? "app_self" : "app";
+    String importStatement = "use_repo(ext, alias = 'self')";
+    String overrideStatement = "override_repo(ext, self = '%s')".formatted(repoName);
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        customRepoName ? "module(name='app', repo_name='app_self')" : "module(name='app')",
+        "ext = use_extension('//:defs.bzl', 'ext', dev_dependency = %s)"
+            .formatted(devDependency ? "True" : "False"),
+        importFirst ? importStatement : overrideStatement,
+        importFirst ? overrideStatement : importStatement);
+    invalidatePackages(false);
+
+    reporter.removeHandler(failFastHandler);
+    EvaluationResult<RootModuleFileValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            skyframeExecutor, ModuleFileValue.KEY_FOR_ROOT_MODULE, false, reporter);
+
+    assertThat(result.hasError()).isTrue();
+    assertContainsEvent("Error in use_repo: Cannot import repo 'self' from module extension 'ext'");
+    assertContainsEvent("because it is overridden with the root module");
+    assertContainsEvent("Please refer to @%s directly.".formatted(repoName));
+  }
+
+  @Test
+  public void overrideRepo_mainRepoCanBeImportedByOtherModules() throws Exception {
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        """
+        module(name = "app", repo_name = "app_self")
+        bazel_dep(name = "ext", version = "1.0")
+        ext = use_extension("@ext//:defs.bzl", "ext")
+        override_repo(ext, self = "app_self")
+        """);
+    scratch.overwriteFile("BUILD");
+    scratch.file("data.bzl", "data = 'from the root module'");
+    registry.addModule(
+        createModuleKey("ext", "1.0"),
+        """
+        module(name = "ext", version = "1.0")
+        ext = use_extension("//:defs.bzl", "ext")
+        use_repo(ext, alias = "self")
+        """);
+    scratch.file(moduleRoot.getRelative("ext+1.0/REPO.bazel").getPathString());
+    scratch.file(moduleRoot.getRelative("ext+1.0/BUILD").getPathString());
+    scratch.file(
+        moduleRoot.getRelative("ext+1.0/data.bzl").getPathString(),
+        "load('@alias//:data.bzl', _data = 'data')",
+        "data = _data");
+    scratch.file(
+        moduleRoot.getRelative("ext+1.0/defs.bzl").getPathString(),
+        """
+        def _repo_impl(ctx):
+            fail("The overridden repository must not be fetched")
+        repo = repository_rule(implementation = _repo_impl)
+        def _ext_impl(ctx):
+            repo(name = "self")
+        ext = module_extension(implementation = _ext_impl)
+        """);
+    invalidatePackages(false);
+
+    SkyKey skyKey = BzlLoadValue.keyForBuild(Label.parseCanonical("@@ext+//:data.bzl"));
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(skyframeExecutor, skyKey, false, reporter);
+
+    assertThat(result.hasError()).isFalse();
+    assertThat(result.get(skyKey).getModule().getGlobal("data")).isEqualTo("from the root module");
+  }
+
+  @Test
+  public void overrideRepo_mainRepoIsExcludedFromTidyImports(
+      @TestParameter boolean allRepos, @TestParameter boolean devDependency) throws Exception {
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        "module(name='app', repo_name='app_self')",
+        "bazel_dep(name='data_repo', version='1.0')",
+        "ext = use_extension('//:defs.bzl', 'ext', dev_dependency = %s)"
+            .formatted(devDependency ? "True" : "False"),
+        "override_repo(ext, self = 'app_self', dep = 'data_repo')");
+    scratch.overwriteFile("BUILD");
+    String directDeps = allRepos ? "'all'" : "['self', 'dep']";
+    scratch.file(
+        "defs.bzl",
+        """
+        load('@data_repo//:defs.bzl', 'data_repo')
+        def _ext_impl(ctx):
+            data_repo(name = 'self')
+            data_repo(name = 'dep')
+            return ctx.extension_metadata(
+                root_module_direct_deps = %s,
+                root_module_direct_dev_deps = %s,
+            )
+        ext = module_extension(implementation = _ext_impl)
+        """
+            .formatted(devDependency ? "[]" : directDeps, devDependency ? directDeps : "[]"));
+    invalidatePackages(false);
+
+    SkyKey skyKey =
+        SingleExtensionValue.evalKey(
+            ModuleExtensionId.create(Label.parseCanonical("//:defs.bzl"), "ext", Optional.empty()));
+    EvaluationResult<SingleExtensionValue> result =
+        SkyframeExecutorTestUtils.evaluate(skyframeExecutor, skyKey, false, reporter);
+
+    assertThat(result.hasError()).isFalse();
+    assertThat(result.get(skyKey).fixup()).isPresent();
+    // Keep suggesting imports of overrides backed by other repositories.
+    assertThat(result.get(skyKey).fixup().get().moduleFilePathToBuildozerCommands())
+        .containsExactly(PathFragment.create("MODULE.bazel"), "use_repo_add ext dep");
+  }
+
+  @Test
+  public void overrideRepo_mainRepoIsExcludedFromTidyImportsWithMapping() throws Exception {
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        "module(name='app', repo_name='app_self')",
+        "bazel_dep(name='data_repo', version='1.0')",
+        "ext = use_extension('//:defs.bzl', 'ext')",
+        "override_repo(ext, self = 'app_self', dep = 'data_repo')");
+    scratch.overwriteFile("BUILD");
+    scratch.file(
+        "defs.bzl",
+        """
+        load('@data_repo//:defs.bzl', 'data_repo')
+        def _ext_impl(ctx):
+            data_repo(name = 'self')
+            data_repo(name = 'dep')
+            return ctx.extension_metadata(
+                root_module_direct_deps = {'my_self': 'self', 'my_dep': 'dep'},
+                root_module_direct_dev_deps = [],
+            )
+        ext = module_extension(implementation = _ext_impl)
+        """);
+    invalidatePackages(false);
+
+    SkyKey skyKey =
+        SingleExtensionValue.evalKey(
+            ModuleExtensionId.create(Label.parseCanonical("//:defs.bzl"), "ext", Optional.empty()));
+    EvaluationResult<SingleExtensionValue> result =
+        SkyframeExecutorTestUtils.evaluate(skyframeExecutor, skyKey, false, reporter);
+
+    assertThat(result.hasError()).isFalse();
+    assertThat(result.get(skyKey).fixup()).isPresent();
+    // Overrides are matched against the name exported by the extension, not the local name.
+    assertThat(result.get(skyKey).fixup().get().moduleFilePathToBuildozerCommands())
+        .containsExactly(PathFragment.create("MODULE.bazel"), "use_repo_add ext my_dep=dep");
+  }
+
+  @Test
+  public void extensionMetadata_dictMappingRemovesBeforeAdding() throws Exception {
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        """
+        ext = use_extension("//:defs.bzl", "ext")
+        use_repo(ext, my_dep = "old_dep")
+        """);
+    scratch.overwriteFile("BUILD");
+    scratch.file(
+        "defs.bzl",
+        """
+        def _repo_impl(ctx):
+            ctx.file("BUILD")
+        repo = repository_rule(implementation = _repo_impl)
+        def _ext_impl(ctx):
+            repo(name = "old_dep")
+            repo(name = "new_dep")
+            return ctx.extension_metadata(
+                root_module_direct_deps = {"my_dep": "new_dep"},
+                root_module_direct_dev_deps = [],
+            )
+        ext = module_extension(implementation = _ext_impl)
+        """);
+    invalidatePackages(false);
+
+    SkyKey skyKey =
+        SingleExtensionValue.evalKey(
+            ModuleExtensionId.create(Label.parseCanonical("//:defs.bzl"), "ext", Optional.empty()));
+    EvaluationResult<SingleExtensionValue> result =
+        SkyframeExecutorTestUtils.evaluate(skyframeExecutor, skyKey, false, reporter);
+
+    assertThat(result.hasError()).isFalse();
+    assertThat(result.get(skyKey).fixup()).isPresent();
+    // buildozer refuses to bind a local name that still refers to another repo, so the stale
+    // import has to be removed first.
+    assertThat(result.get(skyKey).fixup().get().moduleFilePathToBuildozerCommands())
+        .containsExactly(
+            PathFragment.create("MODULE.bazel"),
+            "use_repo_remove ext old_dep",
+            PathFragment.create("MODULE.bazel"),
+            "use_repo_add ext my_dep=new_dep")
         .inOrder();
   }
 

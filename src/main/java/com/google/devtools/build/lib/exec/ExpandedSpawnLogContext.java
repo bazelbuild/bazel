@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.exec;
 
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
@@ -107,9 +108,10 @@ public class ExpandedSpawnLogContext extends SpawnLogContext {
       DigestHashFunction digestHashFunction,
       XattrProvider xattrProvider,
       boolean shouldPublish,
-      Predicate<Spawn> logSpawnPredicate)
+      Predicate<Spawn> logSpawnPredicate,
+      boolean expandParamFiles)
       throws IOException {
-    super(logSpawnPredicate);
+    super(logSpawnPredicate, expandParamFiles);
     this.encoding = encoding;
     this.sorted = sorted;
     this.tempPath = tempPath;
@@ -166,7 +168,7 @@ public class ExpandedSpawnLogContext extends SpawnLogContext {
     }
     try (SilentCloseable c = Profiler.instance().profile("logSpawn")) {
       SpawnExec.Builder builder = SpawnExec.newBuilder();
-      builder.addAllCommandArgs(spawn.getArguments());
+      builder.addAllCommandArgs(getLoggedArguments(spawn));
       builder.addAllEnvironmentVariables(getEnvironmentVariables(spawn));
 
       ImmutableSet<? extends ActionInput> toolFiles = spawn.getToolFiles().toSet();
@@ -200,7 +202,7 @@ public class ExpandedSpawnLogContext extends SpawnLogContext {
                       && toolFiles.contains(treeFileArtifact.getParent()))
                   || toolRunfilesDirectories.stream().anyMatch(displayPath::startsWith);
 
-          Path contentPath = fileSystem.getPath(execRoot.getRelative(input.getExecPathString()));
+          Path contentPath = fileSystem.getPath(execRoot.getRelative(input.getExecPath()));
 
           if (isInputDirectory(input, inputMetadataProvider)) {
             listDirectoryContents(
@@ -246,7 +248,7 @@ public class ExpandedSpawnLogContext extends SpawnLogContext {
         builder.addAllListedOutputs(outputPaths);
         try {
           for (ActionInput output : spawn.getOutputFiles()) {
-            Path path = fileSystem.getPath(execRoot.getRelative(output.getExecPathString()));
+            Path path = fileSystem.getPath(execRoot.getRelative(output.getExecPath()));
             if (!output.isDirectory() && !output.isSymlink() && path.isFile()) {
               builder
                   .addActualOutputsBuilder()
@@ -306,6 +308,10 @@ public class ExpandedSpawnLogContext extends SpawnLogContext {
       }
 
       builder.setMetrics(getSpawnMetricsProto(result));
+
+      if (result.getExecutorHostName() != null) {
+        builder.setExecutorHostname(internalToUnicode(result.getExecutorHostName()));
+      }
 
       try (SilentCloseable c1 = Profiler.instance().profile("logSpawn/write")) {
         rawOutputStream.write(builder.build());

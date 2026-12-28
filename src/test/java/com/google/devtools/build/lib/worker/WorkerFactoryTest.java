@@ -58,6 +58,15 @@ public class WorkerFactoryTest {
     Path sandboxedWorkerPath = workerFactory.getSandboxedWorkerPath(workerKey, 1);
 
     assertThat(sandboxedWorkerPath.getBaseName()).isEqualTo("workspace");
+
+    WorkerKey multiplexWorkerKey =
+        createWorkerKey(/* mustBeSandboxed= */ true, /* multiplex= */ true);
+    Path multiplexSandboxedWorkerPath =
+        workerFactory.getMultiplexSandboxedWorkerPath(multiplexWorkerKey, 2);
+
+    assertThat(multiplexSandboxedWorkerPath)
+        .isEqualTo(
+            fs.getPath("/outputbase/bazel-workers/dummy-multiplex-worker-2-workdir/workspace"));
   }
 
   /** WorkerFactory should create correct worker type based on WorkerKey. */
@@ -135,6 +144,52 @@ public class WorkerFactoryTest {
     worker.getStatus().maybeUpdateStatus(Status.KILLED_DUE_TO_MEMORY_PRESSURE);
 
     assertThat(workerFactory.validateWorker(workerKey, worker)).isFalse();
+  }
+
+  @Test
+  public void workerKey_rejectsPathTraversalAndSeparators() {
+    for (String invalid : ImmutableList.of(".", "..", "a/b", "a\\b", "../evil")) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              new WorkerKey(
+                  /* args= */ ImmutableList.of(),
+                  /* env= */ ImmutableMap.of(),
+                  /* execRoot= */ fs.getPath("/outputbase/execroot/workspace"),
+                  /* mnemonic= */ invalid,
+                  /* workerFilesCombinedHash= */ HashCode.fromInt(0),
+                  /* workerFilesWithDigests= */ ImmutableSortedMap.of(),
+                  /* sandboxed= */ false,
+                  /* useInMemoryTracking= */ false,
+                  /* multiplex= */ false,
+                  /* cancellable= */ false,
+                  WorkerProtocolFormat.PROTO));
+    }
+  }
+
+  @Test
+  public void sandboxedWorkerPath_handlesRootExecRoot() {
+    Path workerBaseDir = fs.getPath("/outputbase/bazel-workers");
+    WorkerFactory workerFactory =
+        new WorkerFactory(workerBaseDir, Options.getDefaults(WorkerOptions.class));
+    WorkerKey rootExecRootKey =
+        new WorkerKey(
+            /* args= */ ImmutableList.of(),
+            /* env= */ ImmutableMap.of(),
+            /* execRoot= */ fs.getPath("/"),
+            /* mnemonic= */ "dummy",
+            /* workerFilesCombinedHash= */ HashCode.fromInt(0),
+            /* workerFilesWithDigests= */ ImmutableSortedMap.of(),
+            /* sandboxed= */ true,
+            /* useInMemoryTracking= */ false,
+            /* multiplex= */ false,
+            /* cancellable= */ false,
+            WorkerProtocolFormat.PROTO);
+
+    assertThat(workerFactory.getSandboxedWorkerPath(rootExecRootKey, 1))
+        .isEqualTo(fs.getPath("/outputbase/bazel-workers/worker-1-dummy"));
+    assertThat(workerFactory.getMultiplexSandboxedWorkerPath(rootExecRootKey, 2))
+        .isEqualTo(fs.getPath("/outputbase/bazel-workers/dummy-worker-2-workdir"));
   }
 
   protected WorkerKey createWorkerKey(boolean mustBeSandboxed, boolean multiplex, String... args) {

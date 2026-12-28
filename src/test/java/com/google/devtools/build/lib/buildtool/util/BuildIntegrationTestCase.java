@@ -69,6 +69,7 @@ import com.google.devtools.build.lib.buildtool.BuildRequestOptions.JobsConverter
 import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
@@ -95,7 +96,6 @@ import com.google.devtools.build.lib.pkgcache.PackageManager;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.BlazeServerStartupOptions;
-import com.google.devtools.build.lib.runtime.BlazeService;
 import com.google.devtools.build.lib.runtime.BlazeWorkspace;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.NoSpawnCacheModule;
@@ -128,15 +128,12 @@ import com.google.devtools.build.lib.standalone.StandaloneModule;
 import com.google.devtools.build.lib.testutil.MoreAsserts;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.testutil.TestFileOutErr;
-import com.google.devtools.build.lib.testutil.TestServices;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.CommandBuilder;
 import com.google.devtools.build.lib.util.CommandUtils;
-import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.LoggingUtil;
 import com.google.devtools.build.lib.util.OS;
-import com.google.devtools.build.lib.util.SerializedAbruptExitException;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.util.io.RecordingOutErr;
@@ -162,8 +159,6 @@ import com.google.errorprone.annotations.ForOverride;
 import com.google.errorprone.annotations.FormatMethod;
 import com.google.errorprone.annotations.Keep;
 import com.google.protobuf.ByteString;
-import com.google.protobuf.ExtensionRegistryLite;
-import com.google.protobuf.InvalidProtocolBufferException;
 import java.io.IOException;
 import java.lang.Thread.UncaughtExceptionHandler;
 import java.nio.file.Files;
@@ -364,35 +359,8 @@ public abstract class BuildIntegrationTestCase {
 
   protected void prepareRuntimeBuilder(BlazeRuntime.Builder builder) throws AbruptExitException {
     var startupOptions = builder.getStartupOptionsProvider();
-    var blazeServices = builder.getBlazeServices();
-    for (BlazeService blazeService : blazeServices) {
-      try {
-        blazeService.globalInit(startupOptions, blazeServices);
-      } catch (SerializedAbruptExitException e) {
-        try {
-          FailureDetail failureDetail =
-              FailureDetail.parseFrom(
-                  e.getSerializedFailureDetail(), ExtensionRegistryLite.getEmptyRegistry());
-          throw new AbruptExitException(DetailedExitCode.of(failureDetail), e);
-        } catch (InvalidProtocolBufferException ipbe) {
-          throw new AbruptExitException(
-              DetailedExitCode.of(
-                  FailureDetail.newBuilder()
-                      .setMessage(
-                          "Failed to parse FailureDetail from SerializedAbruptExitException: "
-                              + ipbe.getMessage())
-                      .setCommand(
-                          com.google.devtools.build.lib.server.FailureDetails.Command.newBuilder()
-                              .setCode(
-                                  com.google.devtools.build.lib.server.FailureDetails.Command.Code
-                                      .COMMAND_FAILURE_UNKNOWN))
-                      .build()),
-              ipbe);
-        }
-      }
-    }
     for (BlazeModule blazeModule : builder.getBlazeModules()) {
-      blazeModule.globalInit(startupOptions, blazeServices);
+      blazeModule.globalInit(startupOptions);
     }
   }
 
@@ -453,9 +421,11 @@ public abstract class BuildIntegrationTestCase {
       bestEffortDeleteTreesBelow(
           testRoot,
           filename -> {
-            // Bazel runtime still holds the file handle of windows_jni.dll or libzstd-jni-xxxx.dll
-            // making it impossible to delete on Windows.
-            if (filename.equals("windows_jni.dll")) {
+            // Bazel runtime still holds the file handle of windows_jni.dll, rust_ffi.dll,
+            // rust_test_ffi.dll, or libzstd-jni-xxxx.dll making it impossible to delete on Windows.
+            if (filename.equals("windows_jni.dll")
+                || filename.equals("rust_ffi.dll")
+                || filename.equals("rust_test_ffi.dll")) {
               return true;
             }
             if (filename.startsWith("libzstd-jni") && filename.endsWith(".dll")) {
@@ -544,7 +514,7 @@ public abstract class BuildIntegrationTestCase {
    * that may not have been initialized yet.
    */
   protected PathFragment getDesiredWorkspaceRelative() {
-    return PathFragment.create(TestConstants.WORKSPACE_NAME);
+    return PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME);
   }
 
   /**
@@ -655,9 +625,6 @@ public abstract class BuildIntegrationTestCase {
             .addBlazeModule(connectivityModule)
             .addBlazeModule(new SkymeldModule())
             .addBlazeModule(new CredentialModule());
-    for (BlazeService service : TestServices.BLAZE_SERVICES) {
-      builder.addBlazeService(service);
-    }
     getSpawnModules().forEach(builder::addBlazeModule);
     builder
         .addBlazeModule(getBuildInfoModule())
@@ -711,10 +678,7 @@ public abstract class BuildIntegrationTestCase {
         "--noshow_progress",
 
         // Don't use ijars, because we don't have the executable in these tests
-        "--nouse_ijars",
-
-        // Disable system network usage collection so we don't need the SystemNetworkStatsService.
-        "--noexperimental_collect_system_network_usage");
+        "--nouse_ijars");
 
     runtimeWrapper.addOptions("--experimental_extended_sanity_checks");
     runtimeWrapper.addOptions(TestConstants.PRODUCT_SPECIFIC_FLAGS);
@@ -734,7 +698,7 @@ public abstract class BuildIntegrationTestCase {
     // one for the actual host OS. macOS shares Linux's shell path, but Windows needs a different
     // one.
     if (OS.getCurrent() == OS.WINDOWS) {
-      runtimeWrapper.addOptions("--shell_executable=c:/msys64/usr/bin/bash.exe");
+      runtimeWrapper.addOptions("--shell_executable=C:/msys64/usr/bin/bash.exe");
     }
   }
 
@@ -1127,13 +1091,13 @@ public abstract class BuildIntegrationTestCase {
   }
 
   protected void assertContents(String expectedContents, Path path) throws Exception {
-    String actualContents = new String(FileSystemUtils.readContentAsLatin1(path));
+    String actualContents = FileSystemUtils.readContentAsLatin1(path);
     // .indent(0) doesn't change the indentation, but normalizes all OS-specific endings.
     assertThat(actualContents.indent(0).trim()).isEqualTo(expectedContents);
   }
 
   protected String readContentAsLatin1String(Artifact artifact) throws IOException {
-    return new String(FileSystemUtils.readContentAsLatin1(artifact.getPath()));
+    return FileSystemUtils.readContentAsLatin1(artifact.getPath());
   }
 
   protected ByteString readContentAsByteArray(Artifact artifact) throws IOException {
@@ -1143,7 +1107,7 @@ public abstract class BuildIntegrationTestCase {
   protected String readInlineOutput(Artifact output) throws IOException, InterruptedException {
     FileArtifactValue metadata = getOutputMetadata(output);
     assertThat(metadata.isInline()).isTrue();
-    return new String(FileSystemUtils.readContentAsLatin1(metadata.getInputStream()));
+    return FileSystemUtils.readContentAsLatin1(metadata.getInputStream());
   }
 
   protected FileArtifactValue getOutputMetadata(Artifact output) throws InterruptedException {
@@ -1453,7 +1417,7 @@ public abstract class BuildIntegrationTestCase {
                 Runfiles.preload()
                     .withSourceRepository("")
                     .rlocation(
-                        TestConstants.WORKSPACE_NAME
+                        LabelConstants.MAIN_REPO_DIR_NAME
                             + "/"
                             + TestConstants.PROJECT_SCL_DEFINITION_PATH))));
     if (alsoWriteBuildFile) {

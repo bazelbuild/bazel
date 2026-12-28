@@ -25,6 +25,7 @@ import com.google.devtools.build.lib.query2.engine.QueryEnvironment.TargetAccess
 import com.google.devtools.build.lib.query2.query.output.GraphOutputWriter;
 import com.google.devtools.build.lib.query2.query.output.GraphOutputWriter.NodeReader;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Comparator;
 
@@ -98,7 +99,8 @@ class GraphOutputFormatterCallback extends CqueryThreadsafeCallback {
   }
 
   @Override
-  public void processOutput(Iterable<CqueryNode> partialResult) throws InterruptedException {
+  public void processOutput(Iterable<CqueryNode> partialResult)
+      throws IOException, InterruptedException {
     // Transform the cquery-backed graph into a Digraph to make it suitable for GraphOutputWriter.
     // Note that this involves an extra iteration over the entire query result subgraph. We could
     // conceptually merge transformation and output writing into the same iteration if needed.

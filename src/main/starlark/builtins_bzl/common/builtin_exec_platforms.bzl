@@ -30,11 +30,12 @@ type _Fragment = struct[{
     "custom_logic": _FragmentCustomLogic,
 }]
 
-type _Fragments = dict[str, _Fragment]
+# Read-only view of a fragments map.
+type _Fragments = Mapping[str, _Fragment]
 
 # The fragments that make up Bazel's exec transition. The fragment() calls in
 # this file fill out this map.
-bazel_fragments: _Fragments = {}
+bazel_fragments: dict[str, _Fragment] = {}
 
 def fragment(
         propagate: list[str] = [],
@@ -102,7 +103,8 @@ def _get_inputs_and_outputs(fragments: _Fragments) -> struct[{"inputs": list[str
     """
     inputs = []
     outputs = ["//command_line_option:experimental_action_listener"]
-    for fragment in fragments.values():
+    for name in fragments:
+        fragment = fragments[name]
         inputs.extend(fragment.inputs)
         outputs.extend(fragment.outputs)
     return struct(inputs = inputs, outputs = outputs)
@@ -118,7 +120,8 @@ def _exec_transition_impl(fragments: _Fragments) -> _ExecTransitionImpl:
     # buildifier: disable=unused-variable
     def _impl(settings: dict[str, Any], attr: struct) -> dict[str, Any]:
         ans: dict[str, Any] = {}
-        for fragment in fragments.values():
+        for name in fragments:
+            fragment = fragments[name]
             for option in fragment.propagate:
                 ans[option] = settings[option]
             ans.update(fragment.custom_logic(settings))
@@ -220,6 +223,8 @@ bazel_fragments["CoreOptions"] = fragment(
         "//command_line_option:incompatible_merge_genfiles_directory",
         "//command_line_option:host_cpu",
         "//command_line_option:include_config_fragments_provider",
+        "//command_line_option:trim_configured_targets",
+        "//command_line_option:trim_configured_targets_exempt_rules",
         "//command_line_option:experimental_debug_selects_always_succeed",
         "//command_line_option:incompatible_check_testonly_for_output_files",
         "//command_line_option:incompatible_auto_exec_groups",
@@ -240,6 +245,7 @@ bazel_fragments["CoreOptions"] = fragment(
         "//command_line_option:experimental_exec_config",
         "//command_line_option:experimental_exclude_defines_from_exec_config",
         "//command_line_option:incompatible_exclude_starlark_flags_from_exec_config",
+        "//command_line_option:incompatible_read_aliased_transition_inputs",
         "//command_line_option:experimental_propagate_custom_flag",
         "//command_line_option:allow_analysis_failures",
         "//command_line_option:experimental_collect_code_coverage_for_generated_files",
@@ -351,6 +357,7 @@ bazel_fragments["JavaOptions"] = fragment(
         "//command_line_option:tool_java_language_version",
         "//command_line_option:experimental_turbine_annotation_processing",
         "//command_line_option:experimental_turbine_cpu_reservation",
+        "//command_line_option:experimental_turbine_output_root_relative_path",
         "//command_line_option:incompatible_disallow_java_import_exports",
         "//command_line_option:experimental_enable_jspecify",
         "//command_line_option:experimental_run_android_lint_on_java_rules",

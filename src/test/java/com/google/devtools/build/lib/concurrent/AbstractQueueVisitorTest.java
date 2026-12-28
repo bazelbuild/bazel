@@ -23,6 +23,7 @@ import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.concurrent.AbstractQueueVisitor.ExceptionHandlingMode;
 import com.google.devtools.build.lib.concurrent.AbstractQueueVisitor.ExecutorOwnership;
 import com.google.devtools.build.lib.concurrent.ErrorClassifier.ErrorClassification;
+import com.google.devtools.build.lib.concurrent.QuiescingTask.PriorityTier;
 import com.google.devtools.build.lib.testutil.TestThread;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import java.util.ArrayList;
@@ -97,6 +98,71 @@ public class AbstractQueueVisitorTest {
     assertThrows(
         InterruptedException.class, () -> counter.awaitQuiescence(/*interruptWorkers=*/ true));
     assertThat(future.isCancelled()).isTrue();
+  }
+
+  /**
+   * Regression test for a hang on a fail-fast abort: a task that is still running after {@link
+   * AbstractQueueVisitor#awaitQuiescence} has cancelled all outstanding futures registers another
+   * future that nothing would ever complete. That future must be cancelled too, or {@code
+   * awaitQuiescence} never returns.
+   */
+  @Test
+  public void externalDepRegisteredAfterFutureCancellationOnCriticalError() throws Exception {
+    ThreadPoolExecutor executor =
+        new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<Runnable>());
+    AbstractQueueVisitor visitor =
+        new AbstractQueueVisitor(
+            executor,
+            ExecutorOwnership.PRIVATE,
+            ExceptionHandlingMode.FAIL_FAST,
+            new ErrorClassifier() {
+              @Override
+              protected ErrorClassification classifyException(Exception e) {
+                return ErrorClassification.CRITICAL;
+              }
+            });
+
+    // A future that is outstanding when the critical error happens. It is cancelled by the sweep in
+    // awaitQuiescence, which tells us that the sweep has started.
+    SettableFuture<Object> earlyFuture = SettableFuture.create();
+    CountDownLatch sweepStarted = new CountDownLatch(1);
+    earlyFuture.addListener(sweepStarted::countDown, Runnable::run);
+    visitor.dependOnFuture(earlyFuture);
+
+    // A task that only registers its future after the sweep, like a Skyframe node that is still
+    // evaluating when another node fails. Nothing completes this future.
+    SettableFuture<Object> lateFuture = SettableFuture.create();
+    CountDownLatch taskStarted = new CountDownLatch(1);
+    visitor.execute(() -> {
+      taskStarted.countDown();
+      Uninterruptibles.awaitUninterruptibly(sweepStarted);
+      try {
+        visitor.dependOnFuture(lateFuture);
+      } catch (InterruptedException e) {
+        throw new IllegalStateException(e);
+      }
+    });
+    taskStarted.await();
+    visitor.execute(throwingRunnable());
+
+    AtomicBoolean threw = new AtomicBoolean(false);
+    TestThread awaitThread =
+        new TestThread(() -> {
+          RuntimeException e =
+              assertThrows(
+                  RuntimeException.class,
+                  () -> visitor.awaitQuiescence(/* interruptWorkers= */ true));
+          assertThat(e).isSameInstanceAs(THROWABLE);
+          threw.set(true);
+        });
+    awaitThread.start();
+    // Without the fix, awaitQuiescence waits forever for lateFuture.
+    awaitThread.joinAndAssertState(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+
+    assertThat(threw.get()).isTrue();
+    assertThat(earlyFuture.isCancelled()).isTrue();
+    assertThat(lateFuture.isCancelled()).isTrue();
+    assertThat(visitor.getTaskCount()).isEqualTo(0);
   }
 
   @Test
@@ -634,6 +700,90 @@ public class AbstractQueueVisitorTest {
     ConcreteQueueVisitor(ThreadPoolExecutor executor, ExceptionHandlingMode exceptionHandlingMode) {
       super(executor, ExecutorOwnership.SHARED, exceptionHandlingMode, ErrorClassifier.DEFAULT);
     }
+  }
+
+  @Test
+  public void priorityExecutorServiceOrdersTasksByPriority() throws Exception {
+    AbstractQueueVisitor defaultVisitor =
+        AbstractQueueVisitor.create(
+            /* name= */ "DefaultQueueTest", /* parallelism= */ 1, ErrorClassifier.DEFAULT);
+    assertThat(defaultVisitor.ordersTasksByPriority()).isFalse();
+    defaultVisitor.awaitQuiescence(/* interruptWorkers= */ false);
+
+    AbstractQueueVisitor visitor =
+        AbstractQueueVisitor.createWithExecutorService(
+            AbstractQueueVisitor.createPriorityExecutorService(
+                /* parallelism= */ 1, /* poolName= */ "PriorityQueueTest"),
+            ExceptionHandlingMode.FAIL_FAST,
+            ErrorClassifier.DEFAULT);
+    assertThat(visitor.ordersTasksByPriority()).isTrue();
+    CountDownLatch blockerStarted = new CountDownLatch(1);
+    CountDownLatch releaseBlocker = new CountDownLatch(1);
+    List<String> executionOrder = Collections.synchronizedList(new ArrayList<>());
+
+    visitor.execute(
+        () -> {
+          blockerStarted.countDown();
+          Uninterruptibles.awaitUninterruptibly(releaseBlocker);
+        });
+    assertThat(blockerStarted.await(TestUtils.WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+
+    final class PrioritizedTask extends QuiescingTask {
+      private final PriorityTier tier;
+      private final int depth;
+      private final Runnable delegate;
+
+      PrioritizedTask(PriorityTier tier, int depth, Runnable delegate) {
+        super(visitor);
+        this.tier = tier;
+        this.depth = depth;
+        this.delegate = delegate;
+      }
+
+      @Override
+      public PriorityTier priorityTier() {
+        return tier;
+      }
+
+      @Override
+      public int priorityDepth() {
+        return depth;
+      }
+
+      @Override
+      public void runCore() {
+        delegate.run();
+      }
+    }
+
+    visitor.execute(
+        new QuiescingTask(visitor) {
+          @Override
+          public void runCore() {
+            executionOrder.add("default_task");
+          }
+        });
+    visitor.execute(
+        new PrioritizedTask(
+            PriorityTier.DEPTH_ORDERED, /* depth= */ 1, () -> executionOrder.add("depth_1")));
+    visitor.execute(
+        new PrioritizedTask(
+            PriorityTier.IN_PROGRESS, /* depth= */ 0, () -> executionOrder.add("in_progress")));
+    visitor.execute(() -> executionOrder.add("raw_runnable"));
+    visitor.execute(
+        new PrioritizedTask(
+            PriorityTier.DEPTH_ORDERED, /* depth= */ 5, () -> executionOrder.add("depth_5")));
+    visitor.execute(
+        new PrioritizedTask(
+            PriorityTier.DEPTH_ORDERED, /* depth= */ 3, () -> executionOrder.add("depth_3")));
+
+    releaseBlocker.countDown();
+    visitor.awaitQuiescence(/* interruptWorkers= */ false);
+
+    assertThat(executionOrder.subList(0, 2)).containsExactly("in_progress", "raw_runnable");
+    assertThat(executionOrder.subList(2, 6))
+        .containsExactly("depth_5", "depth_3", "depth_1", "default_task")
+        .inOrder();
   }
 
   private static AbstractQueueVisitor createQueueVisitorWithConstantErrorClassification(

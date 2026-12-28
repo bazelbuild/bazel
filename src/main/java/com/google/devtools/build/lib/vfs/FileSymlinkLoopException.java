@@ -22,6 +22,10 @@ public final class FileSymlinkLoopException extends FileSymlinkException {
     super(message);
   }
 
+  public FileSymlinkLoopException(String message, Throwable cause) {
+    super(message, cause);
+  }
+
   @Override
   public String getUserFriendlyMessage() {
     return getMessage();

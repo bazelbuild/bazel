@@ -32,6 +32,7 @@
 #include "src/main/cpp/util/path_platform.h"
 #include "src/main/cpp/util/strings.h"
 #include "src/main/native/windows/process.h"
+#include "src/main/native/windows/util.h"
 #include "src/tools/launcher/util/data_parser.h"
 #include "src/tools/launcher/util/launcher_util.h"
 
@@ -149,14 +150,14 @@ void BinaryLauncherBase::ParseManifestFile(ManifestFileMap* manifest_file_map,
   ifstream manifest_file(AsAbsoluteWindowsPath(manifest_path.c_str()).c_str());
 
   if (!manifest_file) {
-    die(L"Couldn't open MANIFEST file: %s", manifest_path.c_str());
+    die(L"Couldn't open MANIFEST file: %ls", manifest_path.c_str());
   }
 
   string line;
   while (getline(manifest_file, line)) {
     size_t space_pos = line.find_first_of(' ');
     if (space_pos == string::npos) {
-      die(L"Wrong MANIFEST format at line: %s", line.c_str());
+      die(L"Wrong MANIFEST format at line: %hs", line.c_str());
     }
     wstring wline = blaze_util::CstringToWstring(line);
     wstring key = wline.substr(0, space_pos);
@@ -190,7 +191,7 @@ wstring BinaryLauncherBase::Rlocation(wstring path,
 
   auto entry = manifest_file_map.find(path);
   if (entry == manifest_file_map.end()) {
-    die(L"Rlocation failed on %s, path doesn't exist in MANIFEST file %s",
+    die(L"Rlocation failed on %ls, path doesn't exist in MANIFEST file %ls",
         path.c_str(), manifest_file.c_str());
   }
   return entry->second;
@@ -227,7 +228,7 @@ void BinaryLauncherBase::CreateCommandLine(
 
   wstring cmdline_str = cmdline.str();
   if (cmdline_str.size() >= MAX_CMDLINE_LENGTH) {
-    die(L"Command line too long: %s", cmdline_str.c_str());
+    die(L"Command line too long: %ls", cmdline_str.c_str());
   }
 
   // Copy command line into a mutable buffer.
@@ -243,9 +244,9 @@ bool BinaryLauncherBase::PrintLauncherCommandLine(
     has_print_cmd_flag |= (arg == L"--print_launcher_command");
   }
   if (has_print_cmd_flag) {
-    wprintf(L"%s\n", executable.c_str());
+    wprintf(L"%ls\n", executable.c_str());
     for (const auto& arg : arguments) {
-      wprintf(L"%s\n", arg.c_str());
+      wprintf(L"%ls\n", arg.c_str());
     }
   }
   return has_print_cmd_flag;
@@ -272,13 +273,41 @@ ExitCode BinaryLauncherBase::LaunchProcess(const wstring& executable,
     SetEnv(L"RUNFILES_MANIFEST_ONLY", L"1");
     SetEnv(L"RUNFILES_MANIFEST_FILE", manifest_file);
   }
+
+  wstring launch_exe = executable;
+  if (launch_exe.size() >= 2 && launch_exe.front() == L'"' &&
+      launch_exe.back() == L'"') {
+    launch_exe = launch_exe.substr(1, launch_exe.size() - 2);
+  }
+  wstring cmdline_exe = launch_exe;
+  if (launch_exe.find_first_of(L"/\\") != wstring::npos) {
+    wstring normalized;
+    string unused_error;
+    if (blaze_util::AsWindowsPath(launch_exe, &normalized, &unused_error)) {
+      launch_exe = blaze_util::RemoveUncPrefixMaybe(normalized.c_str());
+    }
+  }
+
+  wstring quoted_exe;
+  wstring extended_exe;
+  if (bazel::windows::AsExecutablePathForCreateProcess(launch_exe, &quoted_exe,
+                                                       &extended_exe)
+          .empty() &&
+      quoted_exe.size() >= 2 && quoted_exe.front() == L'"' &&
+      quoted_exe.back() == L'"') {
+    cmdline_exe = quoted_exe.substr(1, quoted_exe.size() - 2);
+  } else {
+    extended_exe.clear();
+  }
+
   CmdLine cmdline;
-  CreateCommandLine(&cmdline, executable, escaped_arguments);
+  CreateCommandLine(&cmdline, cmdline_exe, escaped_arguments);
   PROCESS_INFORMATION processInfo = {0};
   STARTUPINFOW startupInfo = {0};
   startupInfo.cb = sizeof(startupInfo);
   BOOL ok = CreateProcessW(
-      /* lpApplicationName */ nullptr,
+      /* lpApplicationName */ extended_exe.empty() ? nullptr
+                                                   : extended_exe.c_str(),
       /* lpCommandLine */ cmdline.cmdline,
       /* lpProcessAttributes */ nullptr,
       /* lpThreadAttributes */ nullptr,
@@ -291,7 +320,7 @@ ExitCode BinaryLauncherBase::LaunchProcess(const wstring& executable,
       /* lpStartupInfo */ &startupInfo,
       /* lpProcessInformation */ &processInfo);
   if (!ok) {
-    PrintError(L"Cannot launch process: %s\nReason: %hs", cmdline.cmdline,
+    PrintError(L"Cannot launch process: %ls\nReason: %hs", cmdline.cmdline,
                GetLastErrorString().c_str());
     return GetLastError();
   }

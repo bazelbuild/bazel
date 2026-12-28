@@ -93,7 +93,7 @@ import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
  *           of {@link RuleContext}. Each artifact thus created must have a generating action.
  *       <li>A set of {@link com.google.devtools.build.lib.analysis.TransitiveInfoProvider}s that
  *           are passed on to direct dependencies. These must be registered using {@link
- *           com.google.devtools.build.lib.analysis.RuleConfiguredTargetBuilder#add( Class,
+ *           com.google.devtools.build.lib.analysis.RuleConfiguredTargetBuilder#addProvider(Class,
  *           com.google.devtools.build.lib.analysis.TransitiveInfoProvider)}
  *     </ul>
  *

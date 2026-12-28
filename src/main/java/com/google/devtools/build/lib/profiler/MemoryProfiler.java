@@ -20,6 +20,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Splitter;
 import com.google.devtools.build.lib.bugreport.BugReporter;
+import com.google.devtools.build.lib.skymetal.SkymetalMemory;
 import com.google.devtools.build.lib.util.HeapOffsetHelper;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.common.options.OptionsParsingException;
@@ -61,6 +62,7 @@ public final class MemoryProfiler {
   private PrintStream memoryProfile;
   private ProfilePhase currentPhase;
   private long heapUsedMemoryAtFinish;
+  private long rustHeapUsedMemoryAtFinish;
   @Nullable private MemoryProfileStableHeapParameters memoryProfileStableHeapParameters;
   private Pattern internalJvmObjectPattern;
 
@@ -93,6 +95,7 @@ public final class MemoryProfiler {
     this.memoryProfile = (out == null) ? null : new PrintStream(out);
     this.currentPhase = ProfilePhase.INIT;
     heapUsedMemoryAtFinish = 0;
+    rustHeapUsedMemoryAtFinish = 0;
   }
 
   public synchronized void stop() {
@@ -101,11 +104,16 @@ public final class MemoryProfiler {
       memoryProfile = null;
     }
     heapUsedMemoryAtFinish = 0;
+    rustHeapUsedMemoryAtFinish = 0;
     quiescenceAwaiter = QuiescenceAwaiter.NO_OP;
   }
 
   public synchronized long getHeapUsedMemoryAtFinish() {
     return heapUsedMemoryAtFinish;
+  }
+
+  public synchronized long getRustHeapUsedMemoryAtFinish() {
+    return rustHeapUsedMemoryAtFinish;
   }
 
   public synchronized void markPhase(ProfilePhase nextPhase) throws InterruptedException {
@@ -117,18 +125,22 @@ public final class MemoryProfiler {
         quiescenceAwaiter = QuiescenceAwaiter.NO_OP;
       }
       MemoryMXBean bean = ManagementFactory.getMemoryMXBean();
+      PostGcHeapSampler postGcHeapSampler =
+          nextPhase == ProfilePhase.FINISH
+              ? () ->
+                  HeapOffsetHelper.getUsedHeapBytesAfterGc(
+                      internalJvmObjectPattern, BugReporter.defaultInstance())
+              : null;
       HeapAndNonHeap memoryUsages =
           prepareBeanAndGetLocalMinUsage(
-              nextPhase, bean, (duration) -> Thread.sleep(duration.toMillis()));
+              nextPhase, bean, duration -> Thread.sleep(duration.toMillis()), postGcHeapSampler);
       String name = currentPhase.description;
       MemoryUsage memoryUsage = memoryUsages.heap();
       var usedMemory = memoryUsage.getUsed();
-      // TODO: b/406807983 - Remove the subtraction of FillerArray once we figure out an alternative
+      long rustUsedMemory = SkymetalMemory.getUsedBytes();
       if (nextPhase == ProfilePhase.FINISH) {
-        usedMemory -=
-            HeapOffsetHelper.getSizeOfFillerArrayOnHeap(
-                internalJvmObjectPattern, BugReporter.defaultInstance());
         heapUsedMemoryAtFinish = usedMemory;
+        rustHeapUsedMemoryAtFinish = rustUsedMemory;
       }
       memoryProfile.println(name + ":heap:init:" + memoryUsage.getInit());
       memoryProfile.println(name + ":heap:used:" + usedMemory);
@@ -140,6 +152,8 @@ public final class MemoryProfiler {
       memoryProfile.println(name + ":non-heap:used:" + memoryUsage.getUsed());
       memoryProfile.println(name + ":non-heap:commited:" + memoryUsage.getCommitted());
       memoryProfile.println(name + ":non-heap:max:" + memoryUsage.getMax());
+
+      memoryProfile.println(name + ":rust-heap:used:" + rustUsedMemory);
       currentPhase = nextPhase;
     }
   }
@@ -147,8 +161,17 @@ public final class MemoryProfiler {
   @VisibleForTesting
   synchronized HeapAndNonHeap prepareBeanAndGetLocalMinUsage(
       ProfilePhase nextPhase, MemoryMXBean bean, Sleeper sleeper) throws InterruptedException {
-    bean.gc();
-    MemoryUsage minHeapUsed = bean.getHeapMemoryUsage();
+    return prepareBeanAndGetLocalMinUsage(nextPhase, bean, sleeper, /* postGcHeapSampler= */ null);
+  }
+
+  @VisibleForTesting
+  synchronized HeapAndNonHeap prepareBeanAndGetLocalMinUsage(
+      ProfilePhase nextPhase,
+      MemoryMXBean bean,
+      Sleeper sleeper,
+      @Nullable PostGcHeapSampler postGcHeapSampler)
+      throws InterruptedException {
+    MemoryUsage minHeapUsed = measureHeapAfterGc(bean, postGcHeapSampler);
     MemoryUsage minNonHeapUsed = bean.getNonHeapMemoryUsage();
 
     if (nextPhase == ProfilePhase.FINISH && memoryProfileStableHeapParameters != null) {
@@ -167,8 +190,7 @@ public final class MemoryProfiler {
           }
 
           sleeper.sleep(timeToSleepBetweenGcs);
-          bean.gc();
-          MemoryUsage currentHeapUsed = bean.getHeapMemoryUsage();
+          MemoryUsage currentHeapUsed = measureHeapAfterGc(bean, postGcHeapSampler);
           if (currentHeapUsed.getUsed() < minHeapUsed.getUsed()) {
             minHeapUsed = currentHeapUsed;
             minNonHeapUsed = bean.getNonHeapMemoryUsage();
@@ -177,6 +199,23 @@ public final class MemoryProfiler {
       }
     }
     return HeapAndNonHeap.create(minHeapUsed, minNonHeapUsed);
+  }
+
+  private static MemoryUsage measureHeapAfterGc(
+      MemoryMXBean bean, @Nullable PostGcHeapSampler postGcHeapSampler) {
+    if (postGcHeapSampler != null) {
+      long usedBytes = postGcHeapSampler.gcAndGetUsedHeapBytes();
+      if (usedBytes >= 0) {
+        SkymetalMemory.reclaimAfterExplicitGc(bean);
+        MemoryUsage raw = bean.getHeapMemoryUsage();
+        long committed = Math.max(raw.getCommitted(), usedBytes);
+        long max = raw.getMax() >= 0 ? Math.max(raw.getMax(), committed) : -1;
+        return new MemoryUsage(raw.getInit(), usedBytes, committed, max);
+      }
+    }
+    bean.gc();
+    SkymetalMemory.reclaimAfterExplicitGc(bean);
+    return bean.getHeapMemoryUsage();
   }
 
   /**
@@ -247,6 +286,17 @@ public final class MemoryProfiler {
   @VisibleForTesting
   interface Sleeper {
     void sleep(Duration duration) throws InterruptedException;
+  }
+
+  /**
+   * Triggers a full GC and returns post-GC used heap bytes minus filler bytes from the same GC
+   * cycle, or {@code -1} to fall back to {@link MemoryMXBean#gc()} and {@link
+   * MemoryMXBean#getHeapMemoryUsage()}.
+   */
+  @VisibleForTesting
+  @FunctionalInterface
+  interface PostGcHeapSampler {
+    long gcAndGetUsedHeapBytes();
   }
 
   @VisibleForTesting

@@ -19,9 +19,13 @@ import static com.google.devtools.build.lib.util.io.CommandExtensionReporter.NO_
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import build.bazel.remote.asset.v1.FetchBlobRequest;
+import build.bazel.remote.asset.v1.FetchBlobResponse;
+import build.bazel.remote.asset.v1.FetchGrpc.FetchImplBase;
 import build.bazel.remote.execution.v2.ActionCacheUpdateCapabilities;
 import build.bazel.remote.execution.v2.CacheCapabilities;
 import build.bazel.remote.execution.v2.CapabilitiesGrpc.CapabilitiesImplBase;
+import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.DigestFunction.Value;
 import build.bazel.remote.execution.v2.ExecutionCapabilities;
 import build.bazel.remote.execution.v2.GetCapabilitiesRequest;
@@ -33,27 +37,34 @@ import com.google.auth.Credentials;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.truth.extensions.proto.ProtoTruth;
+import com.google.devtools.build.lib.actions.ArtifactRoot;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
-import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
 import com.google.devtools.build.lib.authandtls.AuthAndTLSOptions;
+import com.google.devtools.build.lib.authandtls.StaticCredentials;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperEnvironment;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModule;
 import com.google.devtools.build.lib.authandtls.credentialhelper.GetCredentialsResponse;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
+import com.google.devtools.build.lib.buildtool.BuildRequest;
+import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.events.EventBusEventHandler;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.exec.BinTools;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
+import com.google.devtools.build.lib.exec.ExecutorBuilder;
+import com.google.devtools.build.lib.exec.ModuleActionContextRegistry;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
 import com.google.devtools.build.lib.remote.circuitbreaker.FailureCircuitBreaker;
 import com.google.devtools.build.lib.remote.disk.DiskCacheGarbageCollector.CollectionPolicy;
 import com.google.devtools.build.lib.remote.disk.DiskCacheGarbageCollectorIdleTask;
 import com.google.devtools.build.lib.remote.downloader.GrpcRemoteDownloader;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
-import com.google.devtools.build.lib.runtime.BlazeModule;
+import com.google.devtools.build.lib.runtime.BlazeCommand;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.BlazeServerStartupOptions;
 import com.google.devtools.build.lib.runtime.BlazeWorkspace;
@@ -65,11 +76,12 @@ import com.google.devtools.build.lib.runtime.CommandLinePathFactory;
 import com.google.devtools.build.lib.runtime.CommonCommandOptions;
 import com.google.devtools.build.lib.runtime.ConfigFlagDefinitions;
 import com.google.devtools.build.lib.runtime.commands.BuildCommand;
+import com.google.devtools.build.lib.runtime.commands.InfoCommand;
 import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.InvocationPolicy;
 import com.google.devtools.build.lib.testutil.Scratch;
-import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.AbruptExitException;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
@@ -83,6 +95,7 @@ import io.grpc.BindableService;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.ServerInterceptors;
+import io.grpc.Status;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
@@ -91,10 +104,12 @@ import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -104,10 +119,6 @@ import org.junit.runners.JUnit4;
 /** Tests for {@link RemoteModule}. */
 @RunWith(JUnit4.class)
 public final class RemoteModuleTest {
-  private static final String EXECUTION_SERVER_NAME = "execution-server";
-  private static final String CACHE_SERVER_NAME = "cache-server";
-  private static final String DOWNLOADER_SERVER_NAME = "downloader-server";
-  private static final String OUTPUT_SERVICE_SERVER_NAME = "output-service";
   private static final ServerCapabilities CACHE_ONLY_CAPS =
       ServerCapabilities.newBuilder()
           .setLowApiVersion(ApiVersion.low.toSemVer())
@@ -150,11 +161,44 @@ public final class RemoteModuleTest {
     void initialize(Scratch scratch) throws IOException;
   }
 
-  private static CommandEnvironment createTestCommandEnvironment(
-      RemoteModule remoteModule,
-      RemoteOptions remoteOptions,
-      WorkspaceInitializer workspaceInitializer)
+  private static BlazeWorkspace createTestWorkspace(
+      RemoteModule remoteModule, WorkspaceInitializer workspaceInitializer)
       throws IOException, AbruptExitException {
+    String productName = "bazel";
+    Scratch scratch = new Scratch(new InMemoryFileSystem(DigestHashFunction.SHA256));
+    ServerDirectories serverDirectories =
+        new ServerDirectories(
+            scratch.dir("install"), scratch.dir("output"), scratch.dir("user_root"));
+    Path workspacePath = scratch.dir("/workspace");
+    workspaceInitializer.initialize(scratch);
+
+    BlazeRuntime runtime =
+        new BlazeRuntime.Builder()
+            .setProductName(productName)
+            .setFileSystem(scratch.getFileSystem())
+            .setServerDirectories(serverDirectories)
+            .setStartupOptionsProvider(
+                OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build())
+            .addBlazeModule(new CredentialModule())
+            .addBlazeModule(remoteModule)
+            .addBlazeModule(new BlockWaitingModule())
+            .build();
+
+    BlazeDirectories directories =
+        new BlazeDirectories(serverDirectories, workspacePath, productName);
+    return runtime.initWorkspace(directories, BinTools.empty(directories));
+  }
+
+  private static CommandEnvironment initCommand(
+      BlazeWorkspace workspace, RemoteOptions remoteOptions) throws AbruptExitException {
+    return initCommand(workspace, remoteOptions, BuildCommand.class);
+  }
+
+  private static CommandEnvironment initCommand(
+      BlazeWorkspace workspace,
+      RemoteOptions remoteOptions,
+      Class<? extends BlazeCommand> commandClass)
+      throws AbruptExitException {
     CoreOptions coreOptions = Options.getDefaults(CoreOptions.class);
     CommonCommandOptions commonCommandOptions = Options.getDefaults(CommonCommandOptions.class);
     PackageOptions packageOptions = Options.getDefaults(PackageOptions.class);
@@ -174,38 +218,7 @@ public final class RemoteModuleTest {
     when(options.getOptions(ExecutionOptions.class)).thenReturn(executionOptions);
     when(options.getOptions(TestOptions.class)).thenReturn(testOptions);
 
-    String productName = "bazel";
-    Scratch scratch = new Scratch(new InMemoryFileSystem(DigestHashFunction.SHA256));
-    ServerDirectories serverDirectories =
-        new ServerDirectories(
-            scratch.dir("install"), scratch.dir("output"), scratch.dir("user_root"));
-    Path workspacePath = scratch.dir("/workspace");
-    workspaceInitializer.initialize(scratch);
-
-    BlazeRuntime runtime =
-        new BlazeRuntime.Builder()
-            .setProductName(productName)
-            .setFileSystem(scratch.getFileSystem())
-            .setServerDirectories(serverDirectories)
-            .setStartupOptionsProvider(
-                OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build())
-            .addBlazeService(new CompressionServiceImpl())
-            .addBlazeModule(new CredentialModule())
-            .addBlazeModule(remoteModule)
-            .addBlazeModule(new BlockWaitingModule())
-            .addBlazeModule(
-                new BlazeModule() {
-                  @Override
-                  public void initializeRuleClasses(ConfiguredRuleClassProvider.Builder builder) {
-                    builder.setRunfilesPrefix(TestConstants.WORKSPACE_NAME);
-                  }
-                })
-            .build();
-
-    BlazeDirectories directories =
-        new BlazeDirectories(serverDirectories, workspacePath, productName);
-    BlazeWorkspace workspace = runtime.initWorkspace(directories, BinTools.empty(directories));
-    Command command = BuildCommand.class.getAnnotation(Command.class);
+    Command command = commandClass.getAnnotation(Command.class);
     return workspace.initCommand(
         command,
         options,
@@ -255,11 +268,23 @@ public final class RemoteModuleTest {
         .build();
   }
 
+  private static String uniqueServerName(String prefix) {
+    return prefix + "-" + InProcessServerBuilder.generateName();
+  }
+
   private static RemoteOptions parseRemoteOptions(String... args) throws Exception {
     OptionsParser parser = OptionsParser.builder().optionsClasses(RemoteOptions.class).build();
     parser.parse(args);
     return parser.getOptions(RemoteOptions.class);
   }
+
+  // Each test case uses its own in-process server names. RemoteModule connects to its endpoints
+  // in the background and retries failed GetCapabilities calls. Such a retry can outlive its test
+  // case, and it must not reach a server that a later test case starts.
+  private final String executionServerName = uniqueServerName("execution-server");
+  private final String cacheServerName = uniqueServerName("cache-server");
+  private final String downloaderServerName = uniqueServerName("downloader-server");
+  private final String outputServiceServerName = uniqueServerName("output-service");
 
   private RemoteModule remoteModule;
   private RemoteOptions remoteOptions;
@@ -268,8 +293,8 @@ public final class RemoteModuleTest {
 
   @Before
   public void initialize() {
-    serviceConfigsByTarget = new HashMap<>();
-    createdChannels = new ArrayList<>();
+    serviceConfigsByTarget = Collections.synchronizedMap(new HashMap<>());
+    createdChannels = new CopyOnWriteArrayList<>();
     remoteModule = new RemoteModule();
     remoteModule.setChannelFactory(
         (target, proxy, options, interceptors, serviceConfig) -> {
@@ -284,12 +309,12 @@ public final class RemoteModuleTest {
   @Test
   public void remoteGrpcServiceConfig_passesRemoteTimeoutConfigToChannelFactory() throws Exception {
     CapabilitiesImpl cacheCapabilitiesImpl = new CapabilitiesImpl(CACHE_ONLY_CAPS);
-    Server cacheServer = createFakeServer(CACHE_SERVER_NAME, cacheCapabilitiesImpl);
+    Server cacheServer = createFakeServer(cacheServerName, cacheCapabilitiesImpl);
     cacheServer.start();
 
     try {
       remoteOptions =
-          parseRemoteOptions("--remote_cache=" + CACHE_SERVER_NAME, "--remote_timeout=123s");
+          parseRemoteOptions("--remote_cache=" + cacheServerName, "--remote_timeout=123s");
 
       beforeCommand();
 
@@ -299,7 +324,7 @@ public final class RemoteModuleTest {
                   .getCombinedCache()
                   .getRemoteCacheCapabilities())
           .isEqualTo(CACHE_ONLY_CAPS.getCacheCapabilities());
-      assertThat(serviceConfigsByTarget.get(CACHE_SERVER_NAME))
+      assertThat(serviceConfigsByTarget.get(cacheServerName))
           .isEqualTo(RemoteGrpcServiceConfig.create(Duration.ofSeconds(123)));
     } finally {
       cacheServer.shutdownNow();
@@ -311,13 +336,13 @@ public final class RemoteModuleTest {
   public void remoteGrpcServiceConfig_passesUserSuppliedJsonFileToChannelFactory()
       throws Exception {
     CapabilitiesImpl cacheCapabilitiesImpl = new CapabilitiesImpl(CACHE_ONLY_CAPS);
-    Server cacheServer = createFakeServer(CACHE_SERVER_NAME, cacheCapabilitiesImpl);
+    Server cacheServer = createFakeServer(cacheServerName, cacheCapabilitiesImpl);
     cacheServer.start();
 
     try {
       remoteOptions =
           parseRemoteOptions(
-              "--remote_cache=" + CACHE_SERVER_NAME,
+              "--remote_cache=" + cacheServerName,
               "--remote_grpc_service_config=service_config.json");
 
       beforeCommand(
@@ -341,7 +366,7 @@ public final class RemoteModuleTest {
                   .getCombinedCache()
                   .getRemoteCacheCapabilities())
           .isEqualTo(CACHE_ONLY_CAPS.getCacheCapabilities());
-      assertThat(serviceConfigsByTarget.get(CACHE_SERVER_NAME))
+      assertThat(serviceConfigsByTarget.get(cacheServerName))
           .containsExactly(
               "methodConfig",
               ImmutableList.of(
@@ -361,17 +386,16 @@ public final class RemoteModuleTest {
     // Test that Bazel doesn't issue GetCapabilities calls if the requirement is NONE.
     // Regression test for https://github.com/bazelbuild/bazel/issues/20342.
     CapabilitiesImpl executionServerCapabilitiesImpl = new CapabilitiesImpl(EXEC_AND_CACHE_CAPS);
-    Server executionServer =
-        createFakeServer(EXECUTION_SERVER_NAME, executionServerCapabilitiesImpl);
+    Server executionServer = createFakeServer(executionServerName, executionServerCapabilitiesImpl);
     executionServer.start();
 
     CapabilitiesImpl cacheCapabilitiesImpl = new CapabilitiesImpl(CACHE_ONLY_CAPS);
-    Server cacheServer = createFakeServer(CACHE_SERVER_NAME, cacheCapabilitiesImpl);
+    Server cacheServer = createFakeServer(cacheServerName, cacheCapabilitiesImpl);
     cacheServer.start();
 
     try {
-      remoteOptions.setRemoteExecutor(EXECUTION_SERVER_NAME);
-      remoteOptions.setRemoteDownloader(CACHE_SERVER_NAME);
+      remoteOptions.setRemoteExecutor(executionServerName);
+      remoteOptions.setRemoteDownloader(cacheServerName);
 
       beforeCommand();
 
@@ -405,12 +429,11 @@ public final class RemoteModuleTest {
   @Test
   public void testVerifyCapabilities_executionAndCacheForSingleEndpoint() throws Exception {
     CapabilitiesImpl executionServerCapabilitiesImpl = new CapabilitiesImpl(EXEC_AND_CACHE_CAPS);
-    Server executionServer =
-        createFakeServer(EXECUTION_SERVER_NAME, executionServerCapabilitiesImpl);
+    Server executionServer = createFakeServer(executionServerName, executionServerCapabilitiesImpl);
     executionServer.start();
 
     try {
-      remoteOptions.setRemoteExecutor(EXECUTION_SERVER_NAME);
+      remoteOptions.setRemoteExecutor(executionServerName);
 
       beforeCommand();
 
@@ -438,11 +461,11 @@ public final class RemoteModuleTest {
   @Test
   public void testVerifyCapabilities_cacheOnlyEndpoint() throws Exception {
     CapabilitiesImpl cacheServerCapabilitiesImpl = new CapabilitiesImpl(CACHE_ONLY_CAPS);
-    Server cacheServer = createFakeServer(CACHE_SERVER_NAME, cacheServerCapabilitiesImpl);
+    Server cacheServer = createFakeServer(cacheServerName, cacheServerCapabilitiesImpl);
     cacheServer.start();
 
     try {
-      remoteOptions.setRemoteCache(CACHE_SERVER_NAME);
+      remoteOptions.setRemoteCache(cacheServerName);
 
       beforeCommand();
 
@@ -464,17 +487,16 @@ public final class RemoteModuleTest {
   @Test
   public void testVerifyCapabilities_executionAndCacheForDifferentEndpoints() throws Exception {
     CapabilitiesImpl executionServerCapabilitiesImpl = new CapabilitiesImpl(EXEC_AND_CACHE_CAPS);
-    Server executionServer =
-        createFakeServer(EXECUTION_SERVER_NAME, executionServerCapabilitiesImpl);
+    Server executionServer = createFakeServer(executionServerName, executionServerCapabilitiesImpl);
     executionServer.start();
 
     CapabilitiesImpl cacheServerCapabilitiesImpl = new CapabilitiesImpl(EXEC_AND_CACHE_CAPS);
-    Server cacheServer = createFakeServer(CACHE_SERVER_NAME, cacheServerCapabilitiesImpl);
+    Server cacheServer = createFakeServer(cacheServerName, cacheServerCapabilitiesImpl);
     cacheServer.start();
 
     try {
-      remoteOptions.setRemoteExecutor(EXECUTION_SERVER_NAME);
-      remoteOptions.setRemoteCache(CACHE_SERVER_NAME);
+      remoteOptions.setRemoteExecutor(executionServerName);
+      remoteOptions.setRemoteCache(cacheServerName);
 
       beforeCommand();
 
@@ -506,17 +528,16 @@ public final class RemoteModuleTest {
   @Test
   public void testVerifyCapabilities_executionOnlyAndCacheOnlyEndpoints() throws Exception {
     CapabilitiesImpl executionServerCapabilitiesImpl = new CapabilitiesImpl(EXEC_ONLY_CAPS);
-    Server executionServer =
-        createFakeServer(EXECUTION_SERVER_NAME, executionServerCapabilitiesImpl);
+    Server executionServer = createFakeServer(executionServerName, executionServerCapabilitiesImpl);
     executionServer.start();
 
     CapabilitiesImpl cacheServerCapabilitiesImpl = new CapabilitiesImpl(CACHE_ONLY_CAPS);
-    Server cacheServer = createFakeServer(CACHE_SERVER_NAME, cacheServerCapabilitiesImpl);
+    Server cacheServer = createFakeServer(cacheServerName, cacheServerCapabilitiesImpl);
     cacheServer.start();
 
     try {
-      remoteOptions.setRemoteExecutor(EXECUTION_SERVER_NAME);
-      remoteOptions.setRemoteCache(CACHE_SERVER_NAME);
+      remoteOptions.setRemoteExecutor(executionServerName);
+      remoteOptions.setRemoteCache(cacheServerName);
 
       beforeCommand();
 
@@ -576,11 +597,11 @@ public final class RemoteModuleTest {
   @Test
   public void testCacheCapabilities_propagatedToRemoteCache() throws Exception {
     CapabilitiesImpl cacheServerCapabilitiesImpl = new CapabilitiesImpl(CACHE_ONLY_CAPS);
-    Server cacheServer = createFakeServer(CACHE_SERVER_NAME, cacheServerCapabilitiesImpl);
+    Server cacheServer = createFakeServer(cacheServerName, cacheServerCapabilitiesImpl);
     cacheServer.start();
 
     try {
-      remoteOptions.setRemoteCache(CACHE_SERVER_NAME);
+      remoteOptions.setRemoteCache(cacheServerName);
 
       beforeCommand();
 
@@ -599,12 +620,11 @@ public final class RemoteModuleTest {
   @Test
   public void testCacheCapabilities_propagatedToRemoteExecutionCache() throws Exception {
     CapabilitiesImpl executionServerCapabilitiesImpl = new CapabilitiesImpl(EXEC_AND_CACHE_CAPS);
-    Server executionServer =
-        createFakeServer(EXECUTION_SERVER_NAME, executionServerCapabilitiesImpl);
+    Server executionServer = createFakeServer(executionServerName, executionServerCapabilitiesImpl);
     executionServer.start();
 
     try {
-      remoteOptions.setRemoteExecutor(EXECUTION_SERVER_NAME);
+      remoteOptions.setRemoteExecutor(executionServerName);
 
       beforeCommand();
 
@@ -624,12 +644,11 @@ public final class RemoteModuleTest {
   public void testVerifyCapabilities_executionAndCacheForSingleEndpointWithCircuitBreaker()
       throws Exception {
     CapabilitiesImpl executionServerCapabilitiesImpl = new CapabilitiesImpl(EXEC_AND_CACHE_CAPS);
-    Server executionServer =
-        createFakeServer(EXECUTION_SERVER_NAME, executionServerCapabilitiesImpl);
+    Server executionServer = createFakeServer(executionServerName, executionServerCapabilitiesImpl);
     executionServer.start();
 
     try {
-      remoteOptions.setRemoteExecutor(EXECUTION_SERVER_NAME);
+      remoteOptions.setRemoteExecutor(executionServerName);
       remoteOptions.setCircuitBreakerStrategy(RemoteOptions.CircuitBreakerStrategy.FAILURE);
 
       beforeCommand();
@@ -652,11 +671,11 @@ public final class RemoteModuleTest {
   @Test
   public void testVerifyCapabilities_cacheOnlyEndpointWithCircuitBreaker() throws Exception {
     CapabilitiesImpl cacheServerCapabilitiesImpl = new CapabilitiesImpl(CACHE_ONLY_CAPS);
-    Server cacheServer = createFakeServer(CACHE_SERVER_NAME, cacheServerCapabilitiesImpl);
+    Server cacheServer = createFakeServer(cacheServerName, cacheServerCapabilitiesImpl);
     cacheServer.start();
 
     try {
-      remoteOptions.setRemoteCache(CACHE_SERVER_NAME);
+      remoteOptions.setRemoteCache(cacheServerName);
       remoteOptions.setCircuitBreakerStrategy(RemoteOptions.CircuitBreakerStrategy.FAILURE);
 
       beforeCommand();
@@ -677,10 +696,74 @@ public final class RemoteModuleTest {
   }
 
   @Test
-  public void bazelOutputService_noRemoteCache_exit() throws Exception {
-    Server outputServiceService = createFakeServer(OUTPUT_SERVICE_SERVER_NAME);
+  public void remoteDownloaderFailures_doNotTripRemoteCacheCircuitBreaker() throws Exception {
+    Server cacheServer = createFakeServer(cacheServerName, new CapabilitiesImpl(CACHE_ONLY_CAPS));
+    cacheServer.start();
+    Server downloaderServer =
+        createFakeServer(
+            downloaderServerName,
+            new FetchImplBase() {
+              @Override
+              public void fetchBlob(
+                  FetchBlobRequest request, StreamObserver<FetchBlobResponse> responseObserver) {
+                responseObserver.onError(Status.UNAVAILABLE.asRuntimeException());
+              }
+            });
+    downloaderServer.start();
+
     try {
-      remoteOptions.setRemoteOutputService(OUTPUT_SERVICE_SERVER_NAME);
+      remoteOptions =
+          parseRemoteOptions(
+              "--remote_cache=" + cacheServerName,
+              "--experimental_remote_downloader=" + downloaderServerName,
+              "--experimental_circuit_breaker_strategy=failure",
+              "--remote_retries=0");
+
+      CommandEnvironment env = beforeCommand();
+      awaitChannelsConnected();
+
+      var downloader = (GrpcRemoteDownloader) remoteModule.getRemoteDownloader();
+      Path destination = env.getWorkingDirectory().getRelative("downloaded");
+      // Enough failures to trip a breaker at the default threshold.
+      int downloads = 2 * remoteOptions.getRemoteMinFailCountToComputeFailureRate();
+      for (int i = 0; i < downloads; i++) {
+        Assert.assertThrows(
+            IOException.class,
+            () ->
+                downloader.download(
+                    ImmutableList.of(URI.create("https://example.com/archive.tar.gz")),
+                    ImmutableMap.of(),
+                    StaticCredentials.EMPTY,
+                    Optional.empty(),
+                    /* canonicalId= */ "",
+                    destination,
+                    env.getReporter(),
+                    ImmutableMap.of(),
+                    Optional.empty(),
+                    "context"));
+      }
+
+      Retrier.CircuitBreaker cacheCircuitBreaker =
+          ((GrpcCacheClient)
+                  remoteModule.getActionContextProvider().getCombinedCache().remoteCacheClient)
+              .getRetrier()
+              .getCircuitBreaker();
+      assertThat(cacheCircuitBreaker.state()).isEqualTo(Retrier.CircuitBreaker.State.ACCEPT_CALLS);
+
+      afterCommand(env);
+    } finally {
+      cacheServer.shutdownNow();
+      downloaderServer.shutdownNow();
+      cacheServer.awaitTermination();
+      downloaderServer.awaitTermination();
+    }
+  }
+
+  @Test
+  public void bazelOutputService_noRemoteCache_exit() throws Exception {
+    Server outputServiceService = createFakeServer(outputServiceServerName);
+    try {
+      remoteOptions.setRemoteOutputService(outputServiceServerName);
 
       var exception = Assert.assertThrows(AbruptExitException.class, this::beforeCommand);
 
@@ -743,8 +826,19 @@ public final class RemoteModuleTest {
   @CanIgnoreReturnValue
   private CommandEnvironment beforeCommand(WorkspaceInitializer workspaceInitializer)
       throws IOException, AbruptExitException {
-    CommandEnvironment env =
-        createTestCommandEnvironment(remoteModule, remoteOptions, workspaceInitializer);
+    return beforeCommand(createTestWorkspace(remoteModule, workspaceInitializer));
+  }
+
+  @CanIgnoreReturnValue
+  private CommandEnvironment beforeCommand(BlazeWorkspace workspace) throws AbruptExitException {
+    return beforeCommand(workspace, BuildCommand.class);
+  }
+
+  @CanIgnoreReturnValue
+  private CommandEnvironment beforeCommand(
+      BlazeWorkspace workspace, Class<? extends BlazeCommand> commandClass)
+      throws AbruptExitException {
+    CommandEnvironment env = initCommand(workspace, remoteOptions, commandClass);
     env.getRuntime().getBlazeModule(BlockWaitingModule.class).beforeCommand(env);
     remoteModule.beforeCommand(env);
     env.throwPendingException();
@@ -755,6 +849,97 @@ public final class RemoteModuleTest {
   private void afterCommand(CommandEnvironment env) throws AbruptExitException {
     remoteModule.afterCommand();
     env.getRuntime().getBlazeModule(BlockWaitingModule.class).afterCommand();
+  }
+
+  @Test
+  public void successiveCommands_keepOnlyPreviousOutputChecker() throws Exception {
+    Server cacheServer = createFakeServer(cacheServerName, new CapabilitiesImpl(CACHE_ONLY_CAPS));
+    cacheServer.start();
+
+    try {
+      BlazeWorkspace workspace = createTestWorkspace(remoteModule, scratch -> {});
+      remoteOptions =
+          parseRemoteOptions(
+              "--remote_cache=" + cacheServerName, "--remote_download_outputs=toplevel");
+      var execRoot =
+          ArtifactRoot.asDerivedRoot(
+              new InMemoryFileSystem(DigestHashFunction.SHA256).getPath("/execroot"),
+              ArtifactRoot.RootType.OUTPUT,
+              "out");
+      var firstOutput = ActionsTestUtil.createArtifact(execRoot, "first");
+      var secondOutput = ActionsTestUtil.createArtifact(execRoot, "second");
+      var metadata =
+          FileArtifactValue.createForRemoteFile(
+              new byte[] {1, 2, 3}, /* size= */ 3, /* locationIndex= */ 1);
+
+      var firstEnv = beforeCommand(workspace);
+      var firstChecker = remoteModule.getRemoteOutputChecker();
+      firstChecker.addOutputToDownload(firstOutput);
+      afterCommand(firstEnv);
+
+      var secondEnv = beforeCommand(workspace);
+      var secondChecker = remoteModule.getRemoteOutputChecker();
+      assertThat(secondChecker.getLastRemoteOutputChecker()).isSameInstanceAs(firstChecker);
+      assertThat(secondChecker.shouldTrustMetadata(firstOutput, metadata)).isFalse();
+      secondChecker.addOutputToDownload(secondOutput);
+      afterCommand(secondEnv);
+
+      var thirdEnv = beforeCommand(workspace);
+      var thirdChecker = remoteModule.getRemoteOutputChecker();
+      assertThat(thirdChecker.getLastRemoteOutputChecker()).isSameInstanceAs(secondChecker);
+      assertThat(secondChecker.getLastRemoteOutputChecker()).isNull();
+      assertThat(thirdChecker.shouldTrustMetadata(secondOutput, metadata)).isFalse();
+      assertThat(thirdChecker.shouldTrustMetadata(firstOutput, metadata)).isTrue();
+      afterCommand(thirdEnv);
+    } finally {
+      cacheServer.shutdownNow();
+      cacheServer.awaitTermination();
+    }
+  }
+
+  @Test
+  public void nonBuildingCommand_keepsOutputCheckerOfPreviousBuild() throws Exception {
+    // A command that executes no actions (e.g. info) neither completes targets nor downloads
+    // outputs, so it must not be compared against the previous build nor stand in for it when the
+    // next build runs. See https://github.com/bazelbuild/bazel/issues/32363.
+    Server cacheServer = createFakeServer(cacheServerName, new CapabilitiesImpl(CACHE_ONLY_CAPS));
+    cacheServer.start();
+
+    try {
+      BlazeWorkspace workspace = createTestWorkspace(remoteModule, scratch -> {});
+      remoteOptions =
+          parseRemoteOptions(
+              "--remote_cache=" + cacheServerName, "--remote_download_outputs=toplevel");
+      var execRoot =
+          ArtifactRoot.asDerivedRoot(
+              new InMemoryFileSystem(DigestHashFunction.SHA256).getPath("/execroot"),
+              ArtifactRoot.RootType.OUTPUT,
+              "out");
+      var output = ActionsTestUtil.createArtifact(execRoot, "output");
+      var metadata =
+          FileArtifactValue.createForRemoteFile(
+              new byte[] {1, 2, 3}, /* size= */ 3, /* locationIndex= */ 1);
+
+      var buildEnv = beforeCommand(workspace, BuildCommand.class);
+      var buildChecker = remoteModule.getRemoteOutputChecker();
+      buildChecker.addOutputToDownload(output);
+      afterCommand(buildEnv);
+
+      var infoEnv = beforeCommand(workspace, InfoCommand.class);
+      var infoChecker = remoteModule.getRemoteOutputChecker();
+      assertThat(infoChecker).isNotNull();
+      assertThat(infoChecker.getLastRemoteOutputChecker()).isNull();
+      afterCommand(infoEnv);
+
+      var nextBuildEnv = beforeCommand(workspace, BuildCommand.class);
+      var nextBuildChecker = remoteModule.getRemoteOutputChecker();
+      assertThat(nextBuildChecker.getLastRemoteOutputChecker()).isSameInstanceAs(buildChecker);
+      assertThat(nextBuildChecker.shouldTrustMetadata(output, metadata)).isFalse();
+      afterCommand(nextBuildEnv);
+    } finally {
+      cacheServer.shutdownNow();
+      cacheServer.awaitTermination();
+    }
   }
 
   /** Waits for the eagerly created channels of the current command to be connected. */
@@ -770,14 +955,14 @@ public final class RemoteModuleTest {
 
   @Test
   public void remoteDownloader_separateEndpoint_channelsAreClosedAfterCommand() throws Exception {
-    Server cacheServer = createFakeServer(CACHE_SERVER_NAME, new CapabilitiesImpl(CACHE_ONLY_CAPS));
+    Server cacheServer = createFakeServer(cacheServerName, new CapabilitiesImpl(CACHE_ONLY_CAPS));
     cacheServer.start();
-    Server downloaderServer = createFakeServer(DOWNLOADER_SERVER_NAME);
+    Server downloaderServer = createFakeServer(downloaderServerName);
     downloaderServer.start();
 
     try {
-      remoteOptions.setRemoteCache(CACHE_SERVER_NAME);
-      remoteOptions.setRemoteDownloader(DOWNLOADER_SERVER_NAME);
+      remoteOptions.setRemoteCache(cacheServerName);
+      remoteOptions.setRemoteDownloader(downloaderServerName);
 
       var env = beforeCommand();
       awaitChannelsConnected();
@@ -799,12 +984,12 @@ public final class RemoteModuleTest {
   @Test
   public void remoteDownloader_sharedEndpoint_channelIsClosedOnceCacheIsReleased()
       throws Exception {
-    Server cacheServer = createFakeServer(CACHE_SERVER_NAME, new CapabilitiesImpl(CACHE_ONLY_CAPS));
+    Server cacheServer = createFakeServer(cacheServerName, new CapabilitiesImpl(CACHE_ONLY_CAPS));
     cacheServer.start();
 
     try {
-      remoteOptions.setRemoteCache(CACHE_SERVER_NAME);
-      remoteOptions.setRemoteDownloader(CACHE_SERVER_NAME);
+      remoteOptions.setRemoteCache(cacheServerName);
+      remoteOptions.setRemoteDownloader(cacheServerName);
 
       var env = beforeCommand();
       awaitChannelsConnected();
@@ -942,37 +1127,63 @@ public final class RemoteModuleTest {
   }
 
   @Test
-  public void testComputeActionExecutionSalt_changesWhenCacheInstanceChanges() throws Exception {
+  public void openRpcLogFile_retry_keepsSpecialFileAtOriginalPath() throws Exception {
+    PathFragment logPath = PathFragment.create("/workspace/grpc.log");
+    Scratch scratch =
+        new Scratch(
+            new InMemoryFileSystem(DigestHashFunction.SHA256) {
+              @Override
+              public boolean isSpecialFile(PathFragment path, boolean followSymlinks) {
+                return path.equals(logPath);
+              }
+            });
+    Path log = scratch.file(logPath.getPathString());
+
+    RemoteModule.openRpcLogFile(log, /* attemptNumber= */ 2).close();
+
+    assertThat(log.exists()).isTrue();
+    assertThat(scratch.resolve("/workspace/grpc.log.1").exists()).isFalse();
+  }
+
+  @Test
+  public void computeActionExecutionSalt_remoteEndpointOrInstanceChanges_doesNotChange()
+      throws Exception {
     RemoteOptions baseOptions =
         parseRemoteOptions(
             "--remote_cache=grpc://cache1",
             "--remote_executor=grpc://exec1",
             "--remote_instance_name=instance1");
     String baseSalt = RemoteModule.computeActionExecutionSalt(baseOptions);
-    assertThat(RemoteModule.computeActionExecutionSalt(null)).isNotNull();
-    assertThat(RemoteModule.computeActionExecutionSalt(baseOptions)).isEqualTo(baseSalt);
+    assertThat(RemoteModule.computeActionExecutionSalt(null)).isNotEqualTo(baseSalt);
+    assertThat(RemoteModule.computeActionExecutionSalt(parseRemoteOptions()))
+        .isNotEqualTo(baseSalt);
+    assertThat(
+            RemoteModule.computeActionExecutionSalt(
+                parseRemoteOptions(
+                    "--remote_cache=grpc://cache1",
+                    "--remote_default_exec_properties=OSFamily=linux")))
+        .isNotEqualTo(baseSalt);
 
     RemoteOptions changedInstanceName =
         parseRemoteOptions(
             "--remote_cache=grpc://cache1",
             "--remote_executor=grpc://exec1",
             "--remote_instance_name=instance2");
-    assertThat(RemoteModule.computeActionExecutionSalt(changedInstanceName)).isNotEqualTo(baseSalt);
+    assertThat(RemoteModule.computeActionExecutionSalt(changedInstanceName)).isEqualTo(baseSalt);
 
     RemoteOptions changedRemoteCache =
         parseRemoteOptions(
             "--remote_cache=grpc://cache2",
             "--remote_executor=grpc://exec1",
             "--remote_instance_name=instance1");
-    assertThat(RemoteModule.computeActionExecutionSalt(changedRemoteCache)).isNotEqualTo(baseSalt);
+    assertThat(RemoteModule.computeActionExecutionSalt(changedRemoteCache)).isEqualTo(baseSalt);
 
     RemoteOptions changedRemoteExecutor =
         parseRemoteOptions(
             "--remote_cache=grpc://cache1",
             "--remote_executor=grpc://exec2",
             "--remote_instance_name=instance1");
-    assertThat(RemoteModule.computeActionExecutionSalt(changedRemoteExecutor))
-        .isNotEqualTo(baseSalt);
+    assertThat(RemoteModule.computeActionExecutionSalt(changedRemoteExecutor)).isEqualTo(baseSalt);
 
     RemoteOptions changedRemoteDownloader =
         parseRemoteOptions(
@@ -981,7 +1192,7 @@ public final class RemoteModuleTest {
             "--remote_instance_name=instance1",
             "--remote_downloader=grpc://downloader1");
     assertThat(RemoteModule.computeActionExecutionSalt(changedRemoteDownloader))
-        .isNotEqualTo(baseSalt);
+        .isEqualTo(baseSalt);
 
     RemoteOptions changedBytestreamPrefix =
         parseRemoteOptions(
@@ -990,7 +1201,7 @@ public final class RemoteModuleTest {
             "--remote_instance_name=instance1",
             "--remote_bytestream_uri_prefix=host/instance2");
     assertThat(RemoteModule.computeActionExecutionSalt(changedBytestreamPrefix))
-        .isNotEqualTo(baseSalt);
+        .isEqualTo(baseSalt);
 
     RemoteOptions changedRemoteProxy =
         parseRemoteOptions(
@@ -998,6 +1209,54 @@ public final class RemoteModuleTest {
             "--remote_executor=grpc://exec1",
             "--remote_instance_name=instance1",
             "--remote_proxy=unix:/socket2");
-    assertThat(RemoteModule.computeActionExecutionSalt(changedRemoteProxy)).isNotEqualTo(baseSalt);
+    assertThat(RemoteModule.computeActionExecutionSalt(changedRemoteProxy)).isEqualTo(baseSalt);
+  }
+
+  @Test
+  public void buildComplete_clearsKnownMissingCasDigestsAndForwardsInterruption() throws Exception {
+    remoteOptions.setDiskCache(PathFragment.EMPTY_FRAGMENT);
+    var env = beforeCommand();
+    try {
+      Digest missingDigest = Digest.newBuilder().setHash("abc").setSizeBytes(3).build();
+      remoteModule.getKnownMissingCasDigests().add(missingDigest);
+
+      BuildResult successResult = new BuildResult(/* startTimeMillis= */ 0);
+      successResult.setDetailedExitCode(DetailedExitCode.success());
+      BuildResult interruptedResult = new BuildResult(/* startTimeMillis= */ 0);
+      interruptedResult.setInterrupted();
+
+      // Without analysis or execution, knownMissingCasDigests is preserved even on success.
+      for (String flag : ImmutableList.of("--nobuild", "--noanalyze")) {
+        OptionsParser optionsParser =
+            OptionsParser.builder().optionsClasses(BuildRequestOptions.class).build();
+        optionsParser.parse(flag);
+        when(env.getOptions().getOptions(BuildRequestOptions.class))
+            .thenReturn(optionsParser.getOptions(BuildRequestOptions.class));
+        remoteModule.buildComplete(successResult);
+        assertThat(remoteModule.getKnownMissingCasDigests()).containsExactly(missingDigest);
+      }
+
+      // Before RemoteExecutionService is lazily created, interruption does not instantiate it.
+      remoteModule.buildComplete(interruptedResult);
+      assertThat(remoteModule.getActionContextProvider().isBuildInterrupted()).isFalse();
+
+      // With the execution phase enabled, knownMissingCasDigests is cleared only on success.
+      when(env.getOptions().getOptions(BuildRequestOptions.class))
+          .thenReturn(Options.getDefaults(BuildRequestOptions.class));
+      remoteModule.buildComplete(new BuildResult(/* startTimeMillis= */ 0));
+      assertThat(remoteModule.getKnownMissingCasDigests()).containsExactly(missingDigest);
+
+      remoteModule.buildComplete(successResult);
+      assertThat(remoteModule.getKnownMissingCasDigests()).isEmpty();
+
+      BuildRequest request = mock(BuildRequest.class);
+      remoteModule.executorInit(env, request, new ExecutorBuilder());
+      remoteModule.registerActionContexts(ModuleActionContextRegistry.builder(), env, request);
+
+      remoteModule.buildComplete(interruptedResult);
+      assertThat(remoteModule.getActionContextProvider().isBuildInterrupted()).isTrue();
+    } finally {
+      afterCommand(env);
+    }
   }
 }

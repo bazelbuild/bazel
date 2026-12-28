@@ -23,6 +23,7 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
+import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportArtifacts;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.LocalFileCompression;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.LocalFileType;
@@ -54,6 +55,7 @@ public final class BuildResult {
 
   private Throwable crash = null;
   private boolean catastrophe = false;
+  private boolean interrupted = false;
   private boolean stopOnFirstFailure;
   @Nullable private DetailedExitCode detailedExitCode;
 
@@ -67,6 +69,7 @@ public final class BuildResult {
 
   private final BuildToolLogCollection buildToolLogCollection = new BuildToolLogCollection();
 
+  @Nullable private CoverageReportArtifacts coverageReportArtifacts;
   @Nullable private FailureDetail postBuildCallbackFailureDetail;
 
   public BuildResult(long startTimeMillis) {
@@ -137,6 +140,16 @@ public final class BuildResult {
   /** Was the build a "catastrophe": A build failure severe enough to halt a keep_going build. */
   public boolean wasCatastrophe() {
     return catastrophe;
+  }
+
+  /** Marks that the build was interrupted by an {@link InterruptedException}. */
+  public void setInterrupted() {
+    this.interrupted = true;
+  }
+
+  /** Whether the build was interrupted by an {@link InterruptedException}. */
+  public boolean wasInterrupted() {
+    return interrupted;
   }
 
   /** Whether some targets were skipped because of {@code setStopOnFirstFailure}. */
@@ -220,6 +233,17 @@ public final class BuildResult {
     this.successfulAspects = successfulAspects;
   }
 
+  public void setCoverageReportArtifacts(
+      @Nullable CoverageReportArtifacts coverageReportArtifacts) {
+    this.coverageReportArtifacts = coverageReportArtifacts;
+  }
+
+  /** Returns the primary output artifacts of the coverage report actions, if any were created. */
+  @Nullable
+  public CoverageReportArtifacts getCoverageReportArtifacts() {
+    return coverageReportArtifacts;
+  }
+
   void setPostBuildCallbackFailureDetail(FailureDetail failureDetail) {
     this.postBuildCallbackFailureDetail = failureDetail;
   }
@@ -284,6 +308,7 @@ public final class BuildResult {
         .add("stopTimeMillis", stopTimeMillis)
         .add("crash", crash)
         .add("catastrophe", catastrophe)
+        .add("interrupted", interrupted)
         .add("detailedExitCode", detailedExitCode)
         .add("actualTargets", actualTargets)
         .add("testTargets", testTargets)

@@ -20,6 +20,7 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.cmdline.StarlarkThreadContext;
+import com.google.devtools.build.lib.supplier.InterruptibleSupplier;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Optional;
 import javax.annotation.Nullable;
@@ -31,8 +32,8 @@ import net.starlark.java.eval.StarlarkThread;
  * Bazel application data for the Starlark thread that evaluates the top-level code in a .bzl (or
  * .scl) module (i.e. when evaluating that module's global symbols).
  */
-public final class BzlInitThreadContext extends StarlarkThreadContext
-    implements RuleDefinitionEnvironment {
+public final class BzlInitThreadContext
+    implements RuleDefinitionEnvironment, StarlarkThreadContext {
 
   private final Label bzlFile;
 
@@ -44,12 +45,13 @@ public final class BzlInitThreadContext extends StarlarkThreadContext
 
   private final RepositoryName toolsRepository;
 
-  // TODO(b/192694287): Remove once we migrate all tests from the allowlist
-  private final Optional<Label> networkAllowlistForTests;
   private final Optional<Label> noExplicitMnemonicAllowlist;
 
   // Used for `configuration_field`.
   private final ImmutableMap<String, Class<?>> fragmentNameToClass;
+
+  // Supplies the main repo mapping for Label#debugPrint. Null if unavailable.
+  @Nullable private final InterruptibleSupplier<RepositoryMapping> mainRepoMappingSupplier;
 
   /**
    * Constructs a new context for initializing a .bzl file.
@@ -57,27 +59,32 @@ public final class BzlInitThreadContext extends StarlarkThreadContext
    * @param bzlFile the name of the .bzl being initialized
    * @param transitiveDigest the hash of that file and its transitive load()s
    * @param toolsRepository the name of the tools repository, such as "@bazel_tools"
-   * @param networkAllowlistForTests an allowlist for rule classes created by this thread
    * @param noExplicitMnemonicAllowlist an allowlist for explicit mnemonic enforcement
    * @param fragmentNameToClass a map from configuration fragment name to configuration fragment
    *     class, such as "apple" to AppleConfiguration.class
-   * @param mainRepoMapping the repository mapping of the main repository
+   * @param mainRepoMappingSupplier a lazy supplier of the repository mapping of the main
+   *     repository, used only to render labels in {@code print()} and {@code fail()} output. Can be
+   *     null, in which case labels are printed with canonical repository names.
    */
   public BzlInitThreadContext(
       Label bzlFile,
       byte[] transitiveDigest,
       RepositoryName toolsRepository,
-      Optional<Label> networkAllowlistForTests,
       Optional<Label> noExplicitMnemonicAllowlist,
       ImmutableMap<String, Class<?>> fragmentNameToClass,
-      RepositoryMapping mainRepoMapping) {
-    super(() -> mainRepoMapping);
+      @Nullable InterruptibleSupplier<RepositoryMapping> mainRepoMappingSupplier) {
     this.bzlFile = bzlFile;
     this.transitiveDigest = transitiveDigest;
     this.toolsRepository = toolsRepository;
-    this.networkAllowlistForTests = networkAllowlistForTests;
     this.noExplicitMnemonicAllowlist = noExplicitMnemonicAllowlist;
     this.fragmentNameToClass = fragmentNameToClass;
+    this.mainRepoMappingSupplier = mainRepoMappingSupplier;
+  }
+
+  @Override
+  @Nullable
+  public RepositoryMapping getMainRepoMapping() throws InterruptedException {
+    return mainRepoMappingSupplier == null ? null : mainRepoMappingSupplier.get();
   }
 
   /**
@@ -138,13 +145,6 @@ public final class BzlInitThreadContext extends StarlarkThreadContext
   @Override
   public RepositoryName getToolsRepository() {
     return toolsRepository;
-  }
-
-  /** Returns a label for network allowlist for tests if one should be added. */
-  // TODO(b/192694287): Remove once we migrate all tests from the allowlist.
-  @Override
-  public Optional<Label> getNetworkAllowlistForTests() {
-    return networkAllowlistForTests;
   }
 
   /**

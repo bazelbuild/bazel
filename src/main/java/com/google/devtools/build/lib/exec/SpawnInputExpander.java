@@ -214,7 +214,12 @@ public final class SpawnInputExpander {
       return execPath;
     }
     String runfilesDirName = runfilesDir.getBaseName();
-    Preconditions.checkArgument(runfilesDirName.endsWith(".runfiles"));
+    if (!runfilesDirName.endsWith(".runfiles") || runfilesDirName.equals(".runfiles")) {
+      // Runfiles trees whose path was overridden (e.g. via
+      // ActionExecutionContext#withOverriddenRunfilesPath) may not end with ".runfiles" or have a
+      // sibling executable.
+      return pathMapper.map(runfilesDir).getRelative(execPath.relativeTo(runfilesDir));
+    }
     // Derive the path of the executable, apply the path mapping to it and then rederive the path
     // of the runfiles dir.
     PathFragment executable =

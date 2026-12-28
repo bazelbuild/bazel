@@ -22,7 +22,9 @@ import com.google.common.collect.ImmutableBiMap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleInspectorValue.AugmentedModule;
+import com.google.devtools.build.lib.bazel.bzlmod.Module;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.bazel.bzlmod.Version;
 import com.google.devtools.build.lib.bazel.bzlmod.Version.ParseException;
@@ -52,6 +54,13 @@ public interface ModuleArg {
       ImmutableBiMap<String, ModuleKey> baseModuleUnusedDeps,
       boolean includeUnused,
       boolean warnUnused)
+      throws InvalidArgumentException;
+
+  /**
+   * Resolves this module argument to the keys of modules in the resolved dependency graph. Apparent
+   * repo names are resolved in the context of {@code baseModule}.
+   */
+  ImmutableSet<ModuleKey> resolveToUsedModuleKeys(BazelDepGraphValue depGraph, ModuleKey baseModule)
       throws InvalidArgumentException;
 
   /** Resolves this module argument to a set of repo names. */
@@ -130,6 +139,29 @@ public interface ModuleArg {
     }
 
     @Override
+    public ImmutableSet<ModuleKey> resolveToUsedModuleKeys(
+        BazelDepGraphValue depGraph, ModuleKey baseModule) throws InvalidArgumentException {
+      if (depGraph.getDepGraph().containsKey(moduleKey())) {
+        return ImmutableSet.of(moduleKey());
+      }
+      ImmutableSet<ModuleKey> existingKeys =
+          depGraph.getDepGraph().values().stream()
+              .filter(module -> module.getName().equals(moduleKey().name()))
+              .map(Module::getKey)
+              .collect(toImmutableSet());
+      if (existingKeys.isEmpty()) {
+        throw new InvalidArgumentException(
+            String.format("Module %s does not exist in the dependency graph.", moduleKey().name()),
+            Code.INVALID_ARGUMENTS);
+      }
+      throw new InvalidArgumentException(
+          String.format(
+              "Module version %s does not exist, available versions: %s.",
+              moduleKey(), existingKeys),
+          Code.INVALID_ARGUMENTS);
+    }
+
+    @Override
     public ImmutableMap<String, RepositoryName> resolveToRepoNames(
         ImmutableMap<String, ImmutableSet<ModuleKey>> modulesIndex,
         ImmutableMap<ModuleKey, AugmentedModule> depGraph,
@@ -203,6 +235,22 @@ public interface ModuleArg {
     }
 
     @Override
+    public ImmutableSet<ModuleKey> resolveToUsedModuleKeys(
+        BazelDepGraphValue depGraph, ModuleKey baseModule) throws InvalidArgumentException {
+      ImmutableSet<ModuleKey> keys =
+          depGraph.getDepGraph().values().stream()
+              .filter(module -> module.getName().equals(moduleName()))
+              .map(Module::getKey)
+              .collect(toImmutableSet());
+      if (keys.isEmpty()) {
+        throw new InvalidArgumentException(
+            String.format("Module %s does not exist in the dependency graph.", moduleName()),
+            Code.INVALID_ARGUMENTS);
+      }
+      return keys;
+    }
+
+    @Override
     public ImmutableMap<String, RepositoryName> resolveToRepoNames(
         ImmutableMap<String, ImmutableSet<ModuleKey>> modulesIndex,
         ImmutableMap<ModuleKey, AugmentedModule> depGraph,
@@ -262,6 +310,19 @@ public interface ModuleArg {
             Code.INVALID_ARGUMENTS);
       }
       return result;
+    }
+
+    @Override
+    public ImmutableSet<ModuleKey> resolveToUsedModuleKeys(
+        BazelDepGraphValue depGraph, ModuleKey baseModule) throws InvalidArgumentException {
+      ModuleKey dep = depGraph.getDepGraph().get(baseModule).getDeps().get(name());
+      if (dep == null) {
+        throw new InvalidArgumentException(
+            String.format(
+                "No module with the apparent repo name @%s exists in the dependency graph", name()),
+            Code.INVALID_ARGUMENTS);
+      }
+      return ImmutableSet.of(dep);
     }
 
     @Override
@@ -331,6 +392,20 @@ public interface ModuleArg {
             Code.INVALID_ARGUMENTS);
       }
       return ImmutableSet.of(mod.get().key());
+    }
+
+    @Override
+    public ImmutableSet<ModuleKey> resolveToUsedModuleKeys(
+        BazelDepGraphValue depGraph, ModuleKey baseModule) throws InvalidArgumentException {
+      var key = depGraph.getCanonicalRepoNameLookup().get(repoName());
+      if (key == null) {
+        throw new InvalidArgumentException(
+            String.format(
+                "No module with the canonical repo name @@%s exists in the dependency graph",
+                repoName().getName()),
+            Code.INVALID_ARGUMENTS);
+      }
+      return ImmutableSet.of(key);
     }
 
     @Override

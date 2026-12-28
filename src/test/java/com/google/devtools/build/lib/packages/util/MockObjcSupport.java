@@ -612,6 +612,12 @@ public final class MockObjcSupport {
     // Create default Apple target platforms.
     // Any device, simulator or maccatalyst platforms created by Apple tests should consider
     // building on one of these targets as parents, to ensure that the proper constraints are set.
+    // In Bazel, APPLE_PLATFORM_PATH lives in an external repository where the main-repo
+    // //third_party/bazel_rules/apple_support/constraints:apple label does not resolve.
+    String appleVendorConstraint =
+        TestConstants.PRODUCT_NAME.equals("bazel")
+            ? ""
+            : "    '//third_party/bazel_rules/apple_support/constraints:apple',";
     config.create(
         TestConstants.APPLE_PLATFORM_PATH + "/BUILD",
         "package(default_visibility=['//visibility:public'])",
@@ -622,6 +628,7 @@ public final class MockObjcSupport {
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "os:osx',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "cpu:x86_64',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "env:device',",
+        appleVendorConstraint,
         "  ],",
         ")",
         "platform(",
@@ -630,6 +637,7 @@ public final class MockObjcSupport {
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "os:osx',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "cpu:arm64',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "env:device',",
+        appleVendorConstraint,
         "  ],",
         ")",
         "platform(",
@@ -638,6 +646,7 @@ public final class MockObjcSupport {
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "os:ios',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "cpu:arm64',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "env:device',",
+        appleVendorConstraint,
         "  ],",
         ")",
         "platform(",
@@ -646,6 +655,7 @@ public final class MockObjcSupport {
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "os:ios',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "cpu:arm64e',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "env:device',",
+        appleVendorConstraint,
         "  ],",
         ")",
         "platform(", // legacy platform only used to support tests
@@ -654,6 +664,7 @@ public final class MockObjcSupport {
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "os:ios',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "cpu:armv7',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "env:device',",
+        appleVendorConstraint,
         "  ],",
         ")",
         "platform(",
@@ -662,6 +673,7 @@ public final class MockObjcSupport {
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "os:watchos',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "cpu:armv7k',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "env:device',",
+        appleVendorConstraint,
         "  ],",
         ")",
         "platform(",
@@ -670,6 +682,7 @@ public final class MockObjcSupport {
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "os:watchos',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "cpu:arm64_32',",
         "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "env:device',",
+        appleVendorConstraint,
         "  ],",
         ")");
 
@@ -680,6 +693,7 @@ public final class MockObjcSupport {
       "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "os:ios',",
       "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "cpu:x86_64',",
       "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "env:simulator',",
+      appleVendorConstraint,
       "  ],",
       ")",
       "platform(",
@@ -688,6 +702,7 @@ public final class MockObjcSupport {
       "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "os:ios',",
       "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "cpu:x86_32',",
       "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "env:simulator',",
+      appleVendorConstraint,
       "  ],",
       ")",
       "platform(",
@@ -696,6 +711,7 @@ public final class MockObjcSupport {
       "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "os:watchos',",
       "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "cpu:x86_64',",
       "    '" + TestConstants.CONSTRAINTS_PACKAGE_ROOT + "env:simulator',",
+      appleVendorConstraint,
       "  ],",
       ")"
     };

@@ -17,14 +17,12 @@ import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.configurationId;
 import static com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.configurationIdMessage;
 import static com.google.devtools.build.lib.analysis.producers.TargetAndConfigurationProducer.createDetailedExitCode;
-import static java.util.concurrent.TimeUnit.SECONDS;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.analysis.AnalysisRootCauseEvent;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.DependencyKind;
@@ -62,7 +60,7 @@ import com.google.devtools.build.lib.analysis.producers.MissingEdgeError;
 import com.google.devtools.build.lib.analysis.producers.PrerequisiteParameters;
 import com.google.devtools.build.lib.analysis.producers.UnloadedToolchainContextsInputs;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider;
-import com.google.devtools.build.lib.analysis.starlark.StarlarkTransition.TransitionException;
+import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
 import com.google.devtools.build.lib.causes.AnalysisFailedCause;
 import com.google.devtools.build.lib.causes.Cause;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -79,12 +77,9 @@ import com.google.devtools.build.lib.packages.RuleClassProvider;
 import com.google.devtools.build.lib.packages.StarlarkAspectClass;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
-import com.google.devtools.build.lib.skyframe.BuildOptionsScopeFunction.BuildOptionsScopeFunctionException;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptions.ReportedException;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptions.UnreportedException;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
-import com.google.devtools.build.lib.skyframe.config.PlatformMappingException;
-import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainContextUtil;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
 import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContext;
@@ -94,12 +89,10 @@ import com.google.devtools.build.lib.util.OrderedSetMultimap;
 import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyFunction.LookupEnvironment;
 import com.google.devtools.build.skyframe.state.Driver;
-import com.google.devtools.common.options.OptionsParsingException;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import javax.annotation.Nullable;
-import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.syntax.Location;
 
 /**
@@ -132,8 +125,6 @@ import net.starlark.java.syntax.Location;
  * DependencyResolver#computeDependencies}.
  */
 public final class DependencyResolver {
-  private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
-
   /**
    * Memoizies computation steps of {@link #evaluate} so they do not need to be repeated on {@code
    * Skyframe} restart.
@@ -407,7 +398,10 @@ public final class DependencyResolver {
               targetAndConfiguration.getConfiguration() == null
                   ? null
                   : targetAndConfiguration.getConfiguration().getOptions(),
-              (bzlKey) -> (BzlLoadValue) env.getValueOrThrow(bzlKey, BzlLoadFailedException.class));
+              (bzlKey) -> (BzlLoadValue) env.getValueOrThrow(bzlKey, BzlLoadFailedException.class),
+              targetAndConfiguration.getConfiguration() == null
+                  ? StarlarkBuildSettingsDetailsValue.EMPTY
+                  : targetAndConfiguration.getConfiguration().starlarkFlagDetails());
       if (starlarkExecTransition == null) {
         return false;
       }
@@ -624,7 +618,7 @@ public final class DependencyResolver {
                 configurationId(targetAndConfiguration.getConfiguration()),
                 e.getMessage(),
                 /* rootCauses= */ null,
-                /* detailedExitCode= */ null));
+                e.getInfrastructureDetailedExitCode()));
       }
       case ExecGroupCollection.InvalidExecGroupException e -> {
         listener.handle(Event.error(target.getLocation(), e.getMessage()));
@@ -709,14 +703,13 @@ public final class DependencyResolver {
           throw handleDependencyRootCauseError(ctgValue, e.getLocation(), e.getMessage(), listener);
         }
 
-        PrecomputedValue precomputedValue =
-            (PrecomputedValue) env.getValue(PrecomputedValue.STARLARK_SEMANTICS.getKey());
-        if (precomputedValue == null) {
+        StarlarkBuiltinsValue starlarkBuiltinsValue =
+            (StarlarkBuiltinsValue) env.getValue(StarlarkBuiltinsValue.key());
+        if (starlarkBuiltinsValue == null) {
           return null;
         }
-        StarlarkSemantics starlarkSemantics = (StarlarkSemantics) precomputedValue.get();
         boolean requireMatchingAspectHintsProviders =
-            starlarkSemantics.getBool(
+            starlarkBuiltinsValue.starlarkSemantics.getBool(
                 BuildLanguageOptions.INCOMPATIBLE_REQUIRE_MATCHING_ASPECT_HINTS_PROVIDERS);
 
         state.dependencyMapProducer =
@@ -724,6 +717,9 @@ public final class DependencyResolver {
                 new DependencyMapProducer(
                     new PrerequisiteParameters(
                         configuredTargetKey,
+                        ctgValue.getConfiguration() == null
+                            ? StarlarkBuildSettingsDetailsValue.EMPTY
+                            : ctgValue.getConfiguration().starlarkFlagDetails(),
                         ctgValue.getTarget(),
                         aspects,
                         loadExecAspectsKey,
@@ -744,23 +740,15 @@ public final class DependencyResolver {
           state.dependencyMapProducer = null;
         }
       } catch (InterruptedException e) {
-        // In practice, this comes from resolveConfigurations: other InterruptedExceptions are
-        // declared for Skyframe value retrievals, which don't throw in reality.
-        if (state.transitiveState.hasRootCause()) {
-          // TODO: b/418000794 - remove this logging once the underlying bug is resolved
-          if (state.dependencyMapError != null) {
-            logger.atWarning().log(
-                "There was an error %s but signaling missing deps. This could trigger a crash.",
-                state.dependencyMapError);
-          } else {
-            logger.atWarning().atMostEvery(5, SECONDS).log(
-                "Dependency resolution was interrupted.");
-          }
-          // Allow caller to throw, don't prioritize interrupt: we may be error bubbling.
-          Thread.currentThread().interrupt();
-          return null;
+        // In practice, this comes from Starlark evaluation. Skyframe value retrievals also declare
+        // InterruptedException, but don't throw it in reality.
+        if (state.dependencyMapError == null && !state.transitiveState.hasRootCause()) {
+          throw e;
         }
-        throw e;
+        // During error bubbling, Skyframe interrupts a function once it requests a dep in error.
+        // Let the errors found so far be thrown below or by the caller. Skyframe still honors a
+        // genuine interrupt.
+        Thread.currentThread().interrupt();
       }
 
       DependencyError error = state.dependencyMapError;
@@ -768,15 +756,11 @@ public final class DependencyResolver {
         var ctgValue = state.targetAndConfiguration;
         switch (error.kind()) {
           case DEPENDENCY_TRANSITION:
-            {
-              TransitionException e = error.dependencyTransition();
-              throw new ConfiguredValueCreationException(ctgValue.getTarget(), e.getMessage());
-            }
+            throw newConfiguredValueCreationException(
+                ctgValue.getTarget(), error.dependencyTransition(), state);
           case DEPENDENCY_OPTIONS_PARSING:
-            {
-              OptionsParsingException e = error.dependencyOptionsParsing();
-              throw new ConfiguredValueCreationException(ctgValue.getTarget(), e.getMessage());
-            }
+            throw newConfiguredValueCreationException(
+                ctgValue.getTarget(), error.dependencyOptionsParsing(), state);
           case MATERIALIZER:
             {
               MaterializerException e = error.materializer();
@@ -796,22 +780,15 @@ public final class DependencyResolver {
           case ASPECT_CREATION:
             throw error.aspectCreation();
           case PLATFORM_MAPPING:
-            PlatformMappingException platformMappingException = error.platformMapping();
-            throw new ConfiguredValueCreationException(
-                ctgValue.getTarget(), platformMappingException.getMessage());
+            throw newConfiguredValueCreationException(
+                ctgValue.getTarget(), error.platformMapping(), state);
           case INVALID_PLATFORM:
-            InvalidPlatformException invalidPlatformException = error.invalidPlatform();
-            throw new ConfiguredValueCreationException(
-                ctgValue.getTarget(), invalidPlatformException.getMessage());
+            throw newConfiguredValueCreationException(
+                ctgValue.getTarget(), error.invalidPlatform(), state);
           case TRANSITION_CREATION:
             TransitionCreationException transitionCreationException = error.transitionCreation();
             throw new ConfiguredValueCreationException(
                 ctgValue.getTarget(), transitionCreationException.getMessage());
-          case BUILD_OPTIONS_SCOPE:
-            BuildOptionsScopeFunctionException buildOptionsScopeFunctionException =
-                error.buildOptionsScope();
-            throw new ConfiguredValueCreationException(
-                ctgValue.getTarget(), buildOptionsScopeFunctionException.getMessage());
         }
       }
       if (!state.transitiveState.hasRootCause() && state.dependencyMap == null) {
@@ -879,6 +856,26 @@ public final class DependencyResolver {
                 toolchainTaggedTrimmingTransition.requiresOptionFragments()),
             listener);
     return BuildConfigurationKey.create(toolchainOptions);
+  }
+
+  private static ConfiguredValueCreationException newConfiguredValueCreationException(
+      Target target, Exception cause, State state) {
+    // Keep the generic CONFIGURED_VALUE_CREATION_FAILED detail for ordinary user errors, and only
+    // forward infrastructure failures (including any already recorded in transitive root causes).
+    DetailedExitCode detailedExitCode = DetailedException.findInfrastructureDetailedExitCode(cause);
+    if (detailedExitCode == null && !state.transitiveRootCauses().isEmpty()) {
+      DetailedExitCode rootCauseExitCode =
+          getPrioritizedDetailedExitCode(state.transitiveRootCauses().build());
+      if (rootCauseExitCode != null && rootCauseExitCode.getExitCode().isInfrastructureFailure()) {
+        detailedExitCode = rootCauseExitCode;
+      }
+    }
+    return new ConfiguredValueCreationException(
+        target,
+        /* configuration= */ null,
+        cause.getMessage(),
+        /* rootCauses= */ null,
+        detailedExitCode);
   }
 
   private static DependencyEvaluationException handleDependencyRootCauseError(

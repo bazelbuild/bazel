@@ -75,7 +75,7 @@ public final class TypeChecker extends NodeVisitor {
   // Formats and reports an error at the specified location.
   @FormatMethod
   private void errorf(Location loc, String format, Object... args) {
-    typeTable.errors.add(new SyntaxError(loc, String.format(format, args)));
+    typeTable.addError(new SyntaxError(loc, String.format(format, args)));
   }
 
   private void binaryOperatorError(
@@ -131,20 +131,9 @@ public final class TypeChecker extends NodeVisitor {
         switch (binding.getScope()) {
           case UNIVERSAL -> checkNotNull(module.getUniversalSymbolType(binding.getName()));
           case PREDECLARED -> checkNotNull(module.getPredeclaredSymbolType(binding.getName()));
-          default -> typeTable.getType(binding);
+          default -> typeTable.getAndCacheType(binding);
         };
     return type != null ? type : Types.ANY;
-  }
-
-  private void errorIfKeyNotInt(IndexExpression index, StarlarkType objType, StarlarkType keyType) {
-    if (!StarlarkType.assignableFrom(Types.INT, keyType, typeContext)) {
-      errorf(
-          index.getLbracketLocation(),
-          "'%s' of type '%s' must be indexed by an integer, but got '%s'",
-          index.getObject(),
-          objType.typeRepr(),
-          keyType.typeRepr());
-    }
   }
 
   /**
@@ -154,45 +143,37 @@ public final class TypeChecker extends NodeVisitor {
    * <p>May not be called on type expressions (annotations, var statements, type alias statements).
    */
   private StarlarkType infer(Expression expr) {
-    return switch (expr.kind()) {
-      case IDENTIFIER -> getType((Identifier) expr);
-      case STRING_LITERAL -> Types.STR;
-      case INT_LITERAL -> Types.INT;
-      case FLOAT_LITERAL -> Types.FLOAT;
-      case CAST -> {
-        var cast = (CastExpression) expr;
-        var unused = infer(cast.getValue()); // only to verify the value expr is well-typed
-        yield cast.getStarlarkType();
+    return switch (expr) {
+      case Identifier id -> getType(id);
+      case StringLiteral _ -> Types.STR;
+      case IntLiteral _ -> Types.INT;
+      case FloatLiteral _ -> Types.FLOAT;
+      case Ellipsis _ -> Types.ELLIPSIS;
+      case CastExpression cast -> {
+        var _ = infer(cast.getValue()); // only to verify the value expr is well-typed
+        yield checkNotNull(
+            typeTable.getType(cast), "type tagger should have set type for cast expr '%s'", cast);
       }
-      case DOT -> inferDot((DotExpression) expr);
-      case INDEX -> inferIndex((IndexExpression) expr);
-      case SLICE -> inferSlice((SliceExpression) expr);
-      case LAMBDA -> {
-        var lambda = (LambdaExpression) expr;
+      case DotExpression dot -> inferDot(dot);
+      case IndexExpression index -> inferIndex(index);
+      case SliceExpression slice -> inferSlice(slice);
+      case LambdaExpression lambda -> {
         StarlarkType inferedReturnType = infer(lambda.getBody());
         Types.GeneralCallableType originalType =
             checkNotNull(
                 typeTable.getType(lambda.getResolvedFunction()),
                 "type tagger should have set type for lambda expr '%s'",
                 lambda);
-        if (!originalType.getReturnType().equals(inferedReturnType)) {
+        if (originalType.getReturnType().equals(inferedReturnType)) {
+          yield originalType;
+        } else {
           // Update the lambda function type with a more precise return type.
-          typeTable.setType(
-              lambda.getResolvedFunction(),
-              Types.generalCallable(
-                  originalType.getParameterNames(),
-                  originalType.getParameterTypes(),
-                  originalType.getNumPositionalOnlyParameters(),
-                  originalType.getNumPositionalParameters(),
-                  originalType.getMandatoryParameters(),
-                  originalType.getVarargsType(),
-                  originalType.getKwargsType(),
-                  inferedReturnType));
+          Types.GeneralCallableType updatedType = originalType.withReturnType(inferedReturnType);
+          typeTable.setAnnotatedType(lambda.getResolvedFunction(), updatedType);
+          yield updatedType;
         }
-        yield typeTable.getType(lambda.getResolvedFunction());
       }
-      case LIST_EXPR -> {
-        var list = (ListExpression) expr;
+      case ListExpression list -> {
         List<StarlarkType> elementTypes = new ArrayList<>();
         for (Expression element : list.getElements()) {
           elementTypes.add(infer(element));
@@ -201,8 +182,7 @@ public final class TypeChecker extends NodeVisitor {
             ? Types.tuple(ImmutableList.copyOf(elementTypes))
             : Types.listRvalue(Types.union(elementTypes));
       }
-      case DICT_EXPR -> {
-        var dict = (DictExpression) expr;
+      case DictExpression dict -> {
         List<StarlarkType> keyTypes = new ArrayList<>();
         List<StarlarkType> valueTypes = new ArrayList<>();
         for (var entry : dict.getEntries()) {
@@ -211,12 +191,11 @@ public final class TypeChecker extends NodeVisitor {
         }
         yield Types.dictRvalue(Types.union(keyTypes), Types.union(valueTypes));
       }
-      case CALL ->
+      case CallExpression call ->
           // TODO: #27370 - we could special-case set literals; e.g. check if a call expression is
           // `set()`, verifying using typeContext that `set` is the set type constructor.
-          inferCall((CallExpression) expr);
-      case CONDITIONAL -> {
-        var cond = (ConditionalExpression) expr;
+          inferCall(call);
+      case ConditionalExpression cond -> {
         StarlarkType condType = infer(cond.getCondition());
         StarlarkType thenType = infer(cond.getThenCase());
         StarlarkType elseType = infer(cond.getElseCase());
@@ -226,8 +205,7 @@ public final class TypeChecker extends NodeVisitor {
           yield Types.union(thenType, elseType);
         }
       }
-      case BINARY_OPERATOR -> {
-        var binop = (BinaryOperatorExpression) expr;
+      case BinaryOperatorExpression binop -> {
         StarlarkType xType = infer(binop.getX());
         StarlarkType yType = infer(binop.getY());
         yield inferBinaryOperator(
@@ -239,8 +217,7 @@ public final class TypeChecker extends NodeVisitor {
             yType,
             /* augmentedAssignment= */ false);
       }
-      case UNARY_OPERATOR -> {
-        var unop = (UnaryOperatorExpression) expr;
+      case UnaryOperatorExpression unop -> {
         StarlarkType xType = infer(unop.getX());
         if (xType.equals(Types.NEVER)) {
           yield Types.NEVER;
@@ -262,10 +239,13 @@ public final class TypeChecker extends NodeVisitor {
             xType.typeRepr());
         yield Types.ANY;
       }
-      case COMPREHENSION -> inferComprehension((Comprehension) expr);
+      case Comprehension comp -> inferComprehension(comp);
       default -> {
         // TODO: #28037 - support isinstance expressions.
-        errorf(expr, "UNSUPPORTED: cannot typecheck %s expression", expr.kind());
+        errorf(
+            expr,
+            "UNSUPPORTED: cannot typecheck %s expression",
+            expr instanceof IsInstanceExpression ? "ISINSTANCE" : expr.getClass().getSimpleName());
         yield Types.ANY;
       }
     };
@@ -353,66 +333,46 @@ public final class TypeChecker extends NodeVisitor {
     ImmutableList.Builder<StarlarkType> resultTypes =
         ImmutableList.builderWithExpectedSize(objElemTypes.size());
     for (StarlarkType objElemType : objElemTypes) {
-      if (objElemType.equals(Types.ANY)) {
-        resultTypes.add(Types.ANY);
-
-      } else if (objElemType instanceof Types.FixedLengthTupleType tupleType) {
-        errorIfKeyNotInt(index, objElemType, keyType);
-        var elementTypes = tupleType.getElementTypes();
-        StarlarkType resultType = null;
-        // Project out the type of the specific component if we can statically determine the index.
-        Integer intKey = getIntValueExact(key);
+      @Nullable Integer intKey = getIntValueExact(key);
+      @Nullable StarlarkType resultType = null;
+      try {
+        resultType =
+            intKey != null
+                ? objElemType.inferIndex(intKey, typeContext)
+                : objElemType.inferIndex(keyType, typeContext);
+      } catch (StarlarkType.IndexException.ForSequenceOrString _) {
         if (intKey != null) {
-          int i = intKey;
-          if (i < 0) {
-            // Same logic as for EvalUtils#getSequenceIndex.
-            i += elementTypes.size();
-          }
-          if (0 <= i && i < elementTypes.size()) {
-            resultType = elementTypes.get(i);
-          } else {
-            errorf(
-                index.getLbracketLocation(),
-                "'%s' of type '%s' is indexed by integer %s, which is out-of-range",
-                obj,
-                objType.typeRepr(),
-                intKey);
-            // Don't complain about uses of the result type when we don't even know what result type
-            // the user wanted.
-            return ImmutableList.of(Types.ANY);
-          }
-        }
-        if (resultType == null) {
-          resultType = tupleType.toHomogeneous().getElementType();
-        }
-        resultTypes.add(resultType);
-
-      } else if (objElemType instanceof Types.AbstractSequenceType sequenceType) {
-        errorIfKeyNotInt(index, objType, keyType); // fall through on error
-        resultTypes.add(sequenceType.getElementType());
-
-      } else if (objElemType instanceof Types.AbstractMappingType mappingType) {
-        if (!StarlarkType.assignableFrom(mappingType.getKeyType(), keyType, typeContext)) {
           errorf(
               index.getLbracketLocation(),
-              "'%s' of type '%s' requires key type '%s', but got '%s'",
+              "'%s' of type '%s' is indexed by integer %s, which is out-of-range",
               obj,
               objType.typeRepr(),
-              mappingType.getKeyType(),
+              intKey);
+        } else {
+          errorf(
+              index.getLbracketLocation(),
+              "'%s' of type '%s' must be indexed by an integer, but got '%s'",
+              index.getObject(),
+              objType.typeRepr(),
               keyType.typeRepr());
-          // Fall through to returning the value type.
         }
-        resultTypes.add(mappingType.getValueType());
-
-      } else if (objElemType.equals(Types.STR)) {
-        errorIfKeyNotInt(index, objType, keyType); // fall through on error
-        resultTypes.add(Types.STR);
-
-      } else {
+        return ImmutableList.of(Types.ANY);
+      } catch (StarlarkType.IndexException e) {
+        errorf(
+            index.getLbracketLocation(),
+            "'%s' of type '%s' requires key type '%s', but got '%s'",
+            obj,
+            objType.typeRepr(),
+            e.getSupportedKeyType().typeRepr(),
+            keyType.typeRepr());
+        return ImmutableList.of(Types.ANY);
+      }
+      if (resultType == null) {
         errorf(
             index.getLbracketLocation(), "cannot index '%s' of type '%s'", obj, objType.typeRepr());
         return ImmutableList.of(Types.ANY);
       }
+      resultTypes.add(resultType);
     }
     return resultTypes.build();
   }
@@ -554,7 +514,7 @@ public final class TypeChecker extends NodeVisitor {
           for (StarlarkType yElemType : yTypes) {
             @Nullable
             StarlarkType resultType =
-                StarlarkType.inferBinaryOperator(xElemType, operator, yElemType);
+                StarlarkType.inferBinaryOperator(xElemType, operator, yElemType, typeContext);
             if (resultType == null && operator == TokenKind.STAR) {
               // Tuple repetition is the only case where we need to examine the expressions.
               // TODO: #28037 - We can get rid of the tuple repetition special case if we
@@ -607,19 +567,21 @@ public final class TypeChecker extends NodeVisitor {
     }
 
     StarlarkType callFunctionType = infer(call.getFunction());
+    // Collect and type-check call's argument types (excluding *args and **kwargs, which were
+    // already collected and inferred above by VarargsArgument.of() and KwargsArgument.of()).
+    // Note: we want to type-check args nodes even if callFunctionType is Never or Any.
+    ImmutableList<StarlarkType> argTypes =
+        call.getArguments().stream()
+            .limit(numArgs)
+            .map(arg -> infer(arg.getValue()))
+            .collect(toImmutableList());
+
     if (callFunctionType.equals(Types.NEVER)) {
       return Types.NEVER;
     }
     if (callFunctionType.equals(Types.ANY) || callFunctionType.equals(Types.ANY_CALLABLE)) {
       return Types.ANY;
     }
-
-    // Collect call's argument types (excluding *args and **kwargs).
-    ImmutableList<StarlarkType> argTypes =
-        call.getArguments().stream()
-            .limit(numArgs)
-            .map(arg -> infer(arg.getValue()))
-            .collect(toImmutableList());
 
     ImmutableCollection<StarlarkType> callFunctionTypes = Types.unfoldUnion(callFunctionType);
     ArrayList<StarlarkType> returnTypes = new ArrayList<>();
@@ -669,7 +631,7 @@ public final class TypeChecker extends NodeVisitor {
         }
         // Argument is not residual; check it against the corresponding parameter.
         String parameterName = callable.getParameterNames().get(parameterIndex);
-        StarlarkType parameterType = callable.getParameterTypeByPos(parameterIndex);
+        StarlarkType parameterType = callable.getParameterType(parameterIndex);
         if (callable.isMandatory(parameterIndex)) {
           seenMandatoryParameters.add(parameterName);
         }
@@ -731,34 +693,41 @@ public final class TypeChecker extends NodeVisitor {
   }
 
   private static record VarargsArgument(Expression expr, StarlarkType elementType) {
+    /**
+     * Constructs a {@link VarargsArgument} by inferring a call expression's {@code *args} node;
+     * verifies that its type is consistent with an iterable.
+     */
     @Nullable
     static VarargsArgument of(Argument.Star arg, TypeChecker checker) {
       Expression varargs = arg.getValue();
       StarlarkType varargsType = checker.infer(varargs);
-      StarlarkType varargsElementType = findElementType(varargsType);
+      StarlarkType varargsElementType = findElementType(varargsType, checker.typeContext);
       if (varargsElementType == null) {
         checker.errorf(
-            varargs, "argument after * must be a sequence, not '%s'", varargsType.typeRepr());
+            varargs, "argument after * must be an iterable, not '%s'", varargsType.typeRepr());
         return null;
       }
       return new VarargsArgument(varargs, varargsElementType);
     }
 
     /**
-     * Finds the smallest {@code Sequence[E]} type which is a supertype of the given type, and
+     * Finds the smallest {@code Iterable[E]} type which is a supertype of the given type, and
      * return E; or null if the given type does not have such a supertype.
      */
     @Nullable
-    private static StarlarkType findElementType(StarlarkType maybeSequence) {
+    private static StarlarkType findElementType(StarlarkType maybeSequence, TypeContext context) {
       if (maybeSequence.equals(Types.ANY)) {
         return Types.ANY;
       }
       ImmutableCollection<StarlarkType> unfolded = Types.unfoldUnion(maybeSequence);
       ArrayList<StarlarkType> elements = new ArrayList<>(unfolded.size());
       for (StarlarkType unfoldedElem : unfolded) {
-        // TODO: #28037 - Check getSubtypes() instead of relying purely on Java inheritance.
-        if (unfoldedElem instanceof Types.AbstractSequenceType sequence) {
-          elements.add(sequence.getElementType());
+        @Nullable
+        Types.AbstractIterableType iterable =
+            Types.upcast(
+                unfoldedElem, Types.AbstractIterableType.class, context, Types.ITERABLE_OF_ANY);
+        if (iterable != null) {
+          elements.add(iterable.getElementType());
         } else {
           return null;
         }
@@ -768,6 +737,10 @@ public final class TypeChecker extends NodeVisitor {
   }
 
   private static record KwargsArgument(Expression expr, StarlarkType valueType) {
+    /**
+     * Constructs a {@link KwargsArgument} by inferring a call expression's {@code **kwargs} node;
+     * verifies that its type is consistent with a string-keyed dict.
+     */
     @Nullable
     static KwargsArgument of(Argument.StarStar arg, TypeChecker checker) {
       Expression kwargs = arg.getValue();
@@ -796,8 +769,14 @@ public final class TypeChecker extends NodeVisitor {
       ImmutableCollection<StarlarkType> unfolded = Types.unfoldUnion(maybeMapping);
       ArrayList<StarlarkType> values = new ArrayList<>(unfolded.size());
       for (StarlarkType unfoldedElem : unfolded) {
-        // TODO: #28037 - Check getSubtypes() instead of relying purely on Java inheritance.
-        if (unfoldedElem instanceof Types.AbstractMappingType mapping
+        @Nullable
+        Types.AbstractMappingType mapping =
+            Types.upcast(
+                unfoldedElem,
+                Types.AbstractMappingType.class,
+                context,
+                Types.mapping(Types.ANY, Types.ANY));
+        if (mapping != null
             && StarlarkType.assignableFrom(Types.STR, mapping.getKeyType(), context)) {
           values.add(mapping.getValueType());
         } else {
@@ -985,10 +964,10 @@ public final class TypeChecker extends NodeVisitor {
     }
     if (comp.isDict()) {
       DictExpression.Entry bodyEntry = (DictExpression.Entry) comp.getBody();
-      return Types.dict(infer(bodyEntry.getKey()), infer(bodyEntry.getValue()));
+      return Types.dictRvalue(infer(bodyEntry.getKey()), infer(bodyEntry.getValue()));
     } else {
       Expression bodyElement = (Expression) comp.getBody();
-      return Types.list(infer(bodyElement));
+      return Types.listRvalue(infer(bodyElement));
     }
   }
 
@@ -1003,15 +982,21 @@ public final class TypeChecker extends NodeVisitor {
     } else {
       ArrayList<StarlarkType> varUnionElements = new ArrayList<>();
       for (StarlarkType iterableUnionElement : Types.unfoldUnion(iterableType)) {
-        // TODO: #28037 - Replace with inferring T when assigning iterableType to Collection[T]
-        // TODO: #28037 - Introduce an Iterable type and use it here to match language spec.
-        if (iterableUnionElement.equals(Types.ANY)) {
-          varUnionElements.add(Types.ANY);
-        } else if (iterableUnionElement instanceof Types.AbstractCollectionType collection) {
-          varUnionElements.add(collection.getElementType());
+        @Nullable
+        Types.AbstractIterableType abstractIterable =
+            Types.upcast(
+                iterableUnionElement,
+                Types.AbstractIterableType.class,
+                typeContext,
+                Types.ITERABLE_OF_ANY);
+        if (abstractIterable != null) {
+          varUnionElements.add(abstractIterable.getElementType());
         } else {
           errorf(
-              iterable, "%s operand must be an iterable, got '%s'", what, iterableType.typeRepr());
+              iterable,
+              "%s operand must be an iterable, got '%s'",
+              what,
+              iterableUnionElement.typeRepr());
         }
       }
       varsRhsType = Types.union(varUnionElements);
@@ -1083,8 +1068,8 @@ public final class TypeChecker extends NodeVisitor {
   private void assign(Expression lhs, StarlarkType rhsType) {
     checkState(usesTypeSyntax());
 
-    if (lhs.kind() == Expression.Kind.LIST_EXPR) {
-      assignSequence((ListExpression) lhs, rhsType);
+    if (lhs instanceof ListExpression listLhs) {
+      assignSequence(listLhs, rhsType);
       return;
     }
 
@@ -1100,7 +1085,7 @@ public final class TypeChecker extends NodeVisitor {
       }
     }
 
-    if (lhs instanceof Identifier id && typeTable.getType(id.getBinding()) == null) {
+    if (lhs instanceof Identifier id && typeTable.getAndCacheType(id.getBinding()) == null) {
       // If a variable has not been typed, infer its type from the rhs of the first assignment.
       typeTable.setInferredType(id.getBinding(), rhsType.toLvalue());
     }
@@ -1133,9 +1118,8 @@ public final class TypeChecker extends NodeVisitor {
    * types, int and str, the latter of which is not assignable from 1).
    */
   private ImmutableList<StarlarkType> inferIndividualAssignmentTarget(Expression lhs) {
-    return switch (lhs.kind()) {
-      case Expression.Kind.INDEX -> {
-        IndexExpression indexExpr = (IndexExpression) lhs;
+    return switch (lhs) {
+      case IndexExpression indexExpr -> {
         StarlarkType objectType = infer(indexExpr.getObject());
         StarlarkType keyType = infer(indexExpr.getKey());
         if (!objectType.hasSetIndex()) {
@@ -1147,8 +1131,7 @@ public final class TypeChecker extends NodeVisitor {
         }
         yield inferIndexUnfolded(indexExpr, objectType, keyType);
       }
-      case Expression.Kind.DOT -> {
-        DotExpression dotExpr = (DotExpression) lhs;
+      case DotExpression dotExpr -> {
         StarlarkType objectType = infer(dotExpr.getObject());
         if (!objectType.hasSetField()) {
           errorf(
@@ -1159,7 +1142,7 @@ public final class TypeChecker extends NodeVisitor {
         }
         yield inferDotUnfolded(dotExpr, objectType);
       }
-      case Expression.Kind.IDENTIFIER -> ImmutableList.of(infer(lhs));
+      case Identifier _ -> ImmutableList.of(infer(lhs));
       default -> {
         StarlarkType lhsType = infer(lhs);
         errorf(
@@ -1192,8 +1175,7 @@ public final class TypeChecker extends NodeVisitor {
               lhs.getElements().size());
           return;
         }
-      } else if (!Types.isCollection(rhsType, typeContext)) {
-        // TODO: #28043 - consider checking for an Iterable type (as it is in the eval layer)
+      } else if (!Types.isIterable(rhsType, typeContext)) {
         errorf(lhs, "cannot assign non-iterable type '%s' to '%s'", rhsType.typeRepr(), lhs);
         return;
       }
@@ -1203,10 +1185,17 @@ public final class TypeChecker extends NodeVisitor {
       for (StarlarkType rhsUnionElement : rhsUnionElements) {
         if (rhsUnionElement instanceof Types.FixedLengthTupleType rhsTuple) {
           rhsElementTypes.add(rhsTuple.getElementTypes().get(i));
-        } else if (rhsUnionElement instanceof Types.AbstractCollectionType rhsCollection) {
-          rhsElementTypes.add(rhsCollection.getElementType());
-        } else if (rhsUnionElement.equals(Types.ANY)) {
-          rhsElementTypes.add(Types.ANY);
+        } else {
+          @Nullable
+          Types.AbstractIterableType rhsIterable =
+              Types.upcast(
+                  rhsUnionElement,
+                  Types.AbstractIterableType.class,
+                  typeContext,
+                  Types.ITERABLE_OF_ANY);
+          if (rhsIterable != null) {
+            rhsElementTypes.add(rhsIterable.getElementType());
+          }
         }
       }
       assign(lhs.getElements().get(i), Types.union(rhsElementTypes));
@@ -1309,26 +1298,26 @@ public final class TypeChecker extends NodeVisitor {
               typeTable.getType(function),
               "type tagger should have set type for def statement '%s'",
               def);
-      int numNonSpecialParams = callableType.getParameterTypes().size();
+      int numNonSpecialParams = callableType.getNumNonResidualParameters();
       // Indices of parameters in `def` and their types in `callableType` may be offset:
       // `def f(a: T, *, b: U)` has 3 parameters, but only 2 parameter types in its callableType.
       for (int iParam = 0, iType = 0; iType < numNonSpecialParams; iParam++, iType++) {
         Parameter param = def.getParameters().get(iParam);
         while (!(param instanceof Parameter.Mandatory || param instanceof Parameter.Optional)) {
-          // Skip special params; they are not in callableType.getParameterTypes().
+          // Skip special params; they are not in callableType.
           param = def.getParameters().get(++iParam);
         }
         if (param.getDefaultValue() != null) {
           StarlarkType defaultValueType = infer(param.getDefaultValue());
           if (!StarlarkType.assignableFrom(
-              callableType.getParameterTypeByPos(iType), defaultValueType, typeContext)) {
+              callableType.getParameterType(iType), defaultValueType, typeContext)) {
             errorf(
                 param.getDefaultValue().getStartLocation(),
                 "%s(): parameter '%s' has default value of type '%s', declares '%s'",
                 def.getIdentifier().getName(),
                 param.getName(),
                 defaultValueType.typeRepr(),
-                callableType.getParameterTypeByPos(iType).typeRepr());
+                callableType.getParameterType(iType).typeRepr());
           }
         }
       }
@@ -1402,15 +1391,13 @@ public final class TypeChecker extends NodeVisitor {
     checkState(!functionStack.isEmpty());
     FunctionStackEntry functionStackEntry = functionStack.peek();
     Resolver.Function function = functionStackEntry.function();
-    // May be null if function is the toplevel
-    @Nullable Types.CallableType callableType = typeTable.getType(function);
-    if (callableType != null
-        && !StarlarkType.assignableFrom(callableType.getReturnType(), returnType, typeContext)) {
+    StarlarkType expectedReturnType = typeTable.getReturnType(function);
+    if (!StarlarkType.assignableFrom(expectedReturnType, returnType, typeContext)) {
       errorf(
-          ret.getResult().getStartLocation(),
+          ret.getResult() != null ? ret.getResult() : ret,
           "%s() declares return type '%s' but may return '%s'",
           function.getName(),
-          callableType.getReturnType().typeRepr(),
+          expectedReturnType.typeRepr(),
           returnType.typeRepr());
     }
     functionStackEntry.returns().add(ret);

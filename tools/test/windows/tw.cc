@@ -86,6 +86,9 @@ class TeeImpl : Tee {
                      bazel::windows::AutoHandle* output2,
                      std::unique_ptr<Tee>* result);
 
+  // Waits until the thread has streamed all data written to the input.
+  ~TeeImpl() override;
+
  private:
   static DWORD WINAPI ThreadFunc(LPVOID lpParam);
 
@@ -101,6 +104,7 @@ class TeeImpl : Tee {
   bazel::windows::AutoHandle input_;
   bazel::windows::AutoHandle output1_;
   bazel::windows::AutoHandle output2_;
+  bazel::windows::AutoHandle thread_;
 };
 
 // Buffered input stream (based on a Windows HANDLE) with peek-ahead support.
@@ -562,20 +566,24 @@ bool ExportTmpPath(const Path& cwd, Path* result) {
   return CreateDirectories(*result);
 }
 
-// Set HOME as required by the Bazel Test Encyclopedia.
-bool ExportHome(const Path& test_tmpdir) {
+// Absolutize HOME, which Bazel sets to the (possibly relative) value of
+// TEST_TMPDIR by default, as required by the Bazel Test Encyclopedia.
+bool ExportHome(const Path& cwd) {
   Path home;
   if (!GetPathEnv(L"HOME", &home)) {
     return false;
   }
-  if (blaze_util::IsAbsolute(home.Get())) {
-    // Respect the user-defined HOME in case they set passed it with
-    // --test_env=HOME or --test_env=HOME=C:\\foo
+  if (home.Get().empty()) {
+    // Respect an empty or unset HOME in case the user passed --test_env=HOME=
+    // or --test_env==HOME.
     return true;
-  } else {
-    // Set TEST_TMPDIR as required by the Bazel Test Encyclopedia.
-    return SetPathEnv(L"HOME", test_tmpdir);
   }
+  if (home.Absolutize(cwd) && !SetPathEnv(L"HOME", home)) {
+    LogErrorWithArg2(__LINE__, "Failed to set absolutized envvar", L"HOME",
+                     home.Get());
+    return false;
+  }
+  return true;
 }
 
 bool ExportRunfiles(const Path& cwd, const Path& test_srcdir,
@@ -1497,13 +1505,30 @@ bool TeeImpl::Create(bazel::windows::AutoHandle* input,
                      bazel::windows::AutoHandle* output2,
                      std::unique_ptr<Tee>* result) {
   std::unique_ptr<TeeImpl> tee(new TeeImpl(input, output1, output2));
-  bazel::windows::AutoHandle thread(
-      CreateThread(nullptr, 0, ThreadFunc, tee.get(), 0, nullptr));
-  if (!thread.IsValid()) {
+  tee->thread_ = CreateThread(nullptr, 0, ThreadFunc, tee.get(), 0, nullptr);
+  if (!tee->thread_.IsValid()) {
     return false;
   }
   result->reset(tee.release());
   return true;
+}
+
+TeeImpl::~TeeImpl() {
+  if (!thread_.IsValid()) {
+    return;
+  }
+  // A writer may outlive the job of the test process (see
+  // WaitableProcess::WaitFor), so stop reading from it eventually.
+  static constexpr DWORD kTimeoutMsec = 5000;
+  if (WaitForSingleObject(thread_, kTimeoutMsec) == WAIT_TIMEOUT) {
+    // CancelSynchronousIo has no effect between two I/O calls and not all I/O
+    // can be canceled, so retry for a limited time.
+    ULONGLONG deadline = GetTickCount64() + kTimeoutMsec;
+    do {
+      CancelSynchronousIo(thread_);
+    } while (WaitForSingleObject(thread_, 10) == WAIT_TIMEOUT &&
+             GetTickCount64() < deadline);
+  }
 }
 
 DWORD WINAPI TeeImpl::ThreadFunc(LPVOID lpParam) {
@@ -1683,15 +1708,48 @@ bool GetTestName(std::wstring* result) {
   return true;
 }
 
-std::string CreateErrorTag(int exit_code) {
-  if (exit_code != 0) {
-    std::stringstream ss;
+bool IsValidTestStatus(const std::string& status) {
+  return status == "PASSED" || status == "FAILED" || status == "TIMEOUT" ||
+         status == "INCOMPLETE" || status == "REMOTE_FAILURE" ||
+         status == "FLAKY" || status == "NO_STATUS" ||
+         status == "FAILED_TO_BUILD" || status == "BLAZE_HALTED_BEFORE_TESTING";
+}
+
+bool GetTestStatus(int exit_code, std::string* result) {
+  std::wstring status;
+  if (!GetEnv(L"BAZEL_TEST_STATUS", &status)) {
+    LogError(__LINE__);
+    return false;
+  }
+  std::string acp_status;
+  if (!status.empty() && !WcsToAcp(status, &acp_status)) {
+    LogError(__LINE__, status.c_str());
+    return false;
+  }
+  if (IsValidTestStatus(acp_status)) {
+    *result = acp_status;
+  } else {
+    *result = (exit_code == 0) ? "PASSED" : "FAILED";
+  }
+  return true;
+}
+
+std::string CreateErrorTag(int exit_code, const std::string& test_status) {
+  std::stringstream ss;
+  if (test_status == "TIMEOUT") {
+    if (exit_code != 0) {
+      ss << "<error message=\"exited with error code " << exit_code
+         << "\" type=\"timeout\"></error>";
+    } else {
+      ss << "<error message=\"timed out\" type=\"timeout\"></error>";
+    }
+  } else if (exit_code != 0) {
     ss << "<error message=\"exited with error code " << exit_code
        << "\"></error>";
-    return ss.str();
-  } else {
-    return std::string();
+  } else if (test_status != "PASSED") {
+    ss << "<error message=\"test failed (" << test_status << ")\"></error>";
   }
+  return ss.str();
 }
 
 bool CreateXmlLog(const Path& output, const Path& test_outerr,
@@ -1712,8 +1770,13 @@ bool CreateXmlLog(const Path& output, const Path& test_outerr,
   });
 
   std::wstring test_name;
-  int errors = (exit_code == 0) ? 0 : 1;
-  std::string error_msg = CreateErrorTag(exit_code);
+  std::string test_status;
+  if (!GetTestStatus(exit_code, &test_status)) {
+    LogError(__LINE__);
+    return false;
+  }
+  int errors = (exit_code != 0 || test_status != "PASSED") ? 1 : 0;
+  std::string error_msg = CreateErrorTag(exit_code, test_status);
   if (!GetTestName(&test_name)) {
     LogError(__LINE__);
     return false;
@@ -1751,6 +1814,12 @@ bool CreateXmlLog(const Path& output, const Path& test_outerr,
           "<testsuite name=\""
        << acp_test_name << "\" tests=\"1\" failures=\"0\" errors=\"" << errors
        << "\">\n"
+          "<properties>\n"
+          "<property name=\"bazel.xml.generator\" value=\"fallback\"/>\n"
+          "<property name=\"bazel.test.status\" value=\""
+       << test_status
+       << "\"/>\n"
+          "</properties>\n"
           "<testcase name=\""
        << acp_test_name << "\" classname=\"\" status=\"run\" duration=\""
        << duration.seconds << "\" time=\"" << duration.seconds << "\">"
@@ -1954,7 +2023,7 @@ int TestWrapperMain(int argc, wchar_t** argv) {
                  &runfiles_env_prefix) ||
       !PrintTestLogStartMarker() || !ExportUserName() ||
       !ChdirToRunfiles(exec_root, srcdir) ||
-      !ExportTmpPath(exec_root, &tmpdir) || !ExportHome(tmpdir) ||
+      !ExportTmpPath(exec_root, &tmpdir) || !ExportHome(exec_root) ||
       !ExportRunfiles(exec_root, srcdir, runfiles_env_prefix) ||
       !ExportShardStatusFile(exec_root) || !ExportGtestVariables(tmpdir) ||
       !ExportMiscEnvvars(exec_root) ||

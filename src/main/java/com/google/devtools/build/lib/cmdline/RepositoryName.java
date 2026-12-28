@@ -33,7 +33,6 @@ import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import java.io.IOException;
 import java.util.Objects;
-import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Starlark;
@@ -50,17 +49,6 @@ public class RepositoryName {
 
   @SerializationConstant
   public static final RepositoryName BUILTINS = createUnvalidated("_builtins");
-
-  private static final Pattern VALID_REPO_NAME = Pattern.compile("[\\w\\-.+]*");
-
-  // Must start with a letter. Can contain ASCII letters and digits, underscore, dash, and dot.
-  private static final Pattern VALID_USER_PROVIDED_NAME = Pattern.compile("[a-zA-Z0-9][-.\\w]*$");
-
-  /**
-   * A valid module name must: 1) begin with a lowercase letter; 2) end with a lowercase letter or a
-   * digit; 3) contain only lowercase letters, digits, or one of * '._-'.
-   */
-  public static final Pattern VALID_MODULE_NAME = Pattern.compile("[a-z]([a-z0-9._-]*[a-z0-9])?");
 
   /**
    * Makes sure that name is a valid repository name and creates a new RepositoryName using it.
@@ -120,7 +108,8 @@ public class RepositoryName {
    */
   @Nullable private final String didYouMeanSuffix;
 
-  private final int hashCode;
+  // Marked transient because Codec omits this derived field when serializing in AUTO_CODEC layout.
+  private final transient int hashCode;
 
   private RepositoryName(
       String name,
@@ -145,30 +134,22 @@ public class RepositoryName {
       return;
     }
 
-    // Some special cases for more user-friendly error messages.
-    if (name.equals(".") || name.equals("..")) {
-      throw LabelParser.syntaxErrorf(
-          "invalid repository name '%s': repo names are not allowed to be '%s'", name, name);
-    }
-
-    if (!VALID_REPO_NAME.matcher(name).matches()) {
-      throw LabelParser.syntaxErrorf(
-          "invalid repository name '%s': repo names may contain only A-Z, a-z, 0-9, '-', '_', '.'"
-              + " and '+'",
-          StringUtilities.sanitizeControlChars(name));
+    String error = RepositoryNameValidator.validateRepositoryName(name);
+    if (error != null) {
+      throw LabelParser.syntaxErrorf("invalid repository name '%s': %s", name, error);
     }
   }
 
   /**
    * Validates a repo name provided by the user. Such names have tighter restrictions; for example,
-   * they can only start with a letter, and cannot contain a plus (+).
+   * they can only start with a letter or number, and cannot contain a plus (+).
    */
   public static void validateUserProvidedRepoName(String name) throws EvalException {
-    if (!VALID_USER_PROVIDED_NAME.matcher(name).matches()) {
+    String error = RepositoryNameValidator.validateUserProvidedRepoName(name);
+    if (error != null) {
       throw Starlark.errorf(
-          "invalid user-provided repo name '%s': valid names may contain only A-Z, a-z, 0-9, '-',"
-              + " '_', '.', and must start with a letter or a number",
-          StringUtilities.sanitizeControlChars(name));
+          "invalid user-provided repo name '%s': %s",
+          StringUtilities.sanitizeControlChars(name), error);
     }
   }
 
@@ -305,7 +286,7 @@ public class RepositoryName {
   public PathFragment getRunfilesPath() {
     return isMain()
         ? PathFragment.EMPTY_FRAGMENT
-        : PathFragment.create("..").getRelative(getName());
+        : LabelConstants.EXTERNAL_RUNFILES_PATH_PREFIX.getRelative(getName());
   }
 
   /** Same as {@link #getNameWithAt}. */
@@ -342,6 +323,11 @@ public class RepositoryName {
     @Override
     public Class<RepositoryName> getEncodedClass() {
       return RepositoryName.class;
+    }
+
+    @Override
+    public SerializationLayout getSerializationLayout() {
+      return SerializationLayout.AUTO_CODEC;
     }
 
     @Override

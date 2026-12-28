@@ -16,10 +16,11 @@ package com.google.devtools.build.lib.skyframe.serialization;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import com.github.luben.zstd.RecyclingBufferPool;
+import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
 import com.google.common.collect.ImmutableList;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.skyframe.serialization.ChunkedValueSerialization.ChunkingResult;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -36,7 +37,6 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public final class ChunkedValueSerializationTest {
 
-  private final CompressionService compressionService = new CompressionServiceImpl();
   private FingerprintValueService fingerprintValueService;
 
   @Before
@@ -50,13 +50,52 @@ public final class ChunkedValueSerializationTest {
   }
 
   @Test
+  public void maybeCompressAndChunk_oneShotZstd_roundTripsThroughZstdInputStream()
+      throws Exception {
+    byte[] originalData = new byte[4000];
+    Random random = new Random(42);
+    // Mimics a NestedSet leaf array (NestedArrayCodec), where each 20-byte element consists of:
+    //   - 1 byte: isSubarray = false (0)
+    //   - 2 bytes: varint codec tag for the shared element codec (0xa8, 0x01)
+    //   - 16 bytes: random PackedFingerprint of the shared element
+    //   - 1 byte: post-serialization memoization ID tag
+    for (int entryIndex = 0; entryIndex * 20 < originalData.length; entryIndex++) {
+      int offset = entryIndex * 20;
+      originalData[offset] = 0; // isSubarray = false
+      originalData[offset + 1] = (byte) 0xa8; // varint codec tag (low byte)
+      originalData[offset + 2] = 1; // varint codec tag (high byte)
+      byte[] fingerprint = new byte[PackedFingerprint.BYTES];
+      random.nextBytes(fingerprint);
+      System.arraycopy(fingerprint, 0, originalData, offset + 3, PackedFingerprint.BYTES);
+      originalData[offset + 19] = (byte) entryIndex; // memoization ID tag
+    }
+    List<WriteStatus> writeStatuses = new ArrayList<>();
+
+    ChunkingResult result =
+        ChunkedValueSerialization.maybeCompressAndChunk(
+            originalData, fingerprintValueService, writeStatuses::add);
+
+    assertThat(result.serializedBytes()[0]).isEqualTo(ChunkedValueSerialization.ZSTD_COMPRESSED);
+    assertThat(result.serializedBytes().length).isLessThan(originalData.length);
+    ByteArrayOutputStream decompressedOut = new ByteArrayOutputStream();
+    try (InputStream zstdIn =
+        new ZstdInputStreamNoFinalizer(
+            new ByteArrayInputStream(
+                result.serializedBytes(), 1, result.serializedBytes().length - 1),
+            RecyclingBufferPool.INSTANCE)) {
+      zstdIn.transferTo(decompressedOut);
+    }
+    assertThat(decompressedOut.toByteArray()).isEqualTo(originalData);
+  }
+
+  @Test
   public void maybeCompressAndChunk_smallData_returnsUncompressed() {
     byte[] smallData = new byte[] {1, 2, 3, 4, 5};
     List<WriteStatus> writeStatuses = new ArrayList<>();
 
     ChunkingResult result =
         ChunkedValueSerialization.maybeCompressAndChunk(
-            smallData, compressionService, fingerprintValueService, writeStatuses::add);
+            smallData, fingerprintValueService, writeStatuses::add);
 
     assertThat(result.isChunked()).isFalse();
     assertThat(result.serializedBytes()[0]).isEqualTo(ChunkedValueSerialization.UNCOMPRESSED);
@@ -77,7 +116,7 @@ public final class ChunkedValueSerializationTest {
     List<WriteStatus> writeStatuses = new ArrayList<>();
     ChunkingResult result =
         ChunkedValueSerialization.maybeCompressAndChunk(
-            originalData, compressionService, fingerprintValueService, writeStatuses::add);
+            originalData, fingerprintValueService, writeStatuses::add);
 
     assertThat(result.isChunked()).isTrue();
     assertThat(ChunkedValueSerialization.isChunked(result.serializedBytes())).isTrue();
@@ -104,7 +143,8 @@ public final class ChunkedValueSerializationTest {
 
     InputStream seqStream = ChunkedValueSerialization.toSequenceInputStream(chunks);
     ByteArrayOutputStream decompressedOut = new ByteArrayOutputStream();
-    try (InputStream zstdIn = compressionService.newZstdInputStream(seqStream)) {
+    try (InputStream zstdIn =
+        new ZstdInputStreamNoFinalizer(seqStream, RecyclingBufferPool.INSTANCE)) {
       zstdIn.transferTo(decompressedOut);
     }
 
@@ -120,7 +160,7 @@ public final class ChunkedValueSerializationTest {
 
     ChunkingResult result =
         ChunkedValueSerialization.maybeCompressAndChunk(
-            compressibleData, compressionService, fingerprintValueService, writeStatuses::add);
+            compressibleData, fingerprintValueService, writeStatuses::add);
 
     assertThat(result.isChunked()).isFalse();
     assertThat(result.serializedBytes()[0]).isEqualTo(ChunkedValueSerialization.ZSTD_COMPRESSED);
@@ -139,7 +179,7 @@ public final class ChunkedValueSerializationTest {
     ChunkedValueSerialization.setChunkSizeForTesting(200);
     ChunkingResult result =
         ChunkedValueSerialization.maybeCompressAndChunk(
-            testChunkSizeData, compressionService, fingerprintValueService, writeStatuses::add);
+            testChunkSizeData, fingerprintValueService, writeStatuses::add);
 
     byte[] validRefBlob = result.serializedBytes();
     assertThat(ChunkedValueSerialization.isChunked(validRefBlob)).isTrue();
@@ -158,7 +198,7 @@ public final class ChunkedValueSerializationTest {
     ChunkedValueSerialization.setChunkSizeForTesting(200);
     ChunkingResult result =
         ChunkedValueSerialization.maybeCompressAndChunk(
-            testChunkSizeData, compressionService, fingerprintValueService, writeStatuses::add);
+            testChunkSizeData, fingerprintValueService, writeStatuses::add);
 
     byte[] validRefBlob = result.serializedBytes();
 

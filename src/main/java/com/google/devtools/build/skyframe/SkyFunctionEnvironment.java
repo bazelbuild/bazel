@@ -80,6 +80,13 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
 
   private boolean building = true;
   private SkyKey depErrorKey = null;
+
+  /**
+   * Whether the {@link SkyFunction} requested a dep in error without handling its exception, so
+   * that it observed the dep's value as missing.
+   */
+  private boolean unhandledChildError = false;
+
   private final SkyKey skyKey;
   private final GroupedDeps previouslyRequestedDeps;
 
@@ -713,9 +720,11 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
       resultCallback.acceptValue(depKey, skyValue);
       return true;
     }
-    if (result instanceof Exception exception
-        && resultCallback.tryHandleException(depKey, exception)) {
-      return true;
+    if (result instanceof Exception exception) {
+      if (resultCallback.tryHandleException(depKey, exception)) {
+        return true;
+      }
+      unhandledChildError = true;
     }
     valuesMissing = true;
     return false;
@@ -756,6 +765,7 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
     if (result instanceof Exception) {
       SkyFunctionException.throwIfInstanceOf(
           (Exception) result, exceptionClass1, exceptionClass2, exceptionClass3, exceptionClass4);
+      unhandledChildError = true;
     }
     valuesMissing = true;
     return null;
@@ -805,6 +815,14 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
   @Nullable
   SkyKey getDepErrorKey() {
     return depErrorKey;
+  }
+
+  /**
+   * Returns whether the {@link SkyFunction} requested a dep in error without handling its
+   * exception.
+   */
+  boolean hasUnhandledChildError() {
+    return unhandledChildError;
   }
 
   @Override
@@ -981,6 +999,10 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
       }
     }
 
+    if (value != null) {
+      evaluatorContext.getProgressReceiver().committing(skyKey, value, temporaryDirectDeps);
+    }
+
     // If this entry is dirty, setValue may not actually change it, if it determines that the data
     // being written now is the same as the data already present in the entry. We detect this case
     // by comparing versions before and after setting the value.
@@ -1123,10 +1145,14 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
     return this;
   }
 
-  @SuppressWarnings("unchecked")
   @Override
   public <T extends SkyKeyComputeState> T getState(Supplier<T> stateSupplier) {
-    return (T) evaluatorContext.stateCache().get(skyKey, k -> stateSupplier.get());
+    return evaluatorContext.stateCache().get(skyKey, stateSupplier);
+  }
+
+  @Override
+  public <T extends SkyKeyComputeState> T getNonEvictableState(Supplier<T> stateSupplier) {
+    return evaluatorContext.stateCache().getNonEvictable(skyKey, stateSupplier);
   }
 
   boolean encounteredErrorDuringBubbling() {

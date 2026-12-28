@@ -88,8 +88,8 @@ class GcChurningDetector {
     }
   }
 
-  // This is called from MemoryPressureListener on a single memory-pressure-listener-0 thread, so it
-  // should never be called concurrently, but mark it synchronized for good measure.
+  // This is called from MemoryPressureListener on a single memory-pressure-oom-detector-0 thread,
+  // so it should never be called concurrently, but mark it synchronized for good measure.
   synchronized void handle(MemoryPressureEvent event) {
     if (!event.wasFullGc() || event.wasManualGc()) {
       return;

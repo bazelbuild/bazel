@@ -26,13 +26,10 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TestName;
 import org.junit.runner.Description;
-import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /**
  * Tests for {@link JUnit4TestNameListener}.
  */
-@RunWith(JUnit4.class)
 public class JUnit4TestNameListenerTest {
   private JUnit4TestNameListener testNameListener;
   private TestNameProvider testNameProviderForTesting;

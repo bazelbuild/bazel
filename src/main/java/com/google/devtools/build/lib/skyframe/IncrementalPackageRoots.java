@@ -86,6 +86,7 @@ public class IncrementalPackageRoots implements PackageRoots {
   private final IgnoredSubdirectories ignoredPaths;
 
   private final boolean allowExternalRepositories;
+  private final boolean createOutputPath;
   @Nullable private EventBus eventBus;
   @Nullable private final PackageRootLookup fallbackPackageRootLookup;
 
@@ -99,6 +100,7 @@ public class IncrementalPackageRoots implements PackageRoots {
       String prefix,
       IgnoredSubdirectories ignoredPaths,
       boolean allowExternalRepositories,
+      boolean createOutputPath,
       @Nullable PackageRootLookup fallbackPackageRootLookup) {
     this.threadSafeExternalRepoPackageRootsMap = new ConcurrentHashMap<>();
     this.execroot = execroot;
@@ -107,6 +109,7 @@ public class IncrementalPackageRoots implements PackageRoots {
     this.ignoredPaths = ignoredPaths;
     this.eventBus = eventBus;
     this.allowExternalRepositories = allowExternalRepositories;
+    this.createOutputPath = createOutputPath;
     this.fallbackPackageRootLookup = fallbackPackageRootLookup;
     this.symlinkPlantingPool =
         MoreExecutors.listeningDecorator(
@@ -140,6 +143,32 @@ public class IncrementalPackageRoots implements PackageRoots {
       IgnoredSubdirectories ignoredSubdirectories,
       boolean allowExternalRepositories,
       @Nullable PackageRootLookup fallbackPackageRootLookup) {
+    return createAndRegisterToEventBus(
+        execroot,
+        singleSourceRoot,
+        eventBus,
+        prefix,
+        ignoredSubdirectories,
+        allowExternalRepositories,
+        /* createOutputPath= */ true,
+        fallbackPackageRootLookup);
+  }
+
+  /**
+   * Creates an {@link IncrementalPackageRoots} and registers it to the given event bus.
+   *
+   * @param createOutputPath whether to create the output path below the execroot before planting
+   *     symlinks. Pass false if the output service doesn't keep the output path on disk.
+   */
+  public static IncrementalPackageRoots createAndRegisterToEventBus(
+      Path execroot,
+      Root singleSourceRoot,
+      EventBus eventBus,
+      String prefix,
+      IgnoredSubdirectories ignoredSubdirectories,
+      boolean allowExternalRepositories,
+      boolean createOutputPath,
+      @Nullable PackageRootLookup fallbackPackageRootLookup) {
     IncrementalPackageRoots incrementalPackageRoots =
         new IncrementalPackageRoots(
             execroot,
@@ -148,6 +177,7 @@ public class IncrementalPackageRoots implements PackageRoots {
             prefix,
             ignoredSubdirectories,
             allowExternalRepositories,
+            createOutputPath,
             fallbackPackageRootLookup);
     eventBus.register(incrementalPackageRoots);
     return incrementalPackageRoots;
@@ -178,12 +208,15 @@ public class IncrementalPackageRoots implements PackageRoots {
    *
    * We'd plant the symlink to "noclash" first, then wait to see whether we need "foo" or "Foo". If
    * we end up needing both, throw an error. See {@link #recursiveRegisterAndPlantMissingSymlinks}.
+   *
+   * <p>The same applies to a source entry that the file system maps onto a directory Bazel owns in
+   * the execroot, e.g. "External" onto "external": it is only planted if needed, which then fails.
    */
   public void eagerlyPlantSymlinksToSingleSourceRoot() throws AbruptExitException {
     try {
       maybeConflictingBaseNamesLowercase =
           SymlinkForest.eagerlyPlantSymlinkForestSinglePackagePath(
-              execroot, singleSourceRoot.asPath(), prefix, ignoredPaths);
+              execroot, singleSourceRoot.asPath(), prefix, ignoredPaths, createOutputPath);
     } catch (IOException e) {
       throwAbruptExitException(e);
     }
@@ -356,28 +389,7 @@ public class IncrementalPackageRoots implements PackageRoots {
         }
 
         if (lazilyPlantedSymlinksRef.add(link)) {
-          try {
-            link.createSymbolicLink(target);
-          } catch (IOException e) {
-            StringBuilder errorMessage =
-                new StringBuilder(
-                    String.format("Failed to plant a symlink: %s -> %s", link, target));
-            if (link.exists() && link.isSymbolicLink()) {
-              // If the link already exists, it must mean that we're planting from a
-              // case-insensitive file system and this is a legitimate conflict.
-              // TODO(b/295300378) We technically can go deeper here and try to create the subdirs
-              // to try to resolve the conflict, but the complexity isn't worth it at the moment
-              // and the non-skymeld code path isn't doing any better. Revisit if necessary.
-              Path existingTarget = link.resolveSymbolicLinks();
-              if (!existingTarget.equals(target)) {
-                errorMessage.append(
-                    String.format(
-                        ". Found an existing conflicting symlink: %s -> %s", link, existingTarget));
-              }
-            }
-
-            throw new SymlinkPlantingException(errorMessage.toString(), e);
-          }
+          SymlinkForest.plantPotentiallyConflictingSymlink(link, target);
         }
       }
     } catch (IOException | SymlinkPlantingException e) {

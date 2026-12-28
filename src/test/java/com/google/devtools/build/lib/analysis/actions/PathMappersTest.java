@@ -27,8 +27,11 @@ import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
+import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions.OutputPathsMode;
+import com.google.devtools.build.lib.analysis.test.TestProvider;
+import com.google.devtools.build.lib.analysis.test.TestRunnerAction;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
@@ -38,6 +41,8 @@ import com.google.devtools.build.lib.rules.java.JavaCompileAction;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkSemantics;
@@ -407,6 +412,12 @@ public class PathMappersTest extends BuildViewTestCase {
     assertThat(pathMapper.isNoop()).isFalse();
     assertThat(pathMapper.map(PathFragment.create("pkg/file")))
         .isEqualTo(PathFragment.create("pkg/file"));
+    assertThat(pathMapper.map(PathFragment.create("bazel-out")))
+        .isEqualTo(PathFragment.create("bazel-out"));
+    assertThat(pathMapper.map(PathFragment.create("bazel-out/volatile-status.txt")))
+        .isEqualTo(PathFragment.create("bazel-out/volatile-status.txt"));
+    assertThat(pathMapper.map(PathFragment.create("blaze-out/build-info.txt")))
+        .isEqualTo(PathFragment.create("blaze-out/build-info.txt"));
     assertThat(pathMapper.map(PathFragment.create("bazel-out/k8-fastbuild-ST-12345/bin/pkg/file")))
         .isEqualTo(PathFragment.create("bazel-out/pm-k8-fastbuild-ST-12345/bin/pkg/file"));
   }
@@ -578,5 +589,170 @@ public class PathMappersTest extends BuildViewTestCase {
     assertThat(spawn.getArguments()).doesNotContain(format("%s/cfg/bin/collide/a.out", outDir));
     assertThat(spawn.getArguments().stream().anyMatch(arg -> arg.endsWith("/bin/collide/a.out")))
         .isTrue();
+  }
+
+  @Test
+  public void starlarkRule_workspaceStatusFiles() throws Exception {
+    scratch.file("defs/BUILD");
+    scratch.file(
+        "defs/defs.bzl",
+        """
+        def _root_path(file):
+            if not file.path.startswith(file.root.path + "/"):
+                fail("Expected %s to start with %s/" % (file.path, file.root.path))
+            return file.root.path
+
+        def my_rule_impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name)
+            status_files = [ctx.info_file, ctx.version_file]
+            args = ctx.actions.args()
+            args.add(out)
+            args.add_all(status_files)
+            args.add_all(status_files, map_each = _root_path)
+            ctx.actions.run(
+                executable = ctx.executable.tool.path,
+                arguments = [args],
+                inputs = status_files,
+                outputs = [out],
+                tools = [ctx.executable.tool],
+                execution_requirements = {"supports-path-mapping": "1"},
+            )
+            return DefaultInfo(files = depset([out]))
+        my_rule = rule(
+            implementation = my_rule_impl,
+            attrs = {
+                "tool": attr.label(
+                    default = "//foo:script",
+                    cfg = "exec",
+                    executable = True,
+                ),
+            },
+        )
+        """);
+    scratch.file(
+        "foo/BUILD",
+        """
+        load('//test_defs:foo_binary.bzl', 'foo_binary')
+        foo_binary(
+            name = 'script',
+            srcs = ['script.sh'],
+            visibility = ['//visibility:public'],
+        )
+        """);
+    scratch.file(
+        "BUILD",
+        """
+        load("//defs:defs.bzl", "my_rule")
+        my_rule(name = "my_rule")
+        """);
+
+    SpawnAction action = (SpawnAction) getGeneratingActionForLabel("//:my_rule");
+    // Verify action key computation (PathMapperConstants.FOR_FINGERPRINTING) also leaves workspace
+    // status files unmapped so file.root.path stays a prefix of file.path.
+    assertThat(action.getKey(actionKeyContext, /* inputMetadataProvider= */ null)).isNotEmpty();
+    Spawn spawn =
+        action.getSpawn(
+            new ActionExecutionContextBuilder()
+                .setMetadataProvider(new FakeActionInputFileCache())
+                .build());
+
+    assertThat(spawn.getPathMapper().isNoop()).isFalse();
+    String outDir = analysisMock.getProductName() + "-out";
+    assertThat(spawn.getArguments())
+        .containsExactly(
+            "%s/cfg/bin/foo/script".formatted(outDir),
+            "%s/cfg/bin/my_rule".formatted(outDir),
+            "%s/build-info.txt".formatted(outDir),
+            "%s/build-changelist.txt".formatted(outDir),
+            outDir,
+            outDir)
+        .inOrder();
+  }
+
+  @Test
+  public void testRunnerAction_environmentVariablesStripped() throws Exception {
+    useConfiguration(
+        "--experimental_output_paths=strip",
+        "--modify_execution_info=TestRunner=+supports-path-mapping");
+    scratch.file("tests/test.sh", "#!/bin/bash", "exit 0");
+    scratch.file(
+        "tests/BUILD",
+        """
+        load('//test_defs:foo_test.bzl', 'foo_test')
+        foo_test(
+            name = "test",
+            srcs = ["test.sh"],
+        )
+        """);
+
+    ConfiguredTarget testTarget = getConfiguredTarget("//tests:test");
+    TestRunnerAction action =
+        (TestRunnerAction)
+            getGeneratingAction(TestProvider.getTestStatusArtifacts(testTarget).get(0));
+
+    PathMapper pathMapper =
+        PathMappers.create(
+            action,
+            PathMappers.getOutputPathsMode(action.getConfiguration()),
+            /* isStarlarkAction= */ false,
+            /* inputMetadataProvider= */ null);
+    Map<String, String> env = new HashMap<>();
+    action.setupEnvVariables(env, pathMapper);
+
+    String outDir = analysisMock.getProductName() + "-out";
+    assertThat(env)
+        .containsEntry("XML_OUTPUT_FILE", format("%s/cfg/testlogs/tests/test/test.xml", outDir));
+    assertThat(env)
+        .containsEntry(
+            "TEST_WARNINGS_OUTPUT_FILE",
+            format("%s/cfg/testlogs/tests/test/test.warnings", outDir));
+    assertThat(env)
+        .containsEntry(
+            "TEST_UNDECLARED_OUTPUTS_DIR",
+            format("%s/cfg/testlogs/tests/test/test.outputs", outDir));
+    assertThat(env)
+        .containsEntry(
+            "TEST_PREMATURE_EXIT_FILE",
+            format("%s/cfg/testlogs/tests/test/test.exited_prematurely", outDir));
+    assertThat(env)
+        .containsEntry(
+            "TEST_UNUSED_RUNFILES_LOG_FILE",
+            format("%s/cfg/testlogs/tests/test/test.unused_runfiles_log", outDir));
+
+    Map<String, String> unmappedEnv = new HashMap<>();
+    action.setupEnvVariables(unmappedEnv);
+    assertThat(unmappedEnv.get("XML_OUTPUT_FILE")).doesNotContain(format("%s/cfg/", outDir));
+  }
+
+  @Test
+  public void testRunnerAction_disabledWithoutStripMode() throws Exception {
+    useConfiguration("--experimental_output_paths=off");
+    scratch.file("tests2/test.sh", "#!/bin/bash", "exit 0");
+    scratch.file(
+        "tests2/BUILD",
+        """
+        load('//test_defs:foo_test.bzl', 'foo_test')
+        foo_test(
+            name = "test",
+            srcs = ["test.sh"],
+        )
+        """);
+
+    ConfiguredTarget testTarget = getConfiguredTarget("//tests2:test");
+    TestRunnerAction action =
+        (TestRunnerAction)
+            getGeneratingAction(TestProvider.getTestStatusArtifacts(testTarget).get(0));
+
+    PathMapper pathMapper =
+        PathMappers.create(
+            action,
+            PathMappers.getOutputPathsMode(action.getConfiguration()),
+            /* isStarlarkAction= */ false,
+            /* inputMetadataProvider= */ null);
+    Map<String, String> env = new HashMap<>();
+    action.setupEnvVariables(env, pathMapper);
+
+    String outDir = analysisMock.getProductName() + "-out";
+    assertThat(env.get("XML_OUTPUT_FILE")).doesNotContain(format("%s/cfg/", outDir));
   }
 }

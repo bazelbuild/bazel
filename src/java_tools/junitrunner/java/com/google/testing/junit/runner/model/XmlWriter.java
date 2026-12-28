@@ -17,6 +17,7 @@ package com.google.testing.junit.runner.model;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.testing.junit.runner.util.XmlEscapers;
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
@@ -32,6 +33,16 @@ import java.util.List;
 public class XmlWriter {
   // VisibleForTesting
   static final String EOL = System.getProperty("line.separator", "\n");
+  private static final String[] indents = {
+    "", // force line breaks
+    "  ",
+    "    ",
+    "      ",
+    "        ",
+    "          ",
+    "            ",
+    "              ",
+  };
 
   private final Writer writer;
   private boolean started;
@@ -44,7 +55,8 @@ public class XmlWriter {
    * @param outputStream stream to write to
    */
   public XmlWriter(OutputStream outputStream) {
-    this(new OutputStreamWriter(outputStream, UTF_8));
+    // Buffer writes so small element/attribute fragments aren't UTF-8 encoded individually.
+    this(new BufferedWriter(new OutputStreamWriter(outputStream, UTF_8)));
   }
 
   private XmlWriter(Writer writer) {
@@ -101,6 +113,9 @@ public class XmlWriter {
 
   private String indentation() {
     int stackSize = elementStack.size();
+    if (stackSize < indents.length) {
+      return indents[stackSize];
+    }
     StringBuilder ident = new StringBuilder(2 * stackSize);
     for (int i = 0; i < stackSize; i++) {
       ident.append("  ");
@@ -123,7 +138,10 @@ public class XmlWriter {
     }
     closeElement();
     inElement = true;
-    writer.append(EOL + indentation() + "<" + elementName);
+    writer.write(EOL);
+    writer.write(indentation());
+    writer.write('<');
+    writer.write(elementName);
     elementStack.add(elementName);
   }
 
@@ -188,11 +206,13 @@ public class XmlWriter {
   }
 
   private void writeAttributeWithoutEscaping(String name, String value) throws IOException {
-    writer.write(" " + name + "='");
+    writer.write(' ');
+    writer.write(name);
+    writer.write("='");
     if (value != null) {
       writer.write(value);
     }
-    writer.write("'");
+    writer.write('\'');
   }
 
   /**

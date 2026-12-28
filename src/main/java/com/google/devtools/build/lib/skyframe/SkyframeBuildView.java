@@ -20,6 +20,7 @@ import static com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil.co
 import static com.google.devtools.build.lib.skyframe.ConflictCheckingMode.NONE;
 import static com.google.devtools.build.lib.skyframe.ConflictCheckingMode.UPON_CONFIGURED_OBJECT_CREATION;
 import static com.google.devtools.build.lib.skyframe.ConflictCheckingMode.WITH_TRAVERSAL;
+import static com.google.devtools.build.lib.skyframe.SkyframeExecutor.isAnalysisPhaseActionLookupKey;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
@@ -59,6 +60,8 @@ import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
 import com.google.devtools.build.lib.analysis.DependencyKind;
 import com.google.devtools.build.lib.analysis.ExecGroupCollection;
 import com.google.devtools.build.lib.analysis.ExecGroupCollection.InvalidExecGroupException;
+import com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider;
+import com.google.devtools.build.lib.analysis.RequiredFragmentsUtil;
 import com.google.devtools.build.lib.analysis.ResolvedToolchainContext;
 import com.google.devtools.build.lib.analysis.TargetAndConfiguration;
 import com.google.devtools.build.lib.analysis.ToolchainCollection;
@@ -74,8 +77,8 @@ import com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoade
 import com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoader.StarlarkExecTransitionLoadingException;
 import com.google.devtools.build.lib.analysis.config.StarlarkTransitionCache;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider;
+import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
 import com.google.devtools.build.lib.analysis.test.AnalysisFailurePropagationException;
-import com.google.devtools.build.lib.analysis.test.CoverageArtifactsKnownEvent;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.BuildGraphMetrics;
@@ -111,6 +114,7 @@ import com.google.devtools.build.skyframe.ErrorInfo;
 import com.google.devtools.build.skyframe.EvaluationProgressReceiver;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.GroupedDeps;
+import com.google.devtools.build.skyframe.InMemoryNodeEntry;
 import com.google.devtools.build.skyframe.NodeEntry.DirtyType;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -129,6 +133,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /**
@@ -138,6 +143,12 @@ import javax.annotation.Nullable;
  */
 public final class SkyframeBuildView {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+
+  /**
+   * The maximum length of an option value shown when reporting which options caused the analysis
+   * cache to be discarded. Longer values (e.g. of list-valued options) are truncated.
+   */
+  private static final int MAX_OPTION_VALUE_LENGTH_TO_SHOW = 100;
 
   private final ConfiguredTargetFactory factory;
   private final ArtifactFactory artifactFactory;
@@ -150,6 +161,7 @@ public final class SkyframeBuildView {
   // invalidated or newly evaluated).
   private final ActionLookupValueProgressReceiver progressReceiver =
       new ActionLookupValueProgressReceiver();
+  private final TransitiveTargetCounter transitiveTargetCounter = new TransitiveTargetCounter();
   // Used to see if checks of graph consistency need to be done after analysis.
   private volatile boolean someActionLookupValueEvaluated = false;
 
@@ -174,6 +186,14 @@ public final class SkyframeBuildView {
   private boolean foundActionConflictInLatestCheck;
 
   private final StarlarkTransitionCache starlarkTransitionCache = new StarlarkTransitionCache();
+  private final ConcurrentHashMap<ConfiguredTargetKey, ConfiguredTargetKey> trimmedCtOwners =
+      new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<TrimmedAspectOwnerKey, AspectKey> trimmedAspectOwners =
+      new ConcurrentHashMap<>();
+  // Tracks ActionLookupKeys whose values were delegated via trimming so that, if dirtied on an
+  // incremental build, they rebuild directly instead of re-checking a potentially unrelated owner
+  // configuration.
+  private final Set<ActionLookupKey> trimmedDelegatedKeys = ConcurrentHashMap.newKeySet();
 
   public SkyframeBuildView(
       ArtifactFactory artifactFactory,
@@ -194,6 +214,11 @@ public final class SkyframeBuildView {
 
   public void resetProgressReceiver() {
     progressReceiver.reset();
+  }
+
+  /** Counts the transitive analysis nodes and actions of top-level targets. */
+  public TransitiveTargetCounter getTransitiveTargetCounter() {
+    return transitiveTargetCounter;
   }
 
   public TotalAndConfiguredTargetOnlyMetric getEvaluatedCounts() {
@@ -247,13 +272,27 @@ public final class SkyframeBuildView {
       return "Build options have changed";
     }
 
+    // Each entry is the option name followed by its old and new values, e.g.
+    // "--compilation_mode ('fastbuild' -> 'opt')".
     ImmutableList<String> relevantDifferences =
         Streams.concat(
-                diff.getChangedStarlarkOptions().stream().map(Label::getCanonicalForm),
-                nativeCacheInvalidatingDifferences.stream().map(OptionDefinition::getOptionName))
-            .map(s -> "--" + s)
+                diff.getChangedStarlarkOptions().stream()
+                    .map(label ->
+                        describeOptionChange(
+                            label.getCanonicalForm(),
+                            describeStarlarkOptionValue(oldOptions, label),
+                            describeStarlarkOptionValue(newOptions, label))),
+                nativeCacheInvalidatingDifferences.stream()
+                    .map(definition ->
+                        describeOptionChange(
+                            definition.getOptionName(),
+                            describeOptionValue(diff.getFirst().get(definition)),
+                            describeOptionValue(
+                                Iterables.getOnlyElement(diff.getSecond().get(definition))))))
             // Sorting the list to ensure that (if truncated through maxDifferencesToShow) the
-            // options in the message remain stable.
+            // options in the message remain stable. Every entry starts with the option name
+            // followed by a space, which sorts before any character that can appear in a name, so
+            // this orders the entries by option name.
             .sorted()
             .collect(toImmutableList());
 
@@ -275,6 +314,30 @@ public final class SkyframeBuildView {
           Joiner.on(", ").join(relevantDifferences.subList(0, relevantDifferences.size() - 1)),
           Iterables.getLast(relevantDifferences));
     }
+  }
+
+  private static String describeOptionChange(String name, String oldValue, String newValue) {
+    return String.format("--%s (%s -> %s)", name, oldValue, newValue);
+  }
+
+  /**
+   * Describes the value of a Starlark option, which is absent from the {@link BuildOptions} if it
+   * is set to its default value.
+   */
+  private static String describeStarlarkOptionValue(BuildOptions options, Label buildSetting) {
+    Object value = options.getStarlarkOptions().get(buildSetting);
+    return value == null ? "<default>" : describeOptionValue(value);
+  }
+
+  private static String describeOptionValue(@Nullable Object value) {
+    if (value == null) {
+      return "null";
+    }
+    String description = value.toString();
+    if (description.length() > MAX_OPTION_VALUE_LENGTH_TO_SHOW) {
+      description = description.substring(0, MAX_OPTION_VALUE_LENGTH_TO_SHOW) + "...";
+    }
+    return "'" + description + "'";
   }
 
   // TODO(schmitt): This method assumes that the only option that can cause multiple target
@@ -392,6 +455,7 @@ public final class SkyframeBuildView {
       skyframeExecutor.clearAnalysisCache(topLevelTargets, topLevelAspects);
     }
     starlarkTransitionCache.clear();
+    trimmedDelegatedKeys.clear();
   }
 
   /**
@@ -465,6 +529,7 @@ public final class SkyframeBuildView {
           /* hasLoadingError= */ false,
           /* hasAnalysisError= */ false,
           /* hasActionConflicts= */ false,
+          /* analysisDetailedExitCode= */ null,
           cts,
           evaluationResult.getWalkableGraph(),
           aspects,
@@ -601,6 +666,7 @@ public final class SkyframeBuildView {
         errorProcessingResult.hasLoadingError(),
         evaluationResult.hasError() || foundActionConflictInLatestCheck,
         foundActionConflictInLatestCheck,
+        errorProcessingResult.analysisDetailedExitCode(),
         cts,
         evaluationResult.getWalkableGraph(),
         aspects,
@@ -630,6 +696,7 @@ public final class SkyframeBuildView {
       ResourceManager resourceManager,
       BuildResultListener buildResultListener,
       CoverageReportActionsWrapperSupplier coverageReportActionsWrapperSupplier,
+      @Nullable Consumer<ImmutableSet<Artifact>> coverageArtifactsKnownCallback,
       boolean keepGoing,
       boolean skipIncompatibleExplicitTargets,
       boolean checkForActionConflicts,
@@ -637,8 +704,7 @@ public final class SkyframeBuildView {
       QuiescingExecutors executors,
       boolean shouldDiscardAnalysisCache,
       boolean shouldClearSyscallCache,
-      BuildDriverKeyTestContext buildDriverKeyTestContext,
-      int skymeldAnalysisOverlapPercentage)
+      BuildDriverKeyTestContext buildDriverKeyTestContext)
       throws InterruptedException,
           ViewCreationFailedException,
           BuildFailedException,
@@ -709,8 +775,6 @@ public final class SkyframeBuildView {
         AnalysisOperationWatcher.createAndRegisterWithEventBus(
             topLevelKeys,
             eventBus,
-            /* lowerThresholdToSignalForExecution= */ (float)
-                (topLevelKeys.size() * skymeldAnalysisOverlapPercentage / 100.0),
             /* finisher= */ () -> {
               buildResultListener.stopAnalysisTimer();
               analysisFinishedCallback(
@@ -722,10 +786,6 @@ public final class SkyframeBuildView {
                   /* shouldClearSyscallCache= */ shouldClearSyscallCache,
                   /* measuredAnalysisTime= */ buildResultListener.getAnalysisPhaseTimeInMillis(),
                   /* conflictCheckingMode= */ conflictCheckingMode);
-            },
-            /* executionGoAheadCallback= */ () -> {
-              buildResultListener.setExecutionTimer(Stopwatch.createStarted());
-              executor.launchQueuedUpExecutionPhaseTasks();
             })) {
 
       try {
@@ -756,6 +816,7 @@ public final class SkyframeBuildView {
           skyframeExecutor.clearIncrementalArtifactConflictFindingStates();
           skyframeExecutor.resetBuildDriverFunction();
           skyframeExecutor.setTestTypeResolver(null);
+          clearTrimmingCaches();
 
           // These attributes affect whether conflict checking will be done during the next build.
           if (shouldCheckForConflicts(checkForActionConflicts, newKeys)) {
@@ -810,7 +871,9 @@ public final class SkyframeBuildView {
           ImmutableSet<Artifact> coverageReportArtifacts =
               coverageReportActionsWrapperSupplier.getCoverageReportArtifacts(
                   buildResultListener.getAnalyzedTargets(), buildResultListener.getAnalyzedTests());
-          eventBus.post(CoverageArtifactsKnownEvent.create(coverageReportArtifacts));
+          if (coverageArtifactsKnownCallback != null) {
+            coverageArtifactsKnownCallback.accept(coverageReportArtifacts);
+          }
           additionalArtifactsResult =
               skyframeExecutor.evaluate(
                   Artifact.keys(coverageReportArtifacts),
@@ -912,6 +975,7 @@ public final class SkyframeBuildView {
           /* hasLoadingError= */ errorProcessingResult.hasLoadingError(),
           /* hasAnalysisError= */ errorProcessingResult.hasAnalysisError(),
           /* hasActionConflicts= */ foundActionConflictInLatestCheck,
+          errorProcessingResult.analysisDetailedExitCode(),
           successfulConfiguredTargets,
           mainEvaluationResult.getWalkableGraph(),
           successfulAspects,
@@ -932,6 +996,13 @@ public final class SkyframeBuildView {
       long measuredAnalysisTime,
       ConflictCheckingMode conflictCheckingMode)
       throws InterruptedException {
+    // Count the transitive analysis nodes and actions of the top-level targets now rather than at
+    // the end of the execution phase, so that the recording is released early, and before the
+    // analysis cache is discarded below.
+    transitiveTargetCounter.analysisEnded(
+        skyframeExecutor.getEvaluator().getInMemoryGraph(),
+        buildResultListener.getAnalyzedTargets(),
+        eventBus);
     if (conflictCheckingMode != NONE) {
       // Now that we have the full picture, it's time to collect the metrics of the whole graph.
       BuildGraphMetrics.Builder buildGraphMetricsBuilder =
@@ -953,7 +1024,7 @@ public final class SkyframeBuildView {
           buildResultListener.getAnalyzedTargets(),
           buildResultListener.getAnalyzedAspects().keySet());
     }
-    if (skyframeExecutor.getRemoteAnalysisCachingDependenciesProvider().mode().isSyncUpload()) {
+    if (skyframeExecutor.getSkycacheCoordinator().mode().isSyncUpload()) {
       skyframeExecutor.clearPackageValues();
     }
 
@@ -1128,7 +1199,8 @@ public final class SkyframeBuildView {
     return exclusiveTests.build();
   }
 
-  private static TestType determineTestTypeImpl(
+  @VisibleForTesting
+  static TestType determineTestTypeImpl(
       ImmutableSet<Label> testsToRun,
       ImmutableMap<Label, Target> labelTargetMap,
       Label label,
@@ -1146,7 +1218,10 @@ public final class SkyframeBuildView {
     TestType fromExplicitFlagOrTag;
     if (buildDriverKeyTestContext.getTestStrategy().equals("exclusive")
         || TargetUtils.isExclusiveTestRule(rule)
-        || (TargetUtils.isExclusiveIfLocalTestRule(rule) && TargetUtils.isLocalTestRule(rule))) {
+        || (TargetUtils.isExclusiveIfLocalTestRule(rule)
+            && (TargetUtils.isLocalTestRule(rule) || TargetUtils.isNoRemoteExecTestRule(rule)))) {
+      // An "exclusive-if-local" test that can never run remotely (because it is pinned to local
+      // execution by its tags) is treated like an ordinary "exclusive" test.
       fromExplicitFlagOrTag = TestType.EXCLUSIVE;
     } else if (TargetUtils.isExclusiveIfLocalTestRule(rule)) {
       fromExplicitFlagOrTag = TestType.EXCLUSIVE_IF_LOCAL;
@@ -1154,10 +1229,8 @@ public final class SkyframeBuildView {
       fromExplicitFlagOrTag = TestType.PARALLEL;
     }
 
-    if ((fromExplicitFlagOrTag == TestType.EXCLUSIVE
-            && buildDriverKeyTestContext.forceExclusiveTestsInParallel())
-        || (fromExplicitFlagOrTag == TestType.EXCLUSIVE_IF_LOCAL
-            && buildDriverKeyTestContext.forceExclusiveIfLocalTestsInParallel())) {
+    if (fromExplicitFlagOrTag == TestType.EXCLUSIVE
+        && buildDriverKeyTestContext.forceExclusiveTestsInParallel()) {
       eventHandler.handle(
           Event.warn(
               label
@@ -1166,6 +1239,13 @@ public final class SkyframeBuildView {
                   + ", but --test_strategy="
                   + buildDriverKeyTestContext.getTestStrategy()
                   + " forces parallel test execution."));
+      return TestType.PARALLEL;
+    }
+    // A remote-eligible "exclusive-if-local" test is allowed to run in parallel when remote
+    // execution is enabled. This is the expected behavior of the tag rather than a forced override,
+    // so (unlike the "exclusive" case above) no warning is emitted.
+    if (fromExplicitFlagOrTag == TestType.EXCLUSIVE_IF_LOCAL
+        && buildDriverKeyTestContext.forceExclusiveIfLocalTestsInParallel()) {
       return TestType.PARALLEL;
     }
     return fromExplicitFlagOrTag;
@@ -1395,6 +1475,8 @@ public final class SkyframeBuildView {
       @Nullable ToolchainCollection<ResolvedToolchainContext> toolchainContexts,
       @Nullable NestedSet<Package.Metadata> transitivePackages,
       ExecGroupCollection.Builder execGroupCollectionBuilder,
+      @Nullable RequiredConfigFragmentsProvider requiredConfigFragments,
+      boolean isExemptFromTrimming,
       boolean crashIfExecutionPhase,
       boolean dependsOnFileKey)
       throws IOException,
@@ -1412,16 +1494,22 @@ public final class SkyframeBuildView {
     Preconditions.checkNotNull(target);
     Preconditions.checkNotNull(prerequisiteMap);
 
-    Optional<StarlarkAttributeTransitionProvider> starlarkExecTransition =
-        StarlarkExecTransitionLoader.loadStarlarkExecTransition(
-            configuration == null ? null : configuration.getOptions(),
-            (bzlKey) ->
-                (BzlLoadValue)
-                    analysisEnvironment
-                        .getSkyframeEnv()
-                        .getValueOrThrow(bzlKey, BzlLoadFailedException.class));
-    if (starlarkExecTransition == null) {
-      return null;
+    Optional<StarlarkAttributeTransitionProvider> starlarkExecTransition = Optional.empty();
+    if (target instanceof Rule && requiredConfigFragments == null) {
+      starlarkExecTransition =
+          StarlarkExecTransitionLoader.loadStarlarkExecTransition(
+              configuration == null ? null : configuration.getOptions(),
+              bzlKey ->
+                  (BzlLoadValue)
+                      analysisEnvironment
+                          .getSkyframeEnv()
+                          .getValueOrThrow(bzlKey, BzlLoadFailedException.class),
+              configuration == null
+                  ? StarlarkBuildSettingsDetailsValue.EMPTY
+                  : configuration.starlarkFlagDetails());
+      if (starlarkExecTransition == null) {
+        return null;
+      }
     }
 
     return factory.createConfiguredTarget(
@@ -1437,6 +1525,8 @@ public final class SkyframeBuildView {
         transitivePackages,
         execGroupCollectionBuilder,
         starlarkExecTransition.orElse(null),
+        requiredConfigFragments,
+        isExemptFromTrimming,
         dependsOnFileKey);
   }
 
@@ -1447,6 +1537,8 @@ public final class SkyframeBuildView {
   void clearLegacyData() {
     artifactFactory.clear();
     starlarkTransitionCache.clear();
+    trimmedDelegatedKeys.clear();
+    clearTrimmingCaches();
   }
 
   /**
@@ -1482,6 +1574,36 @@ public final class SkyframeBuildView {
    */
   public void enableAnalysis(boolean enable) {
     this.enableAnalysis = enable;
+    clearTrimmingCaches();
+  }
+
+  ConcurrentHashMap<ConfiguredTargetKey, ConfiguredTargetKey> getTrimmedCtOwners() {
+    return trimmedCtOwners;
+  }
+
+  /**
+   * Key for sharing trimmed aspects only when the trimmed aspect key, the base configured target's
+   * configuration, and any unwrapped direct base aspect owners match.
+   */
+  record TrimmedAspectOwnerKey(
+      AspectKey trimmedKey,
+      @Nullable BuildConfigurationKey baseTargetConfigurationKey,
+      ImmutableList<AspectValue> directBaseAspects) {}
+
+  ConcurrentHashMap<TrimmedAspectOwnerKey, AspectKey> getTrimmedAspectOwners() {
+    return trimmedAspectOwners;
+  }
+
+  void recordTrimmedDelegation(ActionLookupKey key) {
+    if (skyframeExecutor.tracksStateForIncrementality()) {
+      trimmedDelegatedKeys.add(key);
+    }
+  }
+
+  private void clearTrimmingCaches() {
+    trimmedCtOwners.clear();
+    trimmedAspectOwners.clear();
+    RequiredFragmentsUtil.clearCaches();
   }
 
   public StarlarkTransitionCache getStarlarkTransitionCache() {
@@ -1498,13 +1620,33 @@ public final class SkyframeBuildView {
 
     @Override
     public void dirtied(SkyKey skyKey, DirtyType dirtyType) {
-      if (skyKey instanceof ActionLookupKey) {
+      if (isAnalysisPhaseActionLookupKey(skyKey)) {
         // If the value was just dirtied and not deleted, then it may not be truly invalid, since
         // it may later get re-validated. Therefore adding the key to dirtiedConfiguredTargetKeys
         // is provisional--if the key is later evaluated and the value found to be clean, then we
         // remove it from the set.
         dirtiedActionLookupKeys.add((ActionLookupKey) skyKey);
+        if (dirtyType == DirtyType.DIRTY && trimmedDelegatedKeys.remove(skyKey)) {
+          // Promote dirtied trimmed-delegated nodes from DIRTY to CHANGE so they skip re-checking
+          // their previous owner key (whose unrequired configuration may now be stale or broken)
+          // and rebuild directly.
+          InMemoryNodeEntry entry =
+              skyframeExecutor.getEvaluator().getInMemoryGraph().getIfPresent(skyKey);
+          if (entry != null) {
+            var _ = entry.tryPromoteDirtyToChanged();
+          }
+        }
       }
+    }
+
+    @Override
+    public void deleted(SkyKey skyKey) {
+      trimmedDelegatedKeys.remove(skyKey);
+    }
+
+    @Override
+    public void committing(SkyKey skyKey, SkyValue value, GroupedDeps directDeps) {
+      transitiveTargetCounter.committing(skyKey, value, directDeps);
     }
 
     @Override
@@ -1514,9 +1656,11 @@ public final class SkyframeBuildView {
         @Nullable SkyValue newValue,
         @Nullable ErrorInfo newError,
         @Nullable GroupedDeps directDeps) {
-      // We tolerate any action lookup keys here, although we only expect configured targets,
-      // aspects, and the workspace status value.
-      if (!(skyKey instanceof ActionLookupKey)) {
+      // We tolerate any analysis-phase action lookup keys here, although we only expect configured
+      // targets, aspects, and the workspace status value. Execution-phase
+      // ActionTemplateExpansionKeys also implement ActionLookupKey (to own their expanded actions)
+      // and can be evaluated before analysis completes under Skymeld, so they must be excluded.
+      if (!isAnalysisPhaseActionLookupKey(skyKey)) {
         return;
       }
       if (!state.versionChanged()) {
@@ -1568,6 +1712,7 @@ public final class SkyframeBuildView {
       actionCount.set(0);
       configuredTargetCount.set(0);
       configuredTargetActionCount.set(0);
+      actionCountByMnemonic.clear();
     }
   }
 

@@ -15,7 +15,6 @@ package com.google.devtools.build.lib.buildtool;
 
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.common.truth.Truth.assertThat;
-import static com.google.devtools.build.lib.testutil.TestConstants.WORKSPACE_NAME;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
@@ -24,6 +23,7 @@ import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
 import com.google.common.eventbus.Subscribe;
 import com.google.common.truth.Correspondence;
+import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.analysis.AnalysisPhaseCompleteEvent;
 import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
@@ -32,6 +32,7 @@ import com.google.devtools.build.lib.skyframe.SkymeldModule;
 import com.google.devtools.build.lib.skyframe.TopLevelStatusEvents.TopLevelEntityAnalysisConcludedEvent;
 import com.google.devtools.build.lib.util.io.RecordingOutErr;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.ErrorTransienceValue;
 import com.google.devtools.build.skyframe.NodeEntry.LifecycleState;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -220,11 +221,8 @@ public class SkymeldBuildIntegrationTest extends BuildIntegrationTestCase {
     assertThat(eventsSubscriber.getTopLevelEntityAnalysisConcludedEvents()).hasSize(2);
     assertSingleAnalysisPhaseCompleteEventWithLabels("//foo:foo", "//foo:bar");
 
-    assertThat(directories.getOutputPath(WORKSPACE_NAME).getRelative("build-info.txt").isFile())
-        .isTrue();
-    assertThat(
-            directories.getOutputPath(WORKSPACE_NAME).getRelative("build-changelist.txt").isFile())
-        .isTrue();
+    assertThat(directories.getOutputPath().getRelative("build-info.txt").isFile()).isTrue();
+    assertThat(directories.getOutputPath().getRelative("build-changelist.txt").isFile()).isTrue();
   }
 
   @Test
@@ -256,11 +254,8 @@ public class SkymeldBuildIntegrationTest extends BuildIntegrationTestCase {
     assertSingleOutputBuilt("//foo:foo");
     assertSingleOutputBuilt("//foo:bar");
 
-    assertThat(directories.getOutputPath(WORKSPACE_NAME).getRelative("build-info.txt").isFile())
-        .isTrue();
-    assertThat(
-        directories.getOutputPath(WORKSPACE_NAME).getRelative("build-changelist.txt").isFile())
-        .isTrue();
+    assertThat(directories.getOutputPath().getRelative("build-info.txt").isFile()).isTrue();
+    assertThat(directories.getOutputPath().getRelative("build-changelist.txt").isFile()).isTrue();
   }
 
   @Test
@@ -318,6 +313,36 @@ public class SkymeldBuildIntegrationTest extends BuildIntegrationTestCase {
           .comparingValuesUsing(IS_EQUIVALENT_SKY_VALUE)
           .containsExactlyEntriesIn(getSkyframeExecutor().getEvaluator().getValues());
     }
+  }
+
+  @Test
+  public void restart_artifactsShareExecPathsWithLoadedActionCache(
+      @TestParameter boolean mergedAnalysisExecution) throws Exception {
+    write("hello/x.txt", "x");
+    write(
+        "hello/BUILD",
+        """
+        genrule(
+            name = "target",
+            srcs = ["x.txt"],
+            outs = ["out"],
+            cmd = "cat $< > $@",
+        )
+        """);
+    addOptions("--experimental_merged_skyframe_analysis_execution=" + mergedAnalysisExecution);
+    buildTarget("//hello:target");
+
+    // Recreating the runtime discards all artifacts and reloads the action cache from disk.
+    createRuntimeWrapper();
+    addOptions("--experimental_merged_skyframe_analysis_execution=" + mergedAnalysisExecution);
+    buildTarget("//hello:target");
+
+    Artifact out = Iterables.getOnlyElement(getArtifacts("//hello:target"));
+    PathFragment equalExecPath = PathFragment.create(out.getExecPathString());
+    PathFragment loadedExecPath =
+        getBlazeWorkspace().getPersistentActionCache().canonicalizeExecPath(equalExecPath);
+    assertThat(loadedExecPath).isNotSameInstanceAs(equalExecPath);
+    assertThat(out.getExecPath()).isSameInstanceAs(loadedExecPath);
   }
 
   @Test
@@ -630,7 +655,7 @@ public class SkymeldBuildIntegrationTest extends BuildIntegrationTestCase {
 
   @Test
   public void symlinksPlanted() throws Exception {
-    Path execroot = directories.getExecRoot(directories.getWorkspace().getBaseName());
+    Path execroot = directories.getExecRoot();
     writeMyRuleBzl();
     Path fooDir =
         write(
@@ -660,7 +685,7 @@ public class SkymeldBuildIntegrationTest extends BuildIntegrationTestCase {
   @Test
   public void symlinksPlantedExceptProductNamePrefixAndIgnoredPaths() throws Exception {
     String productName = getRuntime().getProductName();
-    Path execroot = directories.getExecRoot(directories.getWorkspace().getBaseName());
+    Path execroot = directories.getExecRoot();
     writeMyRuleBzl();
     Path fooDir =
         write(
@@ -695,7 +720,7 @@ public class SkymeldBuildIntegrationTest extends BuildIntegrationTestCase {
 
   @Test
   public void symlinksReplantedEachBuild() throws Exception {
-    Path execroot = directories.getExecRoot(directories.getWorkspace().getBaseName());
+    Path execroot = directories.getExecRoot();
     writeMyRuleBzl();
     Path fooDir =
         write(
@@ -964,41 +989,6 @@ public class SkymeldBuildIntegrationTest extends BuildIntegrationTestCase {
         """);
     assertThrows(ViewCreationFailedException.class, () -> buildTarget("//a:d"));
     events.assertContainsError("cycle in dependency graph");
-  }
-
-  @Test
-  public void analysisOverlapPercentageSanityCheck_success() throws Exception {
-    writeMyRuleBzl();
-    write(
-        "foo/BUILD",
-        """
-        load("//foo:my_rule.bzl", "my_rule")
-
-        my_rule(
-            name = "bar",
-            srcs = ["bar.in"],
-        )
-
-        my_rule(
-            name = "foo",
-            srcs = ["foo.in"],
-        )
-        """);
-    write("foo/foo.in");
-    write("foo/bar.in");
-
-    addOptions("--experimental_skymeld_analysis_overlap_percentage=5");
-    BuildResult result = buildTarget("//foo:foo", "//foo:bar");
-
-    assertThat(result.getSuccess()).isTrue();
-    assertSingleOutputBuilt("//foo:foo");
-    assertSingleOutputBuilt("//foo:bar");
-
-    assertThat(getLabelsOfAnalyzedTargets()).containsExactly("//foo:foo", "//foo:bar");
-    assertThat(getLabelsOfBuiltTargets()).containsExactly("//foo:foo", "//foo:bar");
-
-    assertThat(eventsSubscriber.getTopLevelEntityAnalysisConcludedEvents()).hasSize(2);
-    assertSingleAnalysisPhaseCompleteEventWithLabels("//foo:foo", "//foo:bar");
   }
 
   // Regression test for b/277783687.

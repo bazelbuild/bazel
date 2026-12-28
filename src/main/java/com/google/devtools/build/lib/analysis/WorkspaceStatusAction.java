@@ -94,9 +94,9 @@ public abstract class WorkspaceStatusAction extends AbstractAction {
             A command invoked at the beginning of the build to provide status
             information about the workspace in the form of key/value pairs.
             See the User's Manual for the full specification. Also see
-            [`tools/buildstamp/get_workspace_status`][wksp-stat] for an example.
+            [`scripts/get_workspace_status.sh`][wksp-stat] for an example.
 
-            [wksp-stat]: https://github.com/bazelbuild/bazel/blob/master/tools/buildstamp/get_workspace_status
+            [wksp-stat]: https://github.com/bazelbuild/bazel/blob/master/scripts/get_workspace_status.sh
             """)
     public abstract PathFragment getWorkspaceStatusCommand();
 
@@ -132,7 +132,7 @@ public abstract class WorkspaceStatusAction extends AbstractAction {
         Splitter.on('\n')
             .trimResults(CharMatcher.is('\r'))
             .omitEmptyStrings()
-            .split(new String(FileSystemUtils.readContentAsLatin1(file)))) {
+            .split(FileSystemUtils.readContentAsLatin1(file))) {
       List<String> items = lineSplitter.splitToList(line);
       result.put(items.get(0), items.size() >= 2 ? items.get(1) : "");
     }
@@ -223,13 +223,21 @@ public abstract class WorkspaceStatusAction extends AbstractAction {
             .build());
   }
 
-  /** Converter for {@code --embed_label} which rejects strings that span multiple lines. */
+  /**
+   * Converter for {@code --embed_label} which rejects strings containing line breaks or ASCII
+   * control characters.
+   */
   public static final class OneLineStringConverter extends Converter.Contextless<String> {
+    private static final CharMatcher ASCII_CONTROL =
+        CharMatcher.inRange('\0', '\u001f').or(CharMatcher.is('\u007f'));
 
     @Override
     public String convert(String input) throws OptionsParsingException {
-      if (input.contains("\n")) {
+      if (input.contains("\n") || input.contains("\r")) {
         throw new OptionsParsingException("Value must not contain multiple lines");
+      }
+      if (ASCII_CONTROL.matchesAnyOf(input)) {
+        throw new OptionsParsingException("Value must not contain control characters");
       }
       return input;
     }

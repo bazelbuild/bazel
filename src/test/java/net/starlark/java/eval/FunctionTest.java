@@ -16,8 +16,10 @@ package net.starlark.java.eval;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableMap;
 import java.util.ArrayList;
 import java.util.List;
+import net.starlark.java.syntax.ParserInput;
 import net.starlark.java.syntax.SyntaxError;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -682,5 +684,61 @@ public final class FunctionTest {
       assertThat((String) Starlark.positionalOnlyCall(thread, f, "a", "b", "c", "d"))
           .isEqualTo("k=42 args=(\"c\", \"d\") kwargs={\"mutable\": True}");
     }
+  }
+
+  @Test
+  public void getStarlarkTypeAndAnnotatedFunctionTypes_nestedFunctions() throws Exception {
+    StarlarkSemantics semantics =
+        StarlarkSemantics.builder()
+            // To enable type getAnnotatedFunctionTypes().
+            .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING, true)
+            .build();
+    Module mod = Module.withPredeclared(semantics, ImmutableMap.of());
+    try (Mutability mu = Mutability.create("test")) {
+      StarlarkThread thread = StarlarkThread.createTransient(mu, semantics);
+      var _ =
+          Starlark.execFile(
+              ParserInput.fromLines(
+                  """
+                  def sibling(a: int) -> int:
+                      return a
+
+                  def outer():
+                      def middle(x: str) -> Callable:
+                          return lambda y: x + y
+                      return middle
+
+                  middle_fn = outer()
+                  inner_fn = middle_fn("abc")
+                  """),
+              mod,
+              thread);
+    }
+    StarlarkFunction siblingFn = (StarlarkFunction) mod.getGlobal("sibling");
+    StarlarkFunction outerFn = (StarlarkFunction) mod.getGlobal("outer");
+    StarlarkFunction middleFn = (StarlarkFunction) mod.getGlobal("middle_fn");
+    StarlarkFunction innerFn = (StarlarkFunction) mod.getGlobal("inner_fn");
+
+    // Verify that sibling functions didn't duplicate type data.
+    assertThat(siblingFn.getAnnotatedFunctionTypes())
+        .isSameInstanceAs(outerFn.getAnnotatedFunctionTypes());
+    assertThat(siblingFn.getAnnotatedFunctionTypes())
+        .isSameInstanceAs(middleFn.getAnnotatedFunctionTypes());
+    assertThat(siblingFn.getAnnotatedFunctionTypes())
+        .isSameInstanceAs(innerFn.getAnnotatedFunctionTypes());
+
+    // Verify that annotatedFunctionTypes doesn't include <toplevel>.
+    assertThat(outerFn.getAnnotatedFunctionTypes()).hasLength(4);
+    assertThat(outerFn.getAnnotatedFunctionTypes()[innerFn.rfn.getFunctionId()]).isNull();
+    assertThat(outerFn.getAnnotatedFunctionTypes()[outerFn.rfn.getFunctionId()]).isNull();
+    assertThat(outerFn.getAnnotatedFunctionTypes()[middleFn.rfn.getFunctionId()])
+        .isSameInstanceAs(middleFn.getStarlarkType(semantics));
+    assertThat(outerFn.getAnnotatedFunctionTypes()[siblingFn.rfn.getFunctionId()])
+        .isSameInstanceAs(siblingFn.getStarlarkType(semantics));
+
+    assertThat(outerFn.getStarlarkType(semantics).typeRepr()).isEqualTo("<def () -> Any>");
+    assertThat(middleFn.getStarlarkType(semantics).typeRepr())
+        .isEqualTo("<def (x: str) -> Callable>");
+    assertThat(innerFn.getStarlarkType(semantics).typeRepr()).isEqualTo("<def (y: Any) -> Any>");
   }
 }

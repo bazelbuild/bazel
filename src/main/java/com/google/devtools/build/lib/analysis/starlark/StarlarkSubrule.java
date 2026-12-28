@@ -46,6 +46,7 @@ import com.google.devtools.build.lib.starlarkbuildapi.StarlarkActionFactoryApi;
 import com.google.devtools.build.lib.starlarkbuildapi.StarlarkSubruleApi;
 import com.google.devtools.build.lib.starlarkbuildapi.platform.ToolchainContextApi;
 import com.google.devtools.build.lib.util.Pair;
+import java.util.Collection;
 import java.util.Objects;
 import java.util.Optional;
 import javax.annotation.Nullable;
@@ -55,8 +56,8 @@ import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Printer;
 import net.starlark.java.eval.Starlark;
-import net.starlark.java.eval.StarlarkCallable;
 import net.starlark.java.eval.StarlarkFunction;
+import net.starlark.java.eval.StarlarkList;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.eval.Tuple;
@@ -107,6 +108,12 @@ public class StarlarkSubrule implements StarlarkExportable, StarlarkSubruleApi {
   }
 
   @Override
+  @Nullable
+  public Label getExtensionLabel() {
+    return extensionLabel;
+  }
+
+  @Override
   public void repr(Printer printer, StarlarkSemantics semantics) {
     printer.append("<subrule ").append(getName()).append(">");
   }
@@ -137,7 +144,7 @@ public class StarlarkSubrule implements StarlarkExportable, StarlarkSubruleApi {
     checkExported();
     StarlarkRuleContext ruleContext =
         BazelRuleAnalysisThreadContext.fromOrFail(thread, getName())
-            .getRuleContext()
+            .ruleContext()
             .getStarlarkRuleContext();
     SubruleContext callerSubruleContext = ruleContext.getLockedForSubrule();
     if (callerSubruleContext != null) {
@@ -163,15 +170,19 @@ public class StarlarkSubrule implements StarlarkExportable, StarlarkSubruleApi {
       // We need to use the underlying RuleContext because the subrule attributes are hidden from
       // the rule ctx.attr
       Object value;
-      if (attribute.isExecutable()) {
-        FilesToRunProvider runfiles =
-            ruleContext.getRuleContext().getExecutablePrerequisite(attribute.getName());
-        runfilesFromDeps.add(runfiles);
-        value = runfiles;
-      } else if (attribute.getType() == BuildType.LABEL_LIST) {
-        value = ruleContext.getRuleContext().getPrerequisites(attribute.getName());
+      if (attribute.getType() == BuildType.LABEL_LIST) {
+        value =
+            StarlarkList.immutableCopyOf(
+                ruleContext.getRuleContext().getPrerequisites(attribute.getName()));
       } else if (attribute.getType() == BuildType.LABEL) {
-        if (attribute.isSingleArtifact()) {
+        if (attribute.isExecutable()) {
+          FilesToRunProvider runfiles =
+              ruleContext.getRuleContext().getExecutablePrerequisite(attribute.getName());
+          if (runfiles != null) {
+            runfilesFromDeps.add(runfiles);
+          }
+          value = runfiles;
+        } else if (attribute.isSingleArtifact()) {
           value = ruleContext.getRuleContext().getPrerequisiteArtifact(attribute.getName());
         } else {
           value = ruleContext.getRuleContext().getPrerequisite(attribute.getName());
@@ -291,8 +302,9 @@ public class StarlarkSubrule implements StarlarkExportable, StarlarkSubruleApi {
     return toolchains.build();
   }
 
-  private static ImmutableSet<StarlarkSubrule> getTransitiveSubrules(
-      ImmutableCollection<? extends StarlarkSubruleApi> subrules) {
+  /** Returns the transitive subrule closure */
+  public static ImmutableSet<StarlarkSubrule> getTransitiveSubrules(
+      Collection<? extends StarlarkSubruleApi> subrules) {
     ImmutableSet.Builder<StarlarkSubrule> uniqueSubrules = ImmutableSet.builder();
     for (StarlarkSubruleApi subruleApi : subrules) {
       if (subruleApi instanceof StarlarkSubrule subrule) {
@@ -312,6 +324,16 @@ public class StarlarkSubrule implements StarlarkExportable, StarlarkSubruleApi {
       }
     }
     return Optional.empty();
+  }
+
+  /** Returns if the given rule attribute is defined by this subrule */
+  public boolean hasAttr(String ruleAttrName) {
+    for (SubruleAttribute attr : attributes) {
+      if (ruleAttrName.equals(attr.ruleAttrName)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

@@ -22,17 +22,16 @@ import com.google.common.collect.ImmutableSortedSet;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Ordering;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import java.util.BitSet;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.NoSuchElementException;
 
 /** Coverage data from the analysis of either a class or a source file. */
 public final class CoverageData {
   private final ImmutableMap<Integer, BranchData> branches; // map of line-number to BranchData
-  private final BitField linesExecuted;
-  private final BitField linesInstrumented;
+  private final BitSet linesExecuted;
+  private final BitSet linesInstrumented;
   private final ImmutableMap<String, Integer> methodStartLines;
   private final ImmutableMap<String, Boolean> methodExecuted;
 
@@ -40,8 +39,8 @@ public final class CoverageData {
 
   private CoverageData(
       ImmutableMap<Integer, BranchData> branches,
-      BitField linesExecuted,
-      BitField linesInstrumented,
+      BitSet linesExecuted,
+      BitSet linesInstrumented,
       ImmutableMap<String, Integer> methodStartLines,
       ImmutableMap<String, Boolean> methodExecuted) {
     this.branches = branches;
@@ -102,7 +101,7 @@ public final class CoverageData {
 
   /** Returns if the given line was executed. */
   public boolean isLineExecuted(int line) {
-    return linesExecuted.isBitSet(line);
+    return line >= 0 && linesExecuted.get(line);
   }
 
   /** Were any branches on this line executed. */
@@ -112,53 +111,21 @@ public final class CoverageData {
 
   /** Returns the line number for all instrumented lines. */
   public ImmutableList<Integer> getInstrumentedLines() {
-    return ImmutableList.copyOf(new InstrumentedLinesIterator(linesInstrumented));
-  }
-
-  /** Iterator for instrumented lines. */
-  private static class InstrumentedLinesIterator implements Iterator<Integer> {
-
-    private final BitField linesInstrumented;
-    private int idx;
-    private final int maxIdx;
-
-    InstrumentedLinesIterator(BitField linesInstrumented) {
-      this.linesInstrumented = linesInstrumented;
-      maxIdx = linesInstrumented.sizeInBits();
-
-      // Move idx to point to the first populated bit.
-      idx = -1;
-      moveToNextPopulated();
-    }
-
-    @Override
-    public boolean hasNext() {
-      return idx < maxIdx;
-    }
-
-    @Override
-    public Integer next() {
-      // if idx < maxIdx then it points to a valid element
-      if (idx >= maxIdx) {
-        throw new NoSuchElementException();
+    ImmutableList.Builder<Integer> lines = ImmutableList.builder();
+    for (int i = linesInstrumented.nextSetBit(0); i >= 0; i = linesInstrumented.nextSetBit(i + 1)) {
+      lines.add(i);
+      if (i == Integer.MAX_VALUE) {
+        break;
       }
-      int v = idx;
-      moveToNextPopulated();
-      return v;
     }
-
-    private void moveToNextPopulated() {
-      do {
-        idx++;
-      } while (idx < maxIdx && !linesInstrumented.isBitSet(idx));
-    }
+    return lines.build();
   }
 
   /** Builder for CoverageData. */
   public static final class Builder {
     private final Map<Integer, BranchData.Builder> branches = new HashMap<>();
-    private final BitField linesExecuted = new BitField();
-    private final BitField linesInstrumented = new BitField();
+    private final BitSet linesExecuted = new BitSet();
+    private final BitSet linesInstrumented = new BitSet();
     private final Map<String, Integer> methodStartLines = new LinkedHashMap<>();
     private final Map<String, Boolean> methodExecuted = new LinkedHashMap<>();
 
@@ -181,9 +148,12 @@ public final class CoverageData {
      */
     @CanIgnoreReturnValue
     public Builder addLine(int line, boolean executed) {
-      linesInstrumented.setBit(line);
+      if (line < 0) {
+        return this;
+      }
+      linesInstrumented.set(line);
       if (executed) {
-        linesExecuted.setBit(line);
+        linesExecuted.set(line);
       }
       return this;
     }
@@ -222,10 +192,10 @@ public final class CoverageData {
 
   /** Data for a set of branches on a single line. */
   public static final class BranchData {
-    private final BitField branchBits;
+    private final BitSet branchBits;
     private final int count;
 
-    private BranchData(BitField branchBits, int count) {
+    private BranchData(BitSet branchBits, int count) {
       this.branchBits = branchBits;
       this.count = count;
     }
@@ -237,23 +207,23 @@ public final class CoverageData {
 
     /** Returns true if the branch at the given index was taken. */
     public boolean isBranchTaken(int idx) {
-      if (idx >= count) {
+      if (idx < 0 || idx >= count) {
         throw new IndexOutOfBoundsException(
             String.format("Branch index %d is out of bounds [0, %d)", idx, count));
       }
-      return branchBits.isBitSet(idx);
+      return branchBits.get(idx);
     }
 
     /** Returns true if any branch was taken. */
     public boolean anyBranchTaken() {
-      return branchBits.any();
+      return !branchBits.isEmpty();
     }
 
     /** Returns the coverage for each branch on this line. */
     public ImmutableList<Boolean> getBranchValues() {
-      ImmutableList.Builder<Boolean> result = ImmutableList.builder();
+      ImmutableList.Builder<Boolean> result = ImmutableList.builderWithExpectedSize(count);
       for (int i = 0; i < count; i++) {
-        result.add(branchBits.isBitSet(i));
+        result.add(branchBits.get(i));
       }
       return result.build();
     }
@@ -270,11 +240,11 @@ public final class CoverageData {
 
     /** Builder for BranchData. */
     public static class Builder {
-      private final BitField branchBits;
+      private final BitSet branchBits;
       private int count;
 
       public Builder() {
-        branchBits = new BitField();
+        branchBits = new BitSet();
       }
 
       /**
@@ -285,7 +255,7 @@ public final class CoverageData {
       @CanIgnoreReturnValue
       public Builder addBranch(boolean taken) {
         if (taken) {
-          branchBits.setBit(count);
+          branchBits.set(count);
         }
         count++;
         return this;

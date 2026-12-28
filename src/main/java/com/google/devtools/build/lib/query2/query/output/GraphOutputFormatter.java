@@ -23,6 +23,7 @@ import com.google.devtools.build.lib.query2.query.aspectresolvers.AspectResolver
 import com.google.devtools.build.lib.query2.query.output.FormatUtils.TargetOrdering;
 import com.google.devtools.build.lib.query2.query.output.GraphOutputWriter.NodeReader;
 import com.google.devtools.build.lib.query2.query.output.QueryOptions.OrderOutput;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Comparator;
 
@@ -60,7 +61,8 @@ class GraphOutputFormatter extends OutputFormatter {
       AspectResolver aspectProvider,
       EventHandler eventHandler,
       HashFunction hashFunction,
-      LabelPrinter labelPrinter) {
+      LabelPrinter labelPrinter)
+      throws IOException {
     boolean sortLabels = options.getOrderOutput() == OrderOutput.FULL;
     GraphOutputWriter<Target> graphWriter =
         new GraphOutputWriter<>(

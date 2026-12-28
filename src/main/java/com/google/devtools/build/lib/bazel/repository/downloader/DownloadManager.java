@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.bazel.repository.downloader;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 
 import com.google.auth.Credentials;
 import com.google.common.annotations.VisibleForTesting;
@@ -45,7 +46,6 @@ import java.io.InterruptedIOException;
 import java.net.ConnectException;
 import java.net.SocketException;
 import java.net.URI;
-import java.net.UnknownHostException;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -384,8 +384,7 @@ public class DownloadManager {
     // HttpConnector already retries connection attempts. Retrying a final ConnectException here
     // repeats its entire backoff sequence.
     return e instanceof ContentLengthMismatchException
-        || (e instanceof SocketException && !(e instanceof ConnectException))
-        || e instanceof UnknownHostException;
+        || (e instanceof SocketException && !(e instanceof ConnectException));
   }
 
   /**
@@ -559,7 +558,7 @@ public class DownloadManager {
               ? ""
               : URI.create(url.getScheme() + ":" + rawPath).getSchemeSpecificPart();
     }
-    return path == null ? "" : PathFragment.create(path).getBaseName();
+    return path == null ? "" : PathFragment.create(unicodeToInternal(path)).getBaseName();
   }
 
   private static class CacheProgress implements ExtendedEventHandler.FetchProgress {

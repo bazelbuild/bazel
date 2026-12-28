@@ -82,16 +82,15 @@ public class TestSuite implements RuleConfiguredTargetFactory {
 
     Runfiles runfiles =
         RunfilesSupport.addTargets(
-                new Runfiles.Builder(ruleContext.getWorkspaceName()),
+                new Runfiles.Builder(),
                 directTestsAndSuitesBuilder,
                 RunfilesProvider.DATA_RUNFILES,
                 ruleContext.getConfiguration().alwaysIncludeFilesToBuildInData())
             .build();
 
     return new RuleConfiguredTargetBuilder(ruleContext)
-        .add(RunfilesProvider.class,
-            RunfilesProvider.withData(Runfiles.EMPTY, runfiles))
-        .add(TransitiveTestsProvider.class, new TransitiveTestsProvider())
+        .addProvider(RunfilesProvider.class, RunfilesProvider.withData(Runfiles.EMPTY, runfiles))
+        .addProvider(TransitiveTestsProvider.class, new TransitiveTestsProvider())
         .build();
   }
 

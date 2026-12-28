@@ -25,9 +25,11 @@ import static org.junit.Assert.assertThrows;
 import com.google.common.base.Joiner;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.Maps;
 import com.google.common.testing.EqualsTester;
 import com.google.common.truth.Correspondence;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.FilesToRunProvider;
@@ -43,8 +45,10 @@ import com.google.devtools.build.lib.analysis.starlark.StarlarkRuleClassFunction
 import com.google.devtools.build.lib.analysis.starlark.StarlarkRuleClassFunctions.StarlarkRuleFunction;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkRuleContext;
 import com.google.devtools.build.lib.analysis.test.CoverageConfiguration;
+import com.google.devtools.build.lib.analysis.util.AnalysisMock;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.analysis.util.TestAspects;
+import com.google.devtools.build.lib.bazel.bzlmod.NonRegistryOverride;
 import com.google.devtools.build.lib.cmdline.BazelModuleContext;
 import com.google.devtools.build.lib.cmdline.BazelModuleKey;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -52,8 +56,6 @@ import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.collect.nestedset.Depset;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.NullEventHandler;
@@ -102,6 +104,7 @@ import com.google.devtools.common.options.OptionsParsingException;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import com.google.testing.junit.testparameterinjector.TestParameters;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
@@ -122,7 +125,6 @@ import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.eval.Structure;
 import net.starlark.java.eval.Tuple;
-import net.starlark.java.syntax.FileOptions;
 import net.starlark.java.syntax.Location;
 import net.starlark.java.syntax.ParserInput;
 import org.junit.Before;
@@ -134,9 +136,37 @@ import org.junit.runner.RunWith;
 @RunWith(TestParameterInjector.class)
 public final class StarlarkRuleClassFunctionsTest extends BuildViewTestCase {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   private final BazelEvaluationTestCase ev = new BazelEvaluationTestCase();
+
+  private boolean configureRulesCcInModuleFile;
+
+  @Override
+  protected boolean allowExternalRepositories() {
+    return configureRulesCcInModuleFile;
+  }
+
+  @Override
+  protected AnalysisMock getAnalysisMock() {
+    if (!configureRulesCcInModuleFile) {
+      return super.getAnalysisMock();
+    }
+    return new AnalysisMock.Delegate(AnalysisMock.get()) {
+      @Override
+      public ImmutableMap<String, NonRegistryOverride> getBuiltinModules(
+          BlazeDirectories directories) {
+        // Tests explicitly configure rules_cc as either the root module or a dependency.
+        return ImmutableMap.copyOf(
+            Maps.filterKeys(
+                super.getBuiltinModules(directories), name -> !name.equals("rules_cc")));
+      }
+    };
+  }
+
+  private void setUpRulesCcModuleTest() throws Exception {
+    configureRulesCcInModuleFile = true;
+    initializeSkyframeExecutor();
+  }
 
   private StarlarkRuleContext createRuleContext(String label) throws Exception {
     return new StarlarkRuleContext(getRuleContextForStarlark(getConfiguredTarget(label)), null);
@@ -4925,6 +4955,136 @@ public final class StarlarkRuleClassFunctionsTest extends BuildViewTestCase {
   }
 
   @Test
+  @TestParameters("{moduleDeclaration: \"module(name = 'rules_cc')\", allowed: true}")
+  @TestParameters(
+      "{moduleDeclaration: \"module(name = 'app', repo_name = 'rules_cc')\", allowed: true}")
+  @TestParameters(
+      "{moduleDeclaration: \"module(name = 'rules_cc', repo_name = 'app')\", allowed: false}")
+  public void initializer_privateAttributeUsesRootRepoName(
+      String moduleDeclaration, boolean allowed) throws Exception {
+    setUpRulesCcModuleTest();
+    setBuildLanguageOptions("--experimental_rule_extension_api");
+    rewriteModuleDotBazel(moduleDeclaration);
+    scratch.file(
+        "pkg/defs.bzl",
+        """
+        def initializer(name):
+            return {"_tool": ":tool"}
+
+        def impl(ctx):
+            pass
+
+        my_rule = rule(impl, initializer = initializer, attrs = {"_tool": attr.label()})
+        """);
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+        filegroup(name = "tool")
+        my_rule(name = "target")
+        """);
+
+    if (allowed) {
+      assertThat(getConfiguredTarget("//pkg:target")).isNotNull();
+    } else {
+      reporter.removeHandler(failFastHandler);
+      assertThat(getConfiguredTarget("//pkg:target")).isNull();
+      assertContainsEvent("file '//pkg:defs.bzl' cannot use private API");
+    }
+  }
+
+  @Test
+  public void initializer_privateAttributeChecksCallbackModule(
+      @TestParameter boolean allowlistedInitializer) throws Exception {
+    setBuildLanguageOptions("--experimental_rule_extension_api");
+    String initializerPackage =
+        allowlistedInitializer ? "initializer_testing/builtins" : "initializer_testing/callback";
+    String rulePackage =
+        allowlistedInitializer ? "initializer_testing/caller" : "initializer_testing/builtins";
+    scratch.file(initializerPackage + "/BUILD");
+    scratch.file(
+        initializerPackage + "/callback.bzl",
+        """
+        def initializer(name):
+            return {"_tool": Label("//initializer_testing:tool")}
+        """);
+    scratch.file(rulePackage + "/BUILD");
+    scratch.file(
+        rulePackage + "/defs.bzl",
+        "load('//" + initializerPackage + ":callback.bzl', 'initializer')",
+        """
+        def impl(ctx):
+            pass
+
+        my_rule = rule(impl, initializer = initializer, attrs = {"_tool": attr.label()})
+        """);
+    scratch.file(
+        "initializer_testing/BUILD",
+        "load('//" + rulePackage + ":defs.bzl', 'my_rule')",
+        "filegroup(name = 'tool')",
+        "my_rule(name = 'target')");
+
+    if (allowlistedInitializer) {
+      assertThat(getConfiguredTarget("//initializer_testing:target")).isNotNull();
+    } else {
+      reporter.removeHandler(failFastHandler);
+      assertThat(getConfiguredTarget("//initializer_testing:target")).isNull();
+      assertContainsEvent(
+          "file '//" + initializerPackage + ":callback.bzl' cannot use private API");
+    }
+  }
+
+  @Test
+  public void initializer_privateAttributeChecksCallbackRepository(
+      @TestParameter boolean allowlistedInitializer) throws Exception {
+    setUpRulesCcModuleTest();
+    setBuildLanguageOptions("--experimental_rule_extension_api");
+    String callbackModule = allowlistedInitializer ? "rules_cc" : "helper";
+    String mainRepoName = allowlistedInitializer ? "app" : "rules_cc";
+    String callbackPath = scratch.dir("callback_repo").getPathString();
+    // External allowlist matching uses the module name, even if its repo_name differs.
+    String callbackRepoName = allowlistedInitializer ? "helper" : "rules_cc";
+    scratch.file(
+        "callback_repo/MODULE.bazel",
+        "module(name = '" + callbackModule + "', repo_name = '" + callbackRepoName + "')");
+    scratch.file("callback_repo/REPO.bazel");
+    scratch.file("callback_repo/BUILD", "filegroup(name = 'tool')");
+    scratch.file(
+        "callback_repo/callback.bzl",
+        """
+        def initializer(name):
+            return {"_tool": Label("//:tool")}
+        """);
+    scratch.file(
+        "pkg/defs.bzl",
+        """
+        load("@callback//:callback.bzl", "initializer")
+
+        def impl(ctx):
+            pass
+
+        my_rule = rule(impl, initializer = initializer, attrs = {"_tool": attr.label()})
+        """);
+    scratch.file("pkg/BUILD", "load(':defs.bzl', 'my_rule')", "my_rule(name = 'target')");
+    rewriteModuleDotBazel(
+        "module(name = 'app', repo_name = '" + mainRepoName + "')",
+        "bazel_dep(name = '" + callbackModule + "', repo_name = 'callback')",
+        "local_path_override(module_name = '"
+            + callbackModule
+            + "', path = '"
+            + callbackPath
+            + "')");
+
+    if (allowlistedInitializer) {
+      assertThat(getConfiguredTarget("//pkg:target")).isNotNull();
+    } else {
+      reporter.removeHandler(failFastHandler);
+      assertThat(getConfiguredTarget("//pkg:target")).isNull();
+      assertContainsEvent("file '@@helper+//:callback.bzl' cannot use private API");
+    }
+  }
+
+  @Test
   public void initializer_failsSettingUnknownAttr() throws Exception {
     scratch.file(
         "initializer_testing/b.bzl",
@@ -7329,7 +7489,7 @@ public final class StarlarkRuleClassFunctionsTest extends BuildViewTestCase {
 
   private Object eval(Module module, String... lines) throws Exception {
     ParserInput input = ParserInput.fromLines(lines);
-    return Starlark.eval(input, FileOptions.DEFAULT, module, ev.getStarlarkThread());
+    return Starlark.eval(input, module, ev.getStarlarkThread());
   }
 
   @Test
@@ -7344,6 +7504,7 @@ public final class StarlarkRuleClassFunctionsTest extends BuildViewTestCase {
             BazelModuleKey.createFakeModuleKeyForTesting(bzlLabel),
             RepositoryMapping.create(
                 ImmutableMap.of("my_module", currentRepo, "dep", otherRepo), currentRepo),
+            /* moduleRepoName= */ "",
             "lib/label.bzl",
             /* loads= */ ImmutableList.of(),
             /* bzlTransitiveDigest= */ new byte[0],
@@ -7484,8 +7645,7 @@ public final class StarlarkRuleClassFunctionsTest extends BuildViewTestCase {
     var fooBzl = (BzlLoadValue) getDoneValue(bzlLoadKey);
     var myRule = (StarlarkRuleFunction) checkNotNull(fooBzl.getModule().getGlobal("my_rule"));
 
-    var deserialized =
-        RoundTripping.roundTripWithSkyframe(COMPRESSION_SERVICE, this::getDoneValue, myRule);
+    var deserialized = RoundTripping.roundTripWithSkyframe(this::getDoneValue, myRule);
     assertThat(myRule).isSameInstanceAs(deserialized);
   }
 
@@ -7627,6 +7787,287 @@ public final class StarlarkRuleClassFunctionsTest extends BuildViewTestCase {
                 .getAttributeProvider()
                 .hasAttr("$allowlist_no_explicit_mnemonic", BuildType.LABEL))
         .isTrue();
+  }
+
+  @Test
+  public void attrFlags_invalidFlags_fail() throws Exception {
+    ev.checkEvalErrorContains(
+        "flag 'CHECK_ALLOWED_VALUES' cannot be used without specifying allowed values",
+        "attr.label(flags = ['CHECK_ALLOWED_VALUES'])");
+    ev.checkEvalErrorContains(
+        "flag 'TAGGABLE' is not supported for attribute of type",
+        "attr.label(flags = ['TAGGABLE', 'NONCONFIGURABLE'])");
+    ev.checkEvalErrorContains(
+        "flag 'TAGGABLE' requires flag 'NONCONFIGURABLE'", "attr.label_list(flags = ['TAGGABLE'])");
+  }
+
+  @Test
+  public void attrFlags_taggableLabelListWithNonconfigurable_succeeds() throws Exception {
+    scratch.file(
+        "taggable/defs.bzl",
+        """
+        def _impl(ctx):
+            return []
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "deps": attr.label_list(flags = ["TAGGABLE", "NONCONFIGURABLE"]),
+            },
+        )
+        """);
+    scratch.file(
+        "taggable/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+
+        filegroup(name = "dep")
+        my_rule(name = "r", deps = [":dep"])
+        """);
+
+    Rule rule = getRuleContext(getConfiguredTarget("//taggable:r")).getRule();
+    assertNoEvents();
+    assertThat(rule.getRuleTags()).contains("//taggable:dep");
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void attrFlags_silentRuleClassFilter_stringKeyedLabelDict() throws Exception {
+    scratch.file(
+        "silent/defs.bzl",
+        """
+        DictInfo = provider(fields = ["dict", "split_dict"])
+
+        def _trans_impl(settings, attr):
+            return {
+                "fastbuild_key": {"//command_line_option:compilation_mode": "fastbuild"},
+                "dbg_key": {"//command_line_option:compilation_mode": "dbg"},
+            }
+
+        _split_trans = transition(
+            implementation = _trans_impl,
+            inputs = [],
+            outputs = ["//command_line_option:compilation_mode"],
+        )
+
+        def _impl(ctx):
+            return [DictInfo(dict = ctx.attr.dict, split_dict = ctx.split_attr.split_dict)]
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "dict": attr.string_keyed_label_dict(
+                    allow_rules = ["filegroup"],
+                    flags = ["SILENT_RULECLASS_FILTER"],
+                ),
+                "split_dict": attr.string_keyed_label_dict(
+                    allow_rules = ["filegroup"],
+                    cfg = _split_trans,
+                    flags = ["SILENT_RULECLASS_FILTER"],
+                ),
+            },
+        )
+        """);
+    scratch.file(
+        "silent/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+
+        filegroup(name = "allowed")
+        genrule(name = "filtered", outs = ["f.txt"], cmd = "touch $@")
+        my_rule(
+            name = "r",
+            dict = {"keep": ":allowed", "drop": ":filtered"},
+            split_dict = {"keep": ":allowed", "drop": ":filtered"},
+        )
+        """);
+
+    ConfiguredTarget target = getConfiguredTarget("//silent:r");
+    assertNoEvents();
+    StructImpl info =
+        (StructImpl)
+            target.get(
+                new StarlarkProvider.Key(
+                    keyForBuild(Label.parseCanonical("//silent:defs.bzl")), "DictInfo"));
+    Map<String, ConfiguredTarget> dict = (Map<String, ConfiguredTarget>) info.getValue("dict");
+    assertThat(dict.keySet()).containsExactly("keep");
+    assertThat(dict.get("keep").getLabel())
+        .isEqualTo(Label.parseCanonicalUnchecked("//silent:allowed"));
+
+    Map<String, Map<String, ConfiguredTarget>> splitDict =
+        (Map<String, Map<String, ConfiguredTarget>>) info.getValue("split_dict");
+    assertThat(splitDict.keySet()).containsExactly("fastbuild_key", "dbg_key");
+    assertThat(splitDict.get("fastbuild_key").keySet()).containsExactly("keep");
+    assertThat(splitDict.get("dbg_key").keySet()).containsExactly("keep");
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void attrFlags_silentRuleClassFilter_labelListDict() throws Exception {
+    scratch.file(
+        "silent_list/defs.bzl",
+        """
+        DictInfo = provider(fields = ["dict", "split_dict"])
+
+        def _trans_impl(settings, attr):
+            return {
+                "fastbuild_key": {"//command_line_option:compilation_mode": "fastbuild"},
+                "dbg_key": {"//command_line_option:compilation_mode": "dbg"},
+            }
+
+        _split_trans = transition(
+            implementation = _trans_impl,
+            inputs = [],
+            outputs = ["//command_line_option:compilation_mode"],
+        )
+
+        def _impl(ctx):
+            return [DictInfo(dict = ctx.attr.dict, split_dict = ctx.split_attr.split_dict)]
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "dict": attr.label_list_dict(
+                    allow_rules = ["filegroup"],
+                    flags = ["SILENT_RULECLASS_FILTER"],
+                ),
+                "split_dict": attr.label_list_dict(
+                    allow_rules = ["filegroup"],
+                    cfg = _split_trans,
+                    flags = ["SILENT_RULECLASS_FILTER"],
+                ),
+            },
+        )
+        """);
+    scratch.file(
+        "silent_list/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+
+        filegroup(name = "allowed")
+        genrule(name = "filtered", outs = ["f.txt"], cmd = "touch $@")
+        my_rule(
+            name = "r",
+            dict = {"mixed": [":allowed", ":filtered"], "only_drop": [":filtered"]},
+            split_dict = {"mixed": [":allowed", ":filtered"]},
+        )
+        """);
+
+    ConfiguredTarget target = getConfiguredTarget("//silent_list:r");
+    assertNoEvents();
+    StructImpl info =
+        (StructImpl)
+            target.get(
+                new StarlarkProvider.Key(
+                    keyForBuild(Label.parseCanonical("//silent_list:defs.bzl")), "DictInfo"));
+    Map<String, List<ConfiguredTarget>> dict =
+        (Map<String, List<ConfiguredTarget>>) info.getValue("dict");
+    assertThat(dict.keySet()).containsExactly("mixed", "only_drop");
+    assertThat(dict.get("mixed")).hasSize(1);
+    assertThat(dict.get("mixed").get(0).getLabel())
+        .isEqualTo(Label.parseCanonicalUnchecked("//silent_list:allowed"));
+    assertThat(dict.get("only_drop")).isEmpty();
+
+    Map<String, Map<String, List<ConfiguredTarget>>> splitDict =
+        (Map<String, Map<String, List<ConfiguredTarget>>>) info.getValue("split_dict");
+    assertThat(splitDict.keySet()).containsExactly("fastbuild_key", "dbg_key");
+    assertThat(splitDict.get("fastbuild_key").get("mixed")).hasSize(1);
+    assertThat(splitDict.get("dbg_key").get("mixed")).hasSize(1);
+  }
+
+  @Test
+  public void executableLabelWithMultiWaySplitTransition_failsGracefully() throws Exception {
+    scratch.file(
+        "exec_split/defs.bzl",
+        """
+        def _split_impl(settings, attr):
+            return {
+                "k1": {"//command_line_option:compilation_mode": "fastbuild"},
+                "k2": {"//command_line_option:compilation_mode": "dbg"},
+            }
+
+        _split_trans = transition(
+            implementation = _split_impl,
+            inputs = [],
+            outputs = ["//command_line_option:compilation_mode"],
+        )
+
+        def _tool_impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name)
+            ctx.actions.write(out, "", is_executable = True)
+            return [DefaultInfo(executable = out)]
+
+        tool_rule = rule(implementation = _tool_impl, executable = True)
+
+        def _impl(ctx):
+            return []
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "tool": attr.label(cfg = _split_trans, executable = True),
+            },
+        )
+        """);
+    scratch.file(
+        "exec_split/BUILD",
+        """
+        load(":defs.bzl", "my_rule", "tool_rule")
+
+        tool_rule(name = "tool")
+        my_rule(name = "r", tool = ":tool")
+        """);
+
+    reporter.removeHandler(failFastHandler);
+    assertThat(getConfiguredTarget("//exec_split:r")).isNull();
+    assertContainsEvent(
+        "in tool attribute of my_rule rule //exec_split:r: must contain a single dependency");
+  }
+
+  @Test
+  public void executableLabelWithOneToOneStarlarkTransition_succeeds() throws Exception {
+    scratch.file(
+        "exec_one_to_one/defs.bzl",
+        """
+        def _trans_impl(settings, attr):
+            return {"//command_line_option:compilation_mode": "dbg"}
+
+        _trans = transition(
+            implementation = _trans_impl,
+            inputs = [],
+            outputs = ["//command_line_option:compilation_mode"],
+        )
+
+        def _tool_impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name)
+            ctx.actions.write(out, "", is_executable = True)
+            return [DefaultInfo(executable = out)]
+
+        tool_rule = rule(implementation = _tool_impl, executable = True)
+
+        def _impl(ctx):
+            if ctx.executable.tool == None:
+                fail("expected executable")
+            return []
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "tool": attr.label(cfg = _trans, executable = True),
+            },
+        )
+        """);
+    scratch.file(
+        "exec_one_to_one/BUILD",
+        """
+        load(":defs.bzl", "my_rule", "tool_rule")
+
+        tool_rule(name = "tool")
+        my_rule(name = "r", tool = ":tool")
+        """);
+
+    assertThat(getConfiguredTarget("//exec_one_to_one:r")).isNotNull();
+    assertNoEvents();
   }
 
   private SkyValue getDoneValue(SkyKey key) {

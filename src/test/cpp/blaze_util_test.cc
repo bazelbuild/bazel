@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -295,6 +296,23 @@ TEST_F(BlazeUtilTest, TestGetAllUnaryCommandOptionWithIgnoreAfterDevNull) {
 TEST_F(BlazeUtilTest, GetUserNameReplacesSlashesAndBackslashes) {
   SetEnv("USER", "foo/bar\\baz");
   ASSERT_EQ("foo_bar_baz", GetUserName());
+}
+
+TEST_F(BlazeUtilTest, IsRunningWithinTestChecksTestTmpdir) {
+  {
+    WithEnvVars env_vars(
+        {{"TEST_TMPDIR", EnvVarValue(EnvVarAction::UNSET, "")}});
+    EXPECT_FALSE(IsRunningWithinTest());
+  }
+  {
+    WithEnvVars env_vars({{"TEST_TMPDIR", EnvVarValue(EnvVarAction::SET, "")}});
+    EXPECT_TRUE(IsRunningWithinTest());
+  }
+  {
+    WithEnvVars env_vars(
+        {{"TEST_TMPDIR", EnvVarValue(EnvVarAction::SET, "/tmp/test")}});
+    EXPECT_TRUE(IsRunningWithinTest());
+  }
 }
 
 }  // namespace blaze

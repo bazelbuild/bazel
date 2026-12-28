@@ -21,7 +21,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import com.github.luben.zstd.ZstdInputStream;
-import com.github.luben.zstd.ZstdOutputStream;
+import com.github.luben.zstd.ZstdOutputStreamNoFinalizer;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -55,10 +55,8 @@ import com.google.devtools.build.lib.actions.util.ActionsTestUtil.MockAction;
 import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.BuildResult.BuildToolLogCollection;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.exec.util.FakeActionInputFileCache;
 import com.google.devtools.build.lib.exec.util.FakeOwner;
 import com.google.devtools.build.lib.exec.util.SpawnBuilder;
@@ -80,11 +78,12 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Instant;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.annotation.Nullable;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.ArgumentCaptor;
 
 /** Unit tests for {@link ExecutionGraphModule}. */
 @RunWith(TestParameterInjector.class)
@@ -154,8 +153,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
             result,
             startTimeInstant,
             /* spawnIdentifier= */ "foo"));
-    module.buildComplete(
-        new BuildCompleteEvent(new BuildResult(startTimeInstant.toEpochMilli() + 1000)));
+    module.buildComplete(new BuildResult(startTimeInstant.toEpochMilli() + 1000));
 
     ImmutableList<ExecutionGraph.Node> nodes = parse(buffer);
     assertThat(nodes).hasSize(1);
@@ -213,8 +211,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
             result,
             startTimeInstant,
             /* spawnIdentifier= */ "foo"));
-    module.buildComplete(
-        new BuildCompleteEvent(new BuildResult(startTimeInstant.toEpochMilli() + 1000)));
+    module.buildComplete(new BuildResult(startTimeInstant.toEpochMilli() + 1000));
 
     ImmutableList<ExecutionGraph.Node> nodes = parse(buffer);
     ExecutionGraph.Metrics metrics = nodes.get(0).getMetrics();
@@ -306,8 +303,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
             result,
             startTimeInstant,
             /* spawnIdentifier= */ "top"));
-    module.buildComplete(
-        new BuildCompleteEvent(new BuildResult(startTimeInstant.plusMillis(1000).toEpochMilli())));
+    module.buildComplete(new BuildResult(startTimeInstant.plusMillis(1000).toEpochMilli()));
 
     ImmutableList<ExecutionGraph.Node> nodes = parse(buffer);
     assertThat(nodes).hasSize(3);
@@ -454,8 +450,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
             result,
             startTimeInstant,
             /* spawnIdentifier= */ "out3"));
-    module.buildComplete(
-        new BuildCompleteEvent(new BuildResult(startTimeInstant.plusMillis(1000).toEpochMilli())));
+    module.buildComplete(new BuildResult(startTimeInstant.plusMillis(1000).toEpochMilli()));
 
     ImmutableList<ExecutionGraph.Node> nodes = parse(buffer);
     assertThat(nodes).hasSize(3);
@@ -474,8 +469,8 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
   private enum FailingOutputStreamFactory {
     CLOSE {
       @Override
-      public ZstdOutputStream get() throws IOException {
-        return new ZstdOutputStream(OutputStream.nullOutputStream()) {
+      public ZstdOutputStreamNoFinalizer get() throws IOException {
+        return new ZstdOutputStreamNoFinalizer(OutputStream.nullOutputStream()) {
           @Override
           public synchronized void close() throws IOException {
             throw new IOException("Simulated close failure");
@@ -486,8 +481,8 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
     /** Called from {@link com.google.protobuf.CodedOutputStream#flush}. */
     WRITE {
       @Override
-      public ZstdOutputStream get() throws IOException {
-        return new ZstdOutputStream(OutputStream.nullOutputStream()) {
+      public ZstdOutputStreamNoFinalizer get() throws IOException {
+        return new ZstdOutputStreamNoFinalizer(OutputStream.nullOutputStream()) {
           @Override
           public synchronized void write(byte[] b, int off, int len) throws IOException {
             throw new IOException("oh no!");
@@ -496,7 +491,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
       }
     };
 
-    abstract ZstdOutputStream get() throws IOException;
+    abstract ZstdOutputStreamNoFinalizer get() throws IOException;
   }
 
   /** Regression test for b/218721483. */
@@ -505,7 +500,6 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
       @TestParameter FailingOutputStreamFactory failingOutputStream) {
     ActionDumpWriter writer =
         new ActionDumpWriter(
-            new CompressionServiceImpl(),
             BugReporter.defaultInstance(),
             new EventBus(),
             /* localLockFreeOutputEnabled= */ false,
@@ -518,7 +512,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
           protected void updateLogs(BuildToolLogCollection logs) {}
 
           @Override
-          protected ZstdOutputStream createCompressingOutputStream() throws IOException {
+          protected ZstdOutputStreamNoFinalizer createCompressingOutputStream() throws IOException {
             return failingOutputStream.get();
           }
         };
@@ -526,7 +520,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
     eventBus.register(module);
 
     Instant startTimeInstant = Instant.now();
-    eventBus.post(new BuildCompleteEvent(new BuildResult(startTimeInstant.toEpochMilli() + 1000)));
+    module.buildComplete(new BuildResult(startTimeInstant.toEpochMilli() + 1000));
   }
 
   private void startLogging(EventBus eventBus, OutputStream buffer, DependencyInfo depType) {
@@ -548,7 +542,6 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
       DependencyInfo depType) {
     ActionDumpWriter writer =
         new ActionDumpWriter(
-            new CompressionServiceImpl(),
             bugReporter,
             eventBus,
             localLockFreeOutputEnabled,
@@ -569,7 +562,37 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
     eventBus.register(module);
     Instant startTimeInstant = Instant.now();
     // Doesn't crash.
-    eventBus.post(new BuildCompleteEvent(new BuildResult(startTimeInstant.toEpochMilli() + 1000)));
+    module.buildComplete(new BuildResult(startTimeInstant.toEpochMilli() + 1000));
+  }
+
+  @Test
+  public void buildComplete_populatesBuildToolLogsAndClearsWriter() throws Exception {
+    BuildResult result = new BuildResult(1000);
+    AtomicInteger updateLogsCalls = new AtomicInteger();
+    AtomicReference<BuildToolLogCollection> receivedLogs = new AtomicReference<>();
+    ActionDumpWriter writer =
+        new ActionDumpWriter(
+            BugReporter.defaultInstance(),
+            eventBus,
+            /* localLockFreeOutputEnabled= */ false,
+            /* logFileWriteEdges= */ false,
+            new ByteArrayOutputStream(),
+            DependencyInfo.NONE,
+            queueSize,
+            queuedBytesLimit) {
+          @Override
+          protected void updateLogs(BuildToolLogCollection logs) {
+            updateLogsCalls.incrementAndGet();
+            receivedLogs.set(logs);
+          }
+        };
+    module.setWriter(writer);
+
+    module.buildComplete(result);
+    module.afterCommand();
+
+    assertThat(updateLogsCalls.get()).isEqualTo(1);
+    assertThat(receivedLogs.get()).isSameInstanceAs(result.getBuildToolLogCollection());
   }
 
   @Test
@@ -620,8 +643,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
             result,
             startTimeInstant,
             /* spawnIdentifier= */ "foo"));
-    module.buildComplete(
-        new BuildCompleteEvent(new BuildResult(startTimeInstant.toEpochMilli() + 1000)));
+    module.buildComplete(new BuildResult(startTimeInstant.toEpochMilli() + 1000));
 
     ImmutableList<ExecutionGraph.Node> nodes = parse(buffer);
     assertThat(nodes).hasSize(1);
@@ -650,7 +672,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
             new FakeActionInputFileCache(),
             mock(OutputMetadataStore.class),
             mock(ActionLookupData.class)));
-    module.buildComplete(new BuildCompleteEvent(new BuildResult(1000)));
+    module.buildComplete(new BuildResult(1000));
 
     assertThat(parse(buffer))
         .containsExactly(
@@ -690,7 +712,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
             new FakeActionInputFileCache(),
             mock(OutputMetadataStore.class),
             mock(ActionLookupData.class)));
-    module.buildComplete(new BuildCompleteEvent(new BuildResult(1000)));
+    module.buildComplete(new BuildResult(1000));
 
     assertThat(parse(buffer))
         .containsExactly(
@@ -728,7 +750,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
             new FakeActionInputFileCache(),
             mock(OutputMetadataStore.class),
             mock(ActionLookupData.class)));
-    module.buildComplete(new BuildCompleteEvent(new BuildResult(1000)));
+    module.buildComplete(new BuildResult(1000));
 
     assertThat(parse(buffer))
         .containsExactly(
@@ -769,7 +791,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
             remoteResult,
             Instant.ofEpochMilli(100),
             /* spawnIdentifier= */ "foo2"));
-    module.buildComplete(new BuildCompleteEvent(new BuildResult(1000)));
+    module.buildComplete(new BuildResult(1000));
 
     ImmutableList<ExecutionGraph.Node> nodes = parse(buffer);
     assertThat(nodes)
@@ -798,42 +820,15 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
         .inOrder();
   }
 
-  enum LocalLockFreeOutput {
-    LOCAL_LOCK_FREE_OUTPUT_ENABLED(/* optionValue= */ true) {
-      @Override
-      void assertBugReport(BugReporter bugReporter) {
-        verify(bugReporter, never()).sendNonFatalBugReport(any());
-      }
-    },
-    LOCAL_LOCK_FREE_OUTPUT_DISABLED(/* optionValue= */ false) {
-      @Override
-      void assertBugReport(BugReporter bugReporter) {
-        var captor = ArgumentCaptor.forClass(Exception.class);
-        verify(bugReporter).sendNonFatalBugReport(captor.capture());
-        assertThat(captor.getValue())
-            .hasMessageThat()
-            .contains("Multiple spawns produced 'output/foo/out' with overlapping execution time.");
-      }
-    };
-
-    LocalLockFreeOutput(boolean optionValue) {
-      this.optionValue = optionValue;
-    }
-
-    private final boolean optionValue;
-
-    abstract void assertBugReport(BugReporter bugReporter);
-  }
-
   @Test
   public void multipleSpawnsWithSameOutput_overlapping_recordsBothSpawnsWithoutRetry(
-      @TestParameter LocalLockFreeOutput localLockFreeOutput) throws Exception {
+      @TestParameter boolean localLockFreeOutputEnabled) throws Exception {
     var buffer = new ByteArrayOutputStream();
     BugReporter bugReporter = mock(BugReporter.class);
     startLogging(
         eventBus,
         bugReporter,
-        localLockFreeOutput.optionValue,
+        localLockFreeOutputEnabled,
         /* logFileWriteEdges= */ false,
         buffer,
         DependencyInfo.ALL);
@@ -860,7 +855,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
             remoteResult,
             Instant.ofEpochMilli(10),
             /* spawnIdentifier= */ "foo2"));
-    module.buildComplete(new BuildCompleteEvent(new BuildResult(1000)));
+    module.buildComplete(new BuildResult(1000));
 
     ImmutableList<ExecutionGraph.Node> nodes = parse(buffer);
     assertThat(nodes)
@@ -886,7 +881,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
                 .setIdentifier("foo2")
                 .build())
         .inOrder();
-    localLockFreeOutput.assertBugReport(bugReporter);
+    verify(bugReporter, never()).sendNonFatalBugReport(any());
   }
 
   @Test
@@ -938,7 +933,7 @@ public final class ExecutionGraphModuleTest extends FoundationTestCase {
             dependentResult,
             Instant.ofEpochMilli(300),
             /* spawnIdentifier= */ "foo3"));
-    module.buildComplete(new BuildCompleteEvent(new BuildResult(1000)));
+    module.buildComplete(new BuildResult(1000));
 
     ImmutableList<ExecutionGraph.Node> nodes = parse(buffer);
     assertThat(nodes)

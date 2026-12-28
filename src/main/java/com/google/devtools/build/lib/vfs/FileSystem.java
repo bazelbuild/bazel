@@ -21,9 +21,9 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
-import com.google.common.io.ByteSource;
 import com.google.common.io.CharStreams;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
+import com.google.devtools.build.lib.util.StringEncoding;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -43,9 +43,24 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import javax.annotation.Nullable;
 
-/** This interface models a file system. */
+/**
+ * Models a file system and provides a base implementation for subclasses.
+ *
+ * <p>The base implementation defaults to a read-only file system: {@link #supportsModifications}
+ * returns {@code false} and mutating operations throw an {@link IOException}. A read-only subclass
+ * only needs to implement the {@code abstract} methods, whereas a read-write one must override
+ * {@link #supportsModifications} and the mutating methods.
+ *
+ * <p>Subclasses also inherit generic implementations of several higher-level operations built on
+ * top of the primitive methods, including existence and file-type queries, typed directory listings
+ * ({@link #readdir}), symbolic link resolution ({@link #resolveSymbolicLinks}), digest computation
+ * ({@link #getDigest}), and composite mutations (such as {@link #deleteTree} and {@link #chmod}).
+ * Subclasses should consider overriding these methods when the underlying file system can provide
+ * better performance or more accurate semantics.
+ */
 @ThreadSafe
 public abstract class FileSystem {
 
@@ -62,6 +77,26 @@ public abstract class FileSystem {
   public static final String ERR_NOT_A_DIRECTORY = " (Not a directory)";
   public static final String ERR_NO_SUCH_FILE_OR_DIR = " (No such file or directory)";
   public static final String ERR_TOO_MANY_SYMLINKS = " (Too many levels of symbolic links)";
+
+  // Avoid eager initialization of digestBuffers if no FileSystem implementation ever calls the
+  // default implementation of getDigest.
+  private static final class DigestBuffersHolder {
+    private static final int DIGEST_BUFFER_SIZE = 8192;
+
+    /**
+     * A bounded pool of buffers for {@link #getDigest}, meant to reduce allocations while also
+     * supporting virtual threads.
+     */
+    static final AtomicReferenceArray<byte[]> digestBuffers =
+        new AtomicReferenceArray<>(
+            Integer.highestOneBit(Runtime.getRuntime().availableProcessors() * 4 - 1));
+
+    static {
+      for (int i = 0; i < digestBuffers.length(); i++) {
+        digestBuffers.set(i, new byte[DIGEST_BUFFER_SIZE]);
+      }
+    }
+  }
 
   private final DigestHashFunction digestFunction;
 
@@ -122,17 +157,17 @@ public abstract class FileSystem {
   /**
    * Returns whether or not the FileSystem supports modifications of files and file entries.
    *
-   * <p>Returns true if FileSystem supports the following:
-   *
-   * <ul>
-   *   <li>{@link #setWritable(PathFragment, boolean)}
-   *   <li>{@link #setExecutable(PathFragment, boolean)}
-   * </ul>
-   *
-   * The above calls will result in an {@link UnsupportedOperationException} on a FileSystem where
-   * this method returns {@code false}.
+   * <p>The default implementation returns {@code false}. Writable {@link FileSystem}
+   * implementations should override this method along with the mutating methods. On a {@link
+   * FileSystem} where this method returns {@code false}, mutating operations (such as {@link
+   * #setWritable(PathFragment, boolean)}, {@link #setExecutable(PathFragment, boolean)}, {@link
+   * #deleteTree(PathFragment)}, {@link #deleteTreesBelow(PathFragment)}, and {@link
+   * #createHardLink(PathFragment, PathFragment)}) are unsupported and may throw an {@link
+   * IOException} or {@link UnsupportedOperationException}.
    */
-  public abstract boolean supportsModifications(PathFragment path);
+  public boolean supportsModifications(PathFragment path) {
+    return false;
+  }
 
   /**
    * Returns whether or not the FileSystem supports symbolic links.
@@ -142,15 +177,18 @@ public abstract class FileSystem {
    * <ul>
    *   <li>{@link #createSymbolicLink(PathFragment, PathFragment)}
    *   <li>{@link #getFileSize(PathFragment, boolean)} where {@code followSymlinks=false}
-   *   <li>{@link #getLastModifiedTime(PathFragment, boolean)} where {@code followSymlinks=false}
+   *   <li>{@link #getLastModifiedTimeNanos(PathFragment, boolean)} where {@code
+   *       followSymlinks=false}
    *   <li>{@link #readSymbolicLink(PathFragment)} where the link points to a non-existent file
    * </ul>
    *
-   * The above calls may result in an {@link UnsupportedOperationException} on a FileSystem where
-   * this method returns {@code false}. The implementation can try to emulate these calls at its own
-   * discretion.
+   * The default implementation returns {@code false}. The above calls may result in an {@link
+   * UnsupportedOperationException} or {@link IOException} on a FileSystem where this method returns
+   * {@code false}. The implementation can try to emulate these calls at its own discretion.
    */
-  public abstract boolean supportsSymbolicLinksNatively(PathFragment path);
+  public boolean supportsSymbolicLinksNatively(PathFragment path) {
+    return false;
+  }
 
   /**
    * Returns whether or not the FileSystem supports hard links.
@@ -161,11 +199,13 @@ public abstract class FileSystem {
    *   <li>{@link #createFSDependentHardLink(PathFragment, PathFragment)}
    * </ul>
    *
-   * The above calls may result in an {@link UnsupportedOperationException} on a FileSystem where
-   * this method returns {@code false}. The implementation can try to emulate these calls at its own
-   * discretion.
+   * The default implementation returns {@code false}. The above calls may result in an {@link
+   * UnsupportedOperationException} or {@link IOException} on a FileSystem where this method returns
+   * {@code false}. The implementation can try to emulate these calls at its own discretion.
    */
-  public abstract boolean supportsHardLinksNatively(PathFragment path);
+  public boolean supportsHardLinksNatively(PathFragment path) {
+    return false;
+  }
 
   /***
    * Returns true if file paths that differ as raw byte strings may refer to the same file system
@@ -217,14 +257,22 @@ public abstract class FileSystem {
   /**
    * Creates a directory with the name of the current path. See {@link Path#createDirectory} for
    * specification.
+   *
+   * <p>The default implementation throws an {@link IOException}.
    */
-  public abstract boolean createDirectory(PathFragment path) throws IOException;
+  public boolean createDirectory(PathFragment path) throws IOException {
+    throw modificationException();
+  }
 
   /**
    * Creates all directories up to the path. See {@link Path#createDirectoryAndParents} for
    * specification.
+   *
+   * <p>The default implementation throws an {@link IOException}.
    */
-  public abstract void createDirectoryAndParents(PathFragment path) throws IOException;
+  public void createDirectoryAndParents(PathFragment path) throws IOException {
+    throw modificationException();
+  }
 
   /**
    * Returns the size in bytes of the file denoted by {@code path}. See {@link
@@ -236,8 +284,14 @@ public abstract class FileSystem {
    */
   public abstract long getFileSize(PathFragment path, boolean followSymlinks) throws IOException;
 
-  /** Deletes the file denoted by {@code path}. See {@link Path#delete} for specification. */
-  public abstract boolean delete(PathFragment path) throws IOException;
+  /**
+   * Deletes the file denoted by {@code path}. See {@link Path#delete} for specification.
+   *
+   * <p>The default implementation throws an {@link IOException}.
+   */
+  public boolean delete(PathFragment path) throws IOException {
+    throw modificationException();
+  }
 
   /**
    * Deletes all directory trees recursively beneath the given path and removes that path as well.
@@ -246,6 +300,9 @@ public abstract class FileSystem {
    * @throws IOException if the hierarchy cannot be removed successfully
    */
   public void deleteTree(PathFragment path) throws IOException {
+    if (!supportsModifications(path)) {
+      throw modificationException();
+    }
     deleteTreesBelow(path);
     delete(path);
   }
@@ -264,6 +321,9 @@ public abstract class FileSystem {
    * @throws IOException if the hierarchy cannot be removed successfully
    */
   public void deleteTreesBelow(PathFragment dir) throws IOException {
+    if (!supportsModifications(dir)) {
+      throw modificationException();
+    }
     if (isDirectory(dir, /* followSymlinks= */ false)) {
       Collection<String> entries;
       try {
@@ -301,21 +361,28 @@ public abstract class FileSystem {
   }
 
   /**
-   * Returns the last modification time of the file denoted by {@code path}. See {@link
-   * Path#getLastModifiedTime(Symlinks)} for specification.
+   * Returns the last modification time of the file, in nanoseconds since the UNIX epoch, of the
+   * file denoted by {@code path}. See {@link Path#getLastModifiedTimeNanos(Symlinks)} for
+   * specification.
    *
    * <p>Note: for {@link FileSystem}s where {@link #supportsSymbolicLinksNatively(PathFragment)}
    * returns false, this method will throw an {@link UnsupportedOperationException} if {@code
    * followSymLinks=false}.
    */
-  public abstract long getLastModifiedTime(PathFragment path, boolean followSymlinks)
+  @SuppressWarnings("GoodTime") // performance-sensitive
+  public abstract long getLastModifiedTimeNanos(PathFragment path, boolean followSymlinks)
       throws IOException;
 
   /**
-   * Sets the last modification time of the file denoted by {@code path}. See {@link
-   * Path#setLastModifiedTime} for specification.
+   * Sets the last modification time of the file, in nanoseconds since the UNIX epoch, of the file
+   * denoted by {@code path}. See {@link Path#setLastModifiedTimeNanos} for specification.
+   *
+   * <p>The default implementation throws an {@link IOException}.
    */
-  public abstract void setLastModifiedTime(PathFragment path, long newTime) throws IOException;
+  @SuppressWarnings("GoodTime") // performance-sensitive
+  public void setLastModifiedTimeNanos(PathFragment path, long newTime) throws IOException {
+    throw modificationException();
+  }
 
   /**
    * Returns value of the given extended attribute name or null if attribute does not exist or file
@@ -357,12 +424,24 @@ public abstract class FileSystem {
    * @throws IOException if the digest could not be computed for any reason
    */
   public byte[] getDigest(PathFragment path) throws IOException {
-    return new ByteSource() {
-      @Override
-      public InputStream openStream() throws IOException {
-        return getInputStream(path);
+    var hasher = digestFunction.getHashFunction().newHasher();
+    int slot =
+        (int) Thread.currentThread().threadId() & (DigestBuffersHolder.digestBuffers.length() - 1);
+    // Only reuse the buffers created during initialization to avoid promoting newly allocated
+    // buffers to the old gen.
+    byte[] pooled = DigestBuffersHolder.digestBuffers.getAndSet(slot, null);
+    byte[] buffer = pooled != null ? pooled : new byte[DigestBuffersHolder.DIGEST_BUFFER_SIZE];
+    try (var in = getInputStream(path)) {
+      int read;
+      while ((read = in.read(buffer)) != -1) {
+        hasher.putBytes(buffer, 0, read);
       }
-    }.hash(digestFunction.getHashFunction()).asBytes();
+    } finally {
+      if (pooled != null) {
+        DigestBuffersHolder.digestBuffers.set(slot, pooled);
+      }
+    }
+    return hasher.hash().asBytes();
   }
 
   /**
@@ -522,11 +601,14 @@ public abstract class FileSystem {
    * specification.
    *
    * <p>Note: for {@link FileSystem}s where {@link #supportsSymbolicLinksNatively(PathFragment)}
-   * returns false, this method will throw an {@link UnsupportedOperationException}
+   * returns {@code false}, this method will throw an {@link IOException} or {@link
+   * UnsupportedOperationException}. The default implementation throws an {@link IOException}.
    */
-  public abstract void createSymbolicLink(
+  public void createSymbolicLink(
       PathFragment linkPath, PathFragment targetFragment, SymlinkTargetType hint)
-      throws IOException;
+      throws IOException {
+    throw modificationException();
+  }
 
   /**
    * Creates a symbolic link. See {@link Path#createSymbolicLink(Path)} for specification.
@@ -550,6 +632,15 @@ public abstract class FileSystem {
    * @throws IOException if the contents of the link could not be read for any reason.
    */
   public abstract PathFragment readSymbolicLink(PathFragment path) throws IOException;
+
+  /**
+   * Returns the raw, unnormalized target string of a symbolic link without collapsing {@code ..}
+   * components. Defaults to {@link #readSymbolicLink(PathFragment)} for virtual filesystems that
+   * only store normalized {@link PathFragment} targets.
+   */
+  public String readSymbolicLinkRaw(PathFragment path) throws IOException {
+    return readSymbolicLink(path).getPathString();
+  }
 
   /**
    * Returns the target of a symbolic link, under the assumption that the given path is indeed a
@@ -643,12 +734,15 @@ public abstract class FileSystem {
    * Sets the file to readable (if the argument is true) or non-readable (if the argument is false)
    *
    * <p>Note: for {@link FileSystem}s where {@link #supportsModifications(PathFragment)} returns
-   * false or which do not support unreadable files, this method will throw an {@link
-   * UnsupportedOperationException}.
+   * {@code false} or which do not support unreadable files, this method will throw an {@link
+   * IOException} or {@link UnsupportedOperationException}. The default implementation throws an
+   * {@link IOException}.
    *
    * @throws IOException if there was an error reading or writing the file's metadata
    */
-  public abstract void setReadable(PathFragment path, boolean readable) throws IOException;
+  public void setReadable(PathFragment path, boolean readable) throws IOException {
+    throw modificationException();
+  }
 
   /**
    * Returns true iff the file represented by {@code path} is writable.
@@ -661,11 +755,14 @@ public abstract class FileSystem {
    * Sets the file to writable (if the argument is true) or non-writable (if the argument is false)
    *
    * <p>Note: for {@link FileSystem}s where {@link #supportsModifications(PathFragment)} returns
-   * false, this method will throw an {@link UnsupportedOperationException}.
+   * {@code false}, this method will throw an {@link IOException} or {@link
+   * UnsupportedOperationException}. The default implementation throws an {@link IOException}.
    *
    * @throws IOException if there was an error reading or writing the file's metadata
    */
-  public abstract void setWritable(PathFragment path, boolean writable) throws IOException;
+  public void setWritable(PathFragment path, boolean writable) throws IOException {
+    throw modificationException();
+  }
 
   /**
    * Returns true iff the file represented by the path is executable.
@@ -676,15 +773,18 @@ public abstract class FileSystem {
 
   /**
    * Sets the file to executable, if the argument is true. It is currently not supported to unset
-   * the executable status of a file, so {code executable=false} yields an {@link
+   * the executable status of a file, so {@code executable=false} yields an {@link
    * UnsupportedOperationException}.
    *
    * <p>Note: for {@link FileSystem}s where {@link #supportsModifications(PathFragment)} returns
-   * false, this method will throw an {@link UnsupportedOperationException}.
+   * {@code false}, this method will throw an {@link IOException} or {@link
+   * UnsupportedOperationException}. The default implementation throws an {@link IOException}.
    *
    * @throws IOException if there was an error reading or writing the file's metadata
    */
-  public abstract void setExecutable(PathFragment path, boolean executable) throws IOException;
+  public void setExecutable(PathFragment path, boolean executable) throws IOException {
+    throw modificationException();
+  }
 
   /**
    * Sets the file permissions. If permission changes on this {@link FileSystem} are slow (e.g. one
@@ -693,7 +793,8 @@ public abstract class FileSystem {
    * bits will be ignored.
    *
    * <p>Note: for {@link FileSystem}s where {@link #supportsModifications(PathFragment)} returns
-   * false, this method will throw an {@link UnsupportedOperationException}.
+   * {@code false}, this method will throw an {@link IOException} or {@link
+   * UnsupportedOperationException}.
    *
    * @throws IOException if there was an error reading or writing the file's metadata
    */
@@ -737,31 +838,41 @@ public abstract class FileSystem {
   /**
    * Creates an {@link OutputStream}.
    *
+   * <p>The default implementation throws an {@link IOException}.
+   *
    * @param path the path to open
    * @param append whether to open the file in append mode
    * @param internal whether the file is an internal file whose I/O should not be profiled
    * @throws IOException if there was an error opening the file for writing
    */
-  public abstract OutputStream getOutputStream(PathFragment path, boolean append, boolean internal)
-      throws IOException;
+  public OutputStream getOutputStream(PathFragment path, boolean append, boolean internal)
+      throws IOException {
+    throw modificationException();
+  }
 
   /**
    * Creates a {@link SeekableByteChannel}, truncating the file if it already exists.
    *
+   * <p>The default implementation throws an {@link IOException}.
+   *
    * @param path the path to open
    * @throws IOException if there was an error opening the file for reading
    */
-  public abstract SeekableByteChannel createReadWriteByteChannel(PathFragment path)
-      throws IOException;
+  public SeekableByteChannel createReadWriteByteChannel(PathFragment path) throws IOException {
+    throw modificationException();
+  }
 
   /**
    * Renames the file denoted by "sourceNode" to the location "targetNode". See {@link
    * Path#renameTo} for specification.
    *
    * <p>Implementations must be atomic.
+   *
+   * <p>The default implementation throws an {@link IOException}.
    */
-  public abstract void renameTo(PathFragment sourcePath, PathFragment targetPath)
-      throws IOException;
+  public void renameTo(PathFragment sourcePath, PathFragment targetPath) throws IOException {
+    throw modificationException();
+  }
 
   /**
    * Create a new hard link file at "linkPath" for file at "originalPath".
@@ -771,6 +882,9 @@ public abstract class FileSystem {
    * @throws IOException if the original file does not exist or the link file already exists
    */
   public void createHardLink(PathFragment linkPath, PathFragment originalPath) throws IOException {
+    if (!supportsModifications(linkPath)) {
+      throw modificationException();
+    }
 
     if (!exists(originalPath)) {
       throw new FileNotFoundException(
@@ -792,12 +906,16 @@ public abstract class FileSystem {
   /**
    * Create a new hard link file at "linkPath" for file at "originalPath".
    *
+   * <p>The default implementation throws an {@link IOException}.
+   *
    * @param linkPath The path of the new link file to be created
    * @param originalPath The path of the original file
    * @throws IOException if there was an I/O error
    */
-  public abstract void createFSDependentHardLink(PathFragment linkPath, PathFragment originalPath)
-      throws IOException;
+  public void createFSDependentHardLink(PathFragment linkPath, PathFragment originalPath)
+      throws IOException {
+    throw modificationException();
+  }
 
   /**
    * Prefetch all directories and symlinks within the package rooted at "path". Enter at most
@@ -853,10 +971,10 @@ public abstract class FileSystem {
     }
     String prefix = "";
     if (fileSystemException.getFile() != null) {
-      prefix = fileSystemException.getFile();
+      prefix = StringEncoding.platformToInternal(fileSystemException.getFile());
     }
     if (fileSystemException.getOtherFile() != null) {
-      prefix += " -> " + fileSystemException.getOtherFile();
+      prefix += " -> " + StringEncoding.platformToInternal(fileSystemException.getOtherFile());
     }
     return switch (e) {
       case AccessDeniedException unused -> {
@@ -880,7 +998,12 @@ public abstract class FileSystem {
       // FileSystemExceptions and are thus included in reasonToUnixError.
       case FileSystemException fse -> {
         String unixError = reasonToUnixError.get(fse.getReason());
-        yield unixError != null ? new IOException(prefix + unixError, e) : fileSystemException;
+        if (unixError != null) {
+          yield new IOException(prefix + unixError, e);
+        }
+        yield fse.getMessage() != null
+            ? new IOException(StringEncoding.platformToInternal(fse.getMessage()), e)
+            : fileSystemException;
       }
       default -> fileSystemException;
     };
@@ -899,5 +1022,11 @@ public abstract class FileSystem {
         return candidate;
       }
     }
+  }
+
+  private IOException modificationException() {
+    String longname = getClass().getName();
+    String shortname = longname.substring(longname.lastIndexOf('.') + 1);
+    return new IOException(shortname + " does not support mutating operations");
   }
 }

@@ -18,10 +18,12 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.Streams.stream;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
+import static com.google.devtools.build.lib.bazel.bzlmod.BzlmodTestUtil.createModuleKey;
 import static com.google.devtools.build.skyframe.EvaluationResultSubjectFactory.assertThatEvaluationResult;
 import static java.util.Arrays.stream;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.reset;
@@ -39,6 +41,7 @@ import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
@@ -56,11 +59,13 @@ import com.google.devtools.build.lib.packages.PackageValidator;
 import com.google.devtools.build.lib.packages.PackageValidator.InvalidPackageException;
 import com.google.devtools.build.lib.packages.Packageoid;
 import com.google.devtools.build.lib.packages.RuleVisibility;
+import com.google.devtools.build.lib.packages.StarlarkNativeModule;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.runtime.QuiescingExecutorsImpl;
+import com.google.devtools.build.lib.server.FailureDetails.Filesystem;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
 import com.google.devtools.build.lib.skyframe.GlobsValue.GlobRequest;
 import com.google.devtools.build.lib.skyframe.util.SkyframeExecutorTestUtils;
@@ -70,8 +75,10 @@ import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.Pair;
+import com.google.devtools.build.lib.vfs.DetailedIOException;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Dirent;
+import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -88,12 +95,14 @@ import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.devtools.build.skyframe.InMemoryNodeEntry;
 import com.google.devtools.build.skyframe.RecordingDifferencer;
+import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.common.options.Options;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -105,7 +114,12 @@ import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import org.junit.Before;
@@ -529,12 +543,12 @@ public class PackageFunctionTest extends BuildViewTestCase {
           }
 
           @Override
-          public long getLastModifiedTime() {
+          public long getLastModifiedTimeNanos() {
             return 0;
           }
 
           @Override
-          public long getLastChangeTime() {
+          public long getLastChangeTimeNanos() {
             return 0;
           }
 
@@ -854,6 +868,146 @@ public class PackageFunctionTest extends BuildViewTestCase {
   }
 
   @Test
+  public void externalPackageNotInvalidatedWhenMainRepoMappingChanges() throws Exception {
+    // In Blaze, TOOLS_REPOSITORY is RepositoryName.MAIN, so @_builtins depends on the main repo
+    // mapping and StarlarkBuiltinsValue invalidates all packages when MODULE.bazel changes.
+    assumeTrue(analysisMock.isThisBazel());
+    registry.addModule(createModuleKey("foo", "1.0"), "module(name='foo',version='1.0')");
+    registry.addModule(createModuleKey("bar", "1.0"), "module(name='bar',version='1.0')");
+    scratch.file(moduleRoot.getRelative("foo+1.0/REPO.bazel").getPathString());
+    scratch.file(
+        moduleRoot.getRelative("foo+1.0/pkg/BUILD").getPathString(),
+        """
+        load(":defs.bzl", "my_filegroup")
+
+        my_filegroup(name = "foo")
+        """);
+    scratch.file(
+        moduleRoot.getRelative("foo+1.0/pkg/defs.bzl").getPathString(),
+        """
+        def my_filegroup(name):
+            native.filegroup(
+                name = name,
+                srcs = ["@foo//pkg:file", Label("//pkg:other_file")],
+            )
+        """);
+    scratch.file(moduleRoot.getRelative("bar+1.0/REPO.bazel").getPathString());
+    scratch.file(moduleRoot.getRelative("bar+1.0/BUILD").getPathString());
+    scratch.overwriteFile("MODULE.bazel", "bazel_dep(name = 'foo', version = '1.0')");
+    scratch.file("pkg/BUILD", "filegroup(name = 'main')");
+    invalidatePackages();
+
+    Package externalPkg = getTarget("@@foo+//pkg:foo").getPackage();
+    Package mainPkg = getTarget("//pkg:main").getPackage();
+    RepositoryMapping mainRepoMappingBefore = getSkyframeExecutor().getMainRepoMapping(reporter);
+
+    // Adding a bazel_dep to the root module changes the main repo mapping, but not the mapping of
+    // any other repo.
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        "bazel_dep(name = 'foo', version = '1.0')",
+        "bazel_dep(name = 'bar', version = '1.0')");
+    getSkyframeExecutor()
+        .invalidateFilesUnderPathForTesting(
+            reporter,
+            ModifiedFileSet.builder().modify(PathFragment.create("MODULE.bazel")).build(),
+            Root.fromPath(rootDirectory));
+
+    assertThat(getSkyframeExecutor().getMainRepoMapping(reporter))
+        .isNotEqualTo(mainRepoMappingBefore);
+    // Packages in the main repo depend on the main repo mapping and thus have to be reloaded...
+    assertThat(getTarget("//pkg:main").getPackage()).isNotSameInstanceAs(mainPkg);
+    // ... but packages in other repos do not.
+    assertThat(getTarget("@@foo+//pkg:foo").getPackage()).isSameInstanceAs(externalPkg);
+  }
+
+  @Test
+  public void externalPackagePrintingLabelIsInvalidatedWhenMainRepoMappingChanges()
+      throws Exception {
+    registry.addModule(createModuleKey("foo", "1.0"), "module(name='foo',version='1.0')");
+    registry.addModule(createModuleKey("bar", "1.0"), "module(name='bar',version='1.0')");
+    scratch.file(moduleRoot.getRelative("foo+1.0/REPO.bazel").getPathString());
+    scratch.file(
+        moduleRoot.getRelative("foo+1.0/pkg/BUILD").getPathString(),
+        """
+        load(":defs.bzl", "my_filegroup")
+
+        my_filegroup(name = "foo")
+        """);
+    scratch.file(
+        moduleRoot.getRelative("foo+1.0/pkg/defs.bzl").getPathString(),
+        """
+        def my_filegroup(name):
+            print("label:", Label("//pkg:file"))
+            native.filegroup(name = name)
+        """);
+    scratch.file(moduleRoot.getRelative("bar+1.0/REPO.bazel").getPathString());
+    scratch.file(moduleRoot.getRelative("bar+1.0/BUILD").getPathString());
+    scratch.overwriteFile("MODULE.bazel", "bazel_dep(name = 'foo', version = '1.0')");
+    invalidatePackages();
+
+    Package externalPkg = getTarget("@@foo+//pkg:foo").getPackage();
+    // Printed labels use the apparent repo name from the main repo's perspective.
+    assertContainsEvent("label: @foo//pkg:file");
+
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        "bazel_dep(name = 'foo', version = '1.0')",
+        "bazel_dep(name = 'bar', version = '1.0')");
+    getSkyframeExecutor()
+        .invalidateFilesUnderPathForTesting(
+            reporter,
+            ModifiedFileSet.builder().modify(PathFragment.create("MODULE.bazel")).build(),
+            Root.fromPath(rootDirectory));
+    eventCollector.clear();
+
+    // Printing a label makes the package depend on the main repo mapping, so unlike the package in
+    // the test above, it is reloaded when the mapping changes.
+    assertThat(getTarget("@@foo+//pkg:foo").getPackage()).isNotSameInstanceAs(externalPkg);
+    assertContainsEvent("label: @foo//pkg:file");
+  }
+
+  @Test
+  public void macroPrintsLabelBeforeMainRepoMappingIsComputed(@TestParameter boolean finalizer)
+      throws Exception {
+    preparePackageLoading(ComputationMode.MONOLITHIC_PACKAGE);
+    scratch.file("/foo/MODULE.bazel", "module(name = 'foo')");
+    scratch.file(
+        "/foo/pkg/BUILD",
+        """
+        load(":defs.bzl", "my_macro")
+
+        my_macro(name = "foo")
+        """);
+    scratch.file(
+        "/foo/pkg/defs.bzl",
+        """
+        def _impl(name, visibility):
+            print("label:", Label("//pkg:file"))
+            native.filegroup(name = name)
+
+        my_macro = macro(implementation = _impl, finalizer = %s)
+        """
+            .formatted(finalizer ? "True" : "False"));
+    // Unlike a registry module's repo, this repo is defined without the main repo mapping, so the
+    // macro is the first to request it.
+    scratch.overwriteFile(
+        "MODULE.bazel",
+        "bazel_dep(name = 'foo')",
+        "local_path_override(module_name = 'foo', path = '/foo')");
+    getSkyframeExecutor()
+        .invalidateFilesUnderPathForTesting(
+            reporter,
+            ModifiedFileSet.builder().modify(PathFragment.create("MODULE.bazel")).build(),
+            Root.fromPath(rootDirectory));
+
+    assertThat(getTarget("@@foo+//pkg:foo").getPackage().containsErrors()).isFalse();
+    assertContainsEvent("label: @foo//pkg:file");
+    assertThat(getSkyframeExecutor().getPackageProgressReceiver().progressState())
+        .isEqualTo(new Pair<>("1 packages loaded", ""));
+  }
+
+  @Test
   public void testNoNewElementInMultipleGlob(@TestParameter ComputationMode computationMode)
       throws Exception {
     scratch.file(
@@ -1021,7 +1175,77 @@ public class PackageFunctionTest extends BuildViewTestCase {
             "error loading package 'test/starlark': Encountered error while reading extension "
                 + "file 'test/starlark/extension.bzl': Symlink cycle");
     assertDetailedExitCode(
-        ex, PackageLoading.Code.IMPORT_STARLARK_FILE_ERROR, ExitCode.BUILD_FAILURE);
+        ex, PackageLoading.Code.SYMLINK_CYCLE_OR_INFINITE_EXPANSION, ExitCode.BUILD_FAILURE);
+  }
+
+  @Test
+  public void testSymlinkCycleWithTransitiveStarlarkExtension(
+      @TestParameter ComputationMode computationMode) throws Exception {
+    Path extensionFilePath = scratch.resolve("/workspace/test/starlark/extension.bzl");
+    FileSystemUtils.ensureSymbolicLink(extensionFilePath, PathFragment.create("extension.bzl"));
+    scratch.file("test/starlark/direct.bzl", "load('//test/starlark:extension.bzl', 'a')");
+    scratch.file("test/starlark/BUILD", "load('//test/starlark:direct.bzl', 'a')");
+    preparePackageLoading(computationMode);
+    invalidatePackages();
+
+    Exception ex = evaluatePackageoidToException("test/starlark");
+    assertThat(ex).hasMessageThat().contains("Symlink cycle");
+    assertThat(ex).isInstanceOf(NoSuchPackageException.class);
+    assertDetailedExitCode(
+        ex, PackageLoading.Code.SYMLINK_CYCLE_OR_INFINITE_EXPANSION, ExitCode.BUILD_FAILURE);
+  }
+
+  @Test
+  public void testPackageLoadingErrorOnIOExceptionReadingTransitiveBzlFile(
+      @TestParameter ComputationMode computationMode) throws Exception {
+    scratch.file("foo/BUILD", "load('//foo:direct.bzl', 'x')");
+    scratch.file("foo/direct.bzl", "load('//foo:bzl.bzl', 'x')");
+    Path fooBzlFilePath = scratch.file("foo/bzl.bzl");
+    fs.throwExceptionOnGetInputStream(fooBzlFilePath, new IOException("nope"));
+    preparePackageLoading(computationMode);
+
+    Exception ex = evaluatePackageoidToException("foo");
+    assertThat(ex).hasMessageThat().contains("nope");
+    assertThat(ex).isInstanceOf(NoSuchPackageException.class);
+    assertDetailedExitCode(
+        ex, PackageLoading.Code.OTHER_IO_EXCEPTION, ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+  }
+
+  @Test
+  public void testIOExceptionReadingBzlFileIsTransient(
+      @TestParameter({"MONOLITHIC_PACKAGE", "PACKAGE_PIECE_FOR_BUILD_FILE"})
+          ComputationMode computationMode)
+      throws Exception {
+    scratch.file("foo/BUILD", "load('//foo:bzl.bzl', 'x')");
+    Path fooBzlFilePath = scratch.file("foo/bzl.bzl");
+    fs.throwExceptionOnGetInputStream(fooBzlFilePath, new IOException("nope"));
+    preparePackageLoading(computationMode);
+    reporter.removeHandler(failFastHandler);
+
+    SkyKey pkgKey = getSkyKey("foo");
+    EvaluationResult<PackageoidValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), pkgKey, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasErrorEntryForKeyThat(pkgKey).isTransient();
+  }
+
+  @Test
+  public void testIOExceptionReadingTransitiveBzlFileIsTransient(
+      @TestParameter({"MONOLITHIC_PACKAGE", "PACKAGE_PIECE_FOR_BUILD_FILE"})
+          ComputationMode computationMode)
+      throws Exception {
+    scratch.file("foo/BUILD", "load('//foo:direct.bzl', 'x')");
+    scratch.file("foo/direct.bzl", "load('//foo:bzl.bzl', 'x')");
+    Path fooBzlFilePath = scratch.file("foo/bzl.bzl");
+    fs.throwExceptionOnGetInputStream(fooBzlFilePath, new IOException("nope"));
+    preparePackageLoading(computationMode);
+    reporter.removeHandler(failFastHandler);
+
+    SkyKey pkgKey = getSkyKey("foo");
+    EvaluationResult<PackageoidValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), pkgKey, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasErrorEntryForKeyThat(pkgKey).isTransient();
   }
 
   @Test
@@ -1293,7 +1517,26 @@ public class PackageFunctionTest extends BuildViewTestCase {
     assertThat(ex).hasMessageThat().contains("nope");
     assertThat(ex).isInstanceOf(NoSuchPackageException.class);
     assertThat(ex).hasCauseThat().isInstanceOf(IOException.class);
-    assertDetailedExitCode(ex, PackageLoading.Code.BUILD_FILE_MISSING, ExitCode.BUILD_FAILURE);
+    assertDetailedExitCode(
+        ex, PackageLoading.Code.OTHER_IO_EXCEPTION, ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+  }
+
+  @Test
+  public void testPackageLoadingErrorOnFileNotFoundExceptionReadingBuildFile(
+      @TestParameter ComputationMode computationMode) throws Exception {
+    Path fooBuildFilePath = scratch.file("foo/BUILD");
+    IOException exn = new FileNotFoundException("gone");
+    fs.throwExceptionOnGetInputStream(fooBuildFilePath, exn);
+    preparePackageLoading(computationMode);
+
+    Exception ex = evaluatePackageoidToException("foo");
+    assertThat(ex).hasMessageThat().contains("gone");
+    assertThat(ex).isInstanceOf(NoSuchPackageException.class);
+    assertThat(ex).hasCauseThat().isInstanceOf(FileNotFoundException.class);
+    assertDetailedExitCode(
+        ex,
+        PackageLoading.Code.TRANSIENT_INCONSISTENT_FILESYSTEM_ERROR,
+        ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
   }
 
   @Test
@@ -1354,7 +1597,74 @@ public class PackageFunctionTest extends BuildViewTestCase {
     assertThat(ex).isInstanceOf(NoSuchPackageException.class);
     assertThat(ex).hasCauseThat().isInstanceOf(IOException.class);
     assertDetailedExitCode(
+        ex, PackageLoading.Code.OTHER_IO_EXCEPTION, ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+  }
+
+  @Test
+  public void testPackageLoadingErrorOnFileAccessExceptionReadingBuildFile(
+      @TestParameter ComputationMode computationMode) throws Exception {
+    Path fooBuildFilePath = scratch.file("foo/BUILD");
+    IOException exn = new FileAccessException("foo/BUILD (Permission denied)");
+    fs.throwExceptionOnGetInputStream(fooBuildFilePath, exn);
+    preparePackageLoading(computationMode);
+
+    Exception ex = evaluatePackageoidToException("foo");
+    assertThat(ex).hasMessageThat().contains("Permission denied");
+    assertThat(ex).isInstanceOf(NoSuchPackageException.class);
+    assertThat(ex).hasCauseThat().isInstanceOf(FileAccessException.class);
+    assertDetailedExitCode(ex, PackageLoading.Code.BUILD_FILE_MISSING, ExitCode.BUILD_FAILURE);
+  }
+
+  @Test
+  public void testPackageLoadingErrorOnFileAccessExceptionReadingBzlFile(
+      @TestParameter ComputationMode computationMode) throws Exception {
+    scratch.file("foo/BUILD", "load('//foo:bzl.bzl', 'x')");
+    Path fooBzlFilePath = scratch.file("foo/bzl.bzl");
+    fs.throwExceptionOnGetInputStream(
+        fooBzlFilePath, new FileAccessException("foo/bzl.bzl (Permission denied)"));
+    preparePackageLoading(computationMode);
+
+    Exception ex = evaluatePackageoidToException("foo");
+    assertThat(ex).hasMessageThat().contains("Permission denied");
+    assertThat(ex).isInstanceOf(NoSuchPackageException.class);
+    assertDetailedExitCode(
         ex, PackageLoading.Code.IMPORT_STARLARK_FILE_ERROR, ExitCode.BUILD_FAILURE);
+  }
+
+  @Test
+  public void testPackageLoadingErrorOnFileAccessExceptionReadingTransitiveBzlFile(
+      @TestParameter ComputationMode computationMode) throws Exception {
+    scratch.file("foo/BUILD", "load('//foo:direct.bzl', 'x')");
+    scratch.file("foo/direct.bzl", "load('//foo:bzl.bzl', 'x')");
+    Path fooBzlFilePath = scratch.file("foo/bzl.bzl");
+    fs.throwExceptionOnGetInputStream(
+        fooBzlFilePath, new FileAccessException("foo/bzl.bzl (Permission denied)"));
+    preparePackageLoading(computationMode);
+
+    Exception ex = evaluatePackageoidToException("foo");
+    assertThat(ex).hasMessageThat().contains("Permission denied");
+    assertThat(ex).isInstanceOf(NoSuchPackageException.class);
+    assertDetailedExitCode(
+        ex, PackageLoading.Code.IMPORT_STARLARK_FILE_ERROR, ExitCode.BUILD_FAILURE);
+  }
+
+  @Test
+  public void testFileAccessExceptionReadingBzlFileIsNotTransient(
+      @TestParameter({"MONOLITHIC_PACKAGE", "PACKAGE_PIECE_FOR_BUILD_FILE"})
+          ComputationMode computationMode)
+      throws Exception {
+    scratch.file("foo/BUILD", "load('//foo:bzl.bzl', 'x')");
+    Path fooBzlFilePath = scratch.file("foo/bzl.bzl");
+    fs.throwExceptionOnGetInputStream(
+        fooBzlFilePath, new FileAccessException("foo/bzl.bzl (Permission denied)"));
+    preparePackageLoading(computationMode);
+    reporter.removeHandler(failFastHandler);
+
+    SkyKey pkgKey = getSkyKey("foo");
+    EvaluationResult<PackageoidValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), pkgKey, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasErrorEntryForKeyThat(pkgKey).isNotTransient();
   }
 
   @Test
@@ -2264,6 +2574,30 @@ public class PackageFunctionTest extends BuildViewTestCase {
     }
 
     @Test
+    public void testPreludeFailsWithEnvironmentalErrorOnIOExceptionReadingPreludeFile()
+        throws Exception {
+      scratch.file("tools/test_build_rules/BUILD");
+      Path preludePath = scratch.file("tools/test_build_rules/test_prelude", "foo = 'FOO'");
+      scratch.file("pkg/BUILD", "print(foo)");
+      fs.throwExceptionOnGetInputStream(preludePath, new IOException("nope"));
+
+      reporter.removeHandler(failFastHandler);
+      invalidatePackages(/* alsoConfigs= */ false);
+
+      SkyKey skyKey = PackageIdentifier.createInMainRepo("pkg");
+      EvaluationResult<PackageoidValue> result =
+          SkyframeExecutorTestUtils.evaluate(
+              getSkyframeExecutor(), skyKey, /* keepGoing= */ false, reporter);
+      assertThat(result.hasError()).isTrue();
+      Exception ex = result.getError(skyKey).getException();
+      assertThat(ex).hasMessageThat().contains("nope");
+      assertThat(ex).isInstanceOf(NoSuchPackageException.class);
+      assertThat(ex).hasCauseThat().isInstanceOf(IOException.class);
+      assertDetailedExitCode(
+          ex, PackageLoading.Code.OTHER_IO_EXCEPTION, ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    }
+
+    @Test
     public void testPreludeWorksEvenWhenPreludePackageInError() throws Exception {
       scratch.file(
           "tools/test_build_rules/BUILD", //
@@ -2290,6 +2624,118 @@ public class PackageFunctionTest extends BuildViewTestCase {
     // prelude, so there's no intention of adding such a feature.
 
     // Another possible test case: Verify how prelude applies to WORKSPACE files.
+  }
+
+  private enum GlobIoFailureCase {
+    SYMLINK_LOOP(Level.INFO) {
+      @Override
+      void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException {
+        // A real symlink loop rather than a stubbed error, so that Skyframe detects the cycle
+        // itself instead of evaluating to the stubbed exception.
+        FileSystemUtils.ensureSymbolicLink(dir, dir);
+      }
+    },
+    NON_INFRASTRUCTURE_DETAILED_IO(Level.INFO) {
+      @Override
+      void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException {
+        dir.createDirectoryAndParents();
+        fs.stubStatError(
+            dir,
+            new DetailedIOException(
+                "non-infrastructure failure",
+                new IOException("bad value"),
+                Filesystem.Code.DEFAULT_DIGEST_HASH_FUNCTION_INVALID_VALUE,
+                Transience.PERSISTENT));
+      }
+    },
+    INFRASTRUCTURE_DETAILED_IO(Level.WARNING) {
+      @Override
+      void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException {
+        dir.createDirectoryAndParents();
+        fs.stubStatError(
+            dir,
+            new DetailedIOException(
+                "infrastructure failure",
+                new IOException("jni unavailable"),
+                Filesystem.Code.FILESYSTEM_JNI_NOT_AVAILABLE,
+                Transience.PERSISTENT));
+      }
+    },
+    GENERIC_IO(Level.WARNING) {
+      @Override
+      void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException {
+        dir.createDirectoryAndParents();
+        fs.stubStatError(dir, new IOException("generic io error"));
+      }
+    };
+
+    @SuppressWarnings("Immutable") // Level instances are immutable.
+    final Level expectedLevel;
+
+    GlobIoFailureCase(Level expectedLevel) {
+      this.expectedLevel = expectedLevel;
+    }
+
+    /** Makes stat of {@code dir} fail with the error this case stands for. */
+    abstract void makeStatFail(CustomInMemoryFs fs, Path dir) throws IOException;
+  }
+
+  private ImmutableList<LogRecord> captureStarlarkNativeGlobErrorLogs(Runnable action) {
+    List<LogRecord> records = new CopyOnWriteArrayList<>();
+    Logger starlarkNativeLogger = Logger.getLogger(StarlarkNativeModule.class.getName());
+    Level previousLevel = starlarkNativeLogger.getLevel();
+    Handler recordHandler =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            records.add(record);
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    recordHandler.setLevel(Level.ALL);
+    starlarkNativeLogger.setLevel(Level.ALL);
+    starlarkNativeLogger.addHandler(recordHandler);
+    try {
+      action.run();
+    } finally {
+      starlarkNativeLogger.removeHandler(recordHandler);
+      starlarkNativeLogger.setLevel(previousLevel);
+    }
+    return records.stream()
+        .filter(r -> r.getMessage() != null && r.getMessage().contains("Exception processing"))
+        .collect(toImmutableList());
+  }
+
+  @Test
+  public void globIoException_logsAtLevelBasedOnInfrastructureFailure(
+      @TestParameter GlobIoFailureCase failureCase) throws Exception {
+    reporter.removeHandler(failFastHandler);
+    scratch.file("foo/BUILD", "glob(['sub/*.txt'])");
+    failureCase.makeStatFail(fs, scratch.resolve("foo/sub"));
+    preparePackageLoading(ComputationMode.MONOLITHIC_PACKAGE);
+
+    ImmutableList<LogRecord> globRecords =
+        captureStarlarkNativeGlobErrorLogs(() -> {
+          try {
+            EvaluationResult<PackageoidValue> result =
+                SkyframeExecutorTestUtils.evaluate(
+                    getSkyframeExecutor(), getSkyKey("foo"), /* keepGoing= */ true, reporter);
+            assertThatEvaluationResult(result).hasError();
+          } catch (InterruptedException e) {
+            throw new AssertionError(e);
+          }
+        });
+
+    assertThat(globRecords).isNotEmpty();
+    for (LogRecord record : globRecords) {
+      assertThat(record.getLevel()).isEqualTo(failureCase.expectedLevel);
+      assertThat(record.getThrown()).isInstanceOf(IOException.class);
+    }
   }
 
   private static class CustomInMemoryFs extends InMemoryFileSystem {

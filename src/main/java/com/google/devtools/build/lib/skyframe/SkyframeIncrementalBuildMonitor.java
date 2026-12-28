@@ -14,8 +14,7 @@
 package com.google.devtools.build.lib.skyframe;
 
 import com.google.common.collect.ImmutableSet;
-import com.google.common.eventbus.EventBus;
-import com.google.devtools.build.lib.actions.ChangedFilesMessage;
+import com.google.devtools.build.lib.actions.ChangedFiles;
 import com.google.devtools.build.lib.concurrent.ThreadSafety;
 import com.google.devtools.build.lib.vfs.FileStateKey;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -63,9 +62,8 @@ class SkyframeIncrementalBuildMonitor {
     invalidatedFileValueCount.increment();
   }
 
-  public void alertListeners(EventBus eventBus) {
+  ChangedFiles buildChangedFiles() {
     Set<PathFragment> changedFiles = (files != null) ? files : ImmutableSet.of();
-    eventBus.post(
-        ChangedFilesMessage.create(changedFiles, fileCount, invalidatedFileValueCount.intValue()));
+    return ChangedFiles.create(changedFiles, fileCount, invalidatedFileValueCount.intValue());
   }
 }

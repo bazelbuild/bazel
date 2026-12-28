@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.skyframe;
 
 import static com.google.devtools.build.lib.skyframe.SkyValueRetrieverUtils.retrieveRemoteSkyValue;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
@@ -27,7 +28,7 @@ import com.google.devtools.build.lib.actions.ActionTemplate;
 import com.google.devtools.build.lib.actions.ActionTemplateOutputEvent;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Artifact.DerivedArtifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FileStateValue.RegularFileStateValueWithMetadata;
@@ -43,9 +44,7 @@ import com.google.devtools.build.lib.skyframe.RecursiveFilesystemTraversalFuncti
 import com.google.devtools.build.lib.skyframe.RecursiveFilesystemTraversalValue.ResolvedFile;
 import com.google.devtools.build.lib.skyframe.TraversalRequest.DirectTraversalRoot;
 import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.RetrievalContext;
-import com.google.devtools.build.lib.skyframe.serialization.SkyValueRetriever.SerializableSkyKeyComputeState;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.vfs.DetailedIOException;
@@ -75,7 +74,7 @@ public final class ArtifactFunction implements SkyFunction {
   private final MetadataConsumerForMetrics sourceArtifactsSeen;
   private final XattrProvider xattrProvider;
   private final SkyframeActionExecutor actionExecutor;
-  private final Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier;
+  private final Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier;
 
   /** A {@link SkyValue} representing a missing input file. */
   public static final class MissingArtifactValue implements SkyValue {
@@ -100,26 +99,12 @@ public final class ArtifactFunction implements SkyFunction {
     }
   }
 
-  private static class State implements SerializableSkyKeyComputeState {
-    @Nullable // initialized lazily
-    private RetrievalContext retrievalContext = null;
-
-    @Override
-    public RetrievalContext getRetrievalContext() {
-      if (retrievalContext == null) {
-        retrievalContext = new RetrievalContext();
-      }
-
-      return retrievalContext;
-    }
-  }
-
   public ArtifactFunction(
       Supplier<Boolean> mkdirForTreeArtifacts,
       MetadataConsumerForMetrics sourceArtifactsSeen,
       XattrProvider xattrProvider,
       SkyframeActionExecutor actionExecutor,
-      Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier) {
+      Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier) {
     this.mkdirForTreeArtifacts = mkdirForTreeArtifacts;
     this.sourceArtifactsSeen = sourceArtifactsSeen;
     this.xattrProvider = xattrProvider;
@@ -141,18 +126,18 @@ public final class ArtifactFunction implements SkyFunction {
 
     Artifact.DerivedArtifact derivedArtifact = (DerivedArtifact) artifact;
 
-    RemoteAnalysisCacheReaderDepsProvider remoteCachingDependencies =
-        cachingDependenciesSupplier.get();
+    SkycacheReaderDepsProvider remoteCachingDependencies = cachingDependenciesSupplier.get();
     if (remoteCachingDependencies.mode().isRetrievalEnabled()
         && !remoteCachingDependencies.getSkycacheAnalysisOnly()
         && !actionExecutor.shouldSkipRetrieval(derivedArtifact.getGeneratingActionKey())) {
-      switch (retrieveRemoteSkyValue(artifact, env, remoteCachingDependencies, State::new)) {
-        case SkyValueRetriever.Restart unused:
+      switch (retrieveRemoteSkyValue(artifact, env, remoteCachingDependencies)) {
+        case SkyValueRetriever.Restart _ -> {
           return null;
-        case SkyValueRetriever.RetrievedValue v:
-          return v.value();
-        case SkyValueRetriever.NoCachedData unused:
-          break;
+        }
+        case SkyValueRetriever.RetrievedValue(SkyValue value) -> {
+          return value;
+        }
+        case SkyValueRetriever.NoCachedData _ -> {}
       }
     }
 
@@ -244,7 +229,7 @@ public final class ArtifactFunction implements SkyFunction {
 
     // Aggregate the metadata for individual TreeFileArtifacts into a TreeArtifactValue for the
     // parent TreeArtifact.
-    SpecialArtifact parent = (SpecialArtifact) artifactDependencies.artifact;
+    TreeArtifact parent = (TreeArtifact) artifactDependencies.artifact;
     TreeArtifactValue.Builder treeBuilder = TreeArtifactValue.newBuilder(parent);
 
     for (ActionLookupData actionKey : expandedActionExecutionKeys) {
@@ -269,31 +254,6 @@ public final class ArtifactFunction implements SkyFunction {
         if (artifact.getParent().equals(parent)) {
           sawTreeChild = true;
           treeBuilder.putChild((TreeFileArtifact) artifact, entry.getValue());
-        }
-      }
-
-      for (Map.Entry<Artifact, TreeArtifactValue> entry :
-          actionExecutionValue.getAllTreeArtifactValues().entrySet()) {
-        Artifact artifact = entry.getKey();
-        Preconditions.checkState(
-            artifact.hasParent(),
-            "Parentless artifact %s found in ActionExecutionValue for %s: %s %s",
-            artifact,
-            actionKey,
-            actionExecutionValue,
-            artifactDependencies);
-        Preconditions.checkState(
-            artifact.isSubTreeArtifact(), "Artifact %s is not a subdirectory artifact", artifact);
-
-        if (artifact.getParent().equals(parent)) {
-          sawTreeChild = true;
-          // Flatten the TreeArtifactValue from subdirectories.
-          TreeArtifactValue treeArtifactValue =
-              Preconditions.checkNotNull(actionExecutionValue.getTreeArtifactValue(artifact));
-          for (Map.Entry<TreeFileArtifact, FileArtifactValue> childEntry :
-              treeArtifactValue.getChildValues().entrySet()) {
-            treeBuilder.putChild(childEntry.getKey(), childEntry.getValue());
-          }
         }
       }
 
@@ -546,7 +506,8 @@ public final class ArtifactFunction implements SkyFunction {
   public static final class SourceArtifactException extends Exception implements DetailedException {
     private final DetailedExitCode detailedExitCode;
 
-    private SourceArtifactException(DetailedExitCode detailedExitCode, Exception e) {
+    @VisibleForTesting
+    SourceArtifactException(DetailedExitCode detailedExitCode, Exception e) {
       super(detailedExitCode.getFailureDetail().getMessage(), e);
       this.detailedExitCode = detailedExitCode;
     }

@@ -22,10 +22,43 @@ import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
  *
  * @param runTestsExclusively whether to run tests in exclusive mode
  * @param outputGroups value of the --output_groups flag
+ * @param failOnUnknownOutputGroups value of --incompatible_fail_on_unknown_output_groups
+ * @param forRunCommand whether this build is for a `run` command
+ * @param forcedActionMnemonics action mnemonics whose outputs should be built on top-level targets
  */
 @AutoCodec
 public record TopLevelArtifactContext(
     boolean runTestsExclusively,
     ImmutableSortedSet<String> outputGroups,
     boolean failOnUnknownOutputGroups,
-    boolean forRunCommand) {}
+    boolean forRunCommand,
+    ImmutableSortedSet<String> forcedActionMnemonics) {
+
+  public TopLevelArtifactContext(
+      boolean runTestsExclusively,
+      ImmutableSortedSet<String> outputGroups,
+      boolean failOnUnknownOutputGroups,
+      boolean forRunCommand) {
+    this(
+        runTestsExclusively,
+        outputGroups,
+        failOnUnknownOutputGroups,
+        forRunCommand,
+        ImmutableSortedSet.of());
+  }
+
+  @AutoCodec.Instantiator
+  static TopLevelArtifactContext create(
+      boolean runTestsExclusively,
+      ImmutableSortedSet<String> outputGroups,
+      boolean failOnUnknownOutputGroups,
+      boolean forRunCommand,
+      ImmutableSortedSet<String> forcedActionMnemonics) {
+    return new TopLevelArtifactContext(
+        runTestsExclusively,
+        outputGroups,
+        failOnUnknownOutputGroups,
+        forRunCommand,
+        forcedActionMnemonics);
+  }
+}

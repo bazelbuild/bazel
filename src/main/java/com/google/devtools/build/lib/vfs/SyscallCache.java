@@ -75,7 +75,10 @@ public interface SyscallCache extends XattrProvider, UnixGlob.FilesystemOps {
   @Nullable
   DirentTypeWithSkip getType(Path path, Symlinks symlinks) throws IOException;
 
-  /** Called before each build. Implementations should flush their caches at that point. */
+  /**
+   * Flushes cached data. Called between builds, and may also be called concurrently with cache
+   * lookups (for example, at the end of analysis under Skymeld).
+   */
   void clear();
 
   /**

@@ -541,8 +541,8 @@ public class CcToolchainFeatures implements StarlarkValue {
     private final ImmutableSet<String> executionRequirements;
     private final ImmutableSet<WithFeatureSet> withFeatureSetSets;
 
-    // Caching tool path string.
-    @Nullable private transient String toolPathString = null;
+    // Caching tool path string; volatile because actions may resolve it concurrently.
+    @Nullable private transient volatile String toolPathString = null;
 
     @VisibleForTesting
     public Tool(
@@ -556,20 +556,6 @@ public class CcToolchainFeatures implements StarlarkValue {
       this.toolPathOrigin = toolPathOrigin;
       this.executionRequirements = executionRequirements;
       this.withFeatureSetSets = withFeatureSetSets;
-    }
-
-    @Deprecated
-    @VisibleForTesting
-    public Tool(
-        PathFragment toolPathFragment,
-        ImmutableSet<String> executionRequirements,
-        ImmutableSet<WithFeatureSet> withFeatureSetSets)
-        throws EvalException {
-      this(
-          toolPathFragment,
-          PathOrigin.CROSSTOOL_PACKAGE,
-          executionRequirements,
-          withFeatureSetSets);
     }
 
     private static void checkToolPath(PathFragment toolPath, PathOrigin origin)
@@ -605,10 +591,12 @@ public class CcToolchainFeatures implements StarlarkValue {
       return switch (toolPathOrigin) {
         case CROSSTOOL_PACKAGE -> {
           // Legacy behavior.
-          if (toolPathString == null) {
-            toolPathString = ccToolchainPath.getRelative(toolPathFragment).getSafePathString();
+          String path = toolPathString;
+          if (path == null) {
+            path = ccToolchainPath.getRelative(toolPathFragment).getSafePathString();
+            toolPathString = path;
           }
-          yield toolPathString;
+          yield path;
         }
         case FILESYSTEM_ROOT, WORKSPACE_ROOT -> toolPathFragment.getSafePathString();
       };

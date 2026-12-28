@@ -52,11 +52,8 @@ import com.google.devtools.build.lib.runtime.ProcessWrapper;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Spawn.Code;
-import com.google.devtools.build.lib.shell.Subprocess;
-import com.google.devtools.build.lib.shell.SubprocessBuilder;
 import com.google.devtools.build.lib.shell.TerminationStatus;
 import com.google.devtools.build.lib.util.NetUtil;
-import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.errorprone.annotations.FormatMethod;
@@ -98,6 +95,7 @@ public class LocalSpawnRunner implements SpawnRunner {
   private final BinTools binTools;
 
   private final RunfilesTreeUpdater runfilesTreeUpdater;
+  private final LocalProcessExecutor localProcessExecutor;
 
   public LocalSpawnRunner(
       Path execRoot,
@@ -107,6 +105,26 @@ public class LocalSpawnRunner implements SpawnRunner {
       BinTools binTools,
       ProcessWrapper processWrapper,
       RunfilesTreeUpdater runfilesTreeUpdater) {
+    this(
+        execRoot,
+        localExecutionOptions,
+        resourceManager,
+        localEnvProvider,
+        binTools,
+        processWrapper,
+        runfilesTreeUpdater,
+        SubprocessLocalProcessExecutor.INSTANCE);
+  }
+
+  LocalSpawnRunner(
+      Path execRoot,
+      LocalExecutionOptions localExecutionOptions,
+      ResourceManager resourceManager,
+      LocalEnvProvider localEnvProvider,
+      BinTools binTools,
+      ProcessWrapper processWrapper,
+      RunfilesTreeUpdater runfilesTreeUpdater,
+      LocalProcessExecutor localProcessExecutor) {
     this.execRoot = execRoot;
     this.processWrapper = processWrapper;
     this.localExecutionOptions = Preconditions.checkNotNull(localExecutionOptions);
@@ -115,6 +133,7 @@ public class LocalSpawnRunner implements SpawnRunner {
     this.localEnvProvider = localEnvProvider;
     this.binTools = binTools;
     this.runfilesTreeUpdater = runfilesTreeUpdater;
+    this.localProcessExecutor = Preconditions.checkNotNull(localProcessExecutor);
   }
 
   @Override
@@ -125,6 +144,12 @@ public class LocalSpawnRunner implements SpawnRunner {
   @Override
   public SpawnResult exec(Spawn spawn, SpawnExecutionContext context)
       throws IOException, InterruptedException, ExecException {
+    SpawnResult denied =
+        AllowedLocalActions.denyIfNotAllowed(
+            localExecutionOptions, this, spawn.getResourceOwner().getMnemonic(), context);
+    if (denied != null) {
+      return denied;
+    }
     SpawnMetrics.Builder spawnMetrics = SpawnMetrics.Builder.forLocalExec();
     Stopwatch totalTimeStopwatch = Stopwatch.createStarted();
     Stopwatch setupTimeStopwatch = Stopwatch.createStarted();
@@ -315,28 +340,6 @@ public class LocalSpawnRunner implements SpawnRunner {
 
       FileOutErr outErr = context.getFileOutErr();
       String actionType = spawn.getResourceOwner().getMnemonic();
-      if (localExecutionOptions.getAllowedLocalAction() != null
-          && !localExecutionOptions.getAllowedLocalAction().matcher().test(actionType)) {
-        setState(State.PERMANENT_ERROR);
-        outErr
-            .getErrorStream()
-            .write(
-                ("Action type "
-                        + actionType
-                        + " is not allowed to run locally due to regex filter: "
-                        + StringEncoding.unicodeToInternal(
-                            localExecutionOptions.getAllowedLocalAction().regexPattern().toString())
-                        + "\n")
-                    .getBytes(UTF_8));
-        spawnMetrics.setTotalTime(totalTimeStopwatch.elapsed());
-        return spawnResultBuilder
-            .setStatus(Status.EXECUTION_DENIED)
-            .setExitCode(LOCAL_EXEC_ERROR)
-            .setFailureDetail(
-                makeFailureDetail(LOCAL_EXEC_ERROR, Status.EXECUTION_DENIED, actionType))
-            .setSpawnMetrics(spawnMetrics.build())
-            .build();
-      }
 
       Stopwatch setupTimeStopwatch = Stopwatch.createStarted();
       List<RunfilesTree> runfilesTrees = new ArrayList<>();
@@ -370,11 +373,11 @@ public class LocalSpawnRunner implements SpawnRunner {
             localEnvProvider.rewriteLocalEnv(
                 spawn.getEnvironment(), binTools, commandTmpDir.getPathString());
 
-        SubprocessBuilder subprocessBuilder = new SubprocessBuilder(context.getClientEnv());
-        subprocessBuilder.setWorkingDirectory(execRoot.getPathFile());
-        subprocessBuilder.setStdout(outErr.getOutputPath().getPathFile());
-        subprocessBuilder.setStderr(outErr.getErrorPath().getPathFile());
-        subprocessBuilder.setEnv(environment);
+        // If the spawn redirects its standard output into one of its outputs, write directly to
+        // that file instead of the regular stdout capture buffer. This keeps the captured output
+        // out of the terminal and the build event stream and turns it into a regular output file.
+        Path stdoutPath = Spawns.getStdoutRedirectPath(spawn, execRoot);
+        Path effectiveStdoutPath = stdoutPath != null ? stdoutPath : outErr.getOutputPath();
         ImmutableList<String> args;
         if (processWrapper != null) {
           // If the process wrapper is enabled, we use its timeout feature, which first interrupts
@@ -389,7 +392,6 @@ public class LocalSpawnRunner implements SpawnRunner {
           commandLineBuilder.setStatisticsPath(statisticsPath.asFragment());
           args = ImmutableList.copyOf(commandLineBuilder.build());
         } else {
-          subprocessBuilder.setTimeoutMillis(context.getTimeout().toMillis());
           args = spawn.getArguments();
         }
         // SubprocessBuilder does not accept relative paths for the first argument, even though
@@ -400,7 +402,6 @@ public class LocalSpawnRunner implements SpawnRunner {
           newArgs.set(0, new File(execRoot.getPathFile(), newArgs.get(0)).getAbsolutePath());
           args = ImmutableList.copyOf(newArgs);
         }
-        subprocessBuilder.setArgv(args);
         spawnMetrics.addSetupTime(setupTimeStopwatch.elapsed());
 
         spawnResultBuilder.setStartTime(Instant.now());
@@ -410,16 +411,18 @@ public class LocalSpawnRunner implements SpawnRunner {
             Profiler.instance()
                 .profile(ProfilerTask.LOCAL_PROCESS_TIME, spawn.getResourceOwner().getMnemonic())) {
           needCleanup = true;
-          Subprocess subprocess = subprocessBuilder.start();
-          try {
-            subprocess.getOutputStream().close();
-            subprocess.waitFor();
-            terminationStatus =
-                new TerminationStatus(subprocess.exitValue(), subprocess.timedout());
-          } catch (InterruptedException | IOException e) {
-            subprocess.destroyAndWait();
-            throw e;
-          }
+          LocalProcessExecutor.Result processResult =
+              localProcessExecutor.execute(
+                  new LocalProcessExecutor.Request(
+                      args,
+                      environment,
+                      context.getClientEnv(),
+                      execRoot,
+                      effectiveStdoutPath,
+                      outErr.getErrorPath(),
+                      processWrapper == null ? context.getTimeout() : Duration.ZERO));
+          terminationStatus =
+              new TerminationStatus(processResult.rawExitCode(), processResult.timedOut());
           if (Thread.interrupted()) {
             stepLog(SEVERE, "Interrupted but didn't throw; status %s", terminationStatus);
             throw new InterruptedException();

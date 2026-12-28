@@ -32,7 +32,7 @@ import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Priority;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Reason;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FileStatusWithMetadata;
@@ -60,6 +60,7 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.channels.SeekableByteChannel;
 import java.time.Instant;
@@ -164,12 +165,12 @@ public class RemoteActionFileSystem extends FileSystem {
         }
 
         @Override
-        public long getLastModifiedTime() {
+        public long getLastModifiedTimeNanos() {
           throw new UnsupportedOperationException();
         }
 
         @Override
-        public long getLastChangeTime() {
+        public long getLastChangeTimeNanos() {
           throw new UnsupportedOperationException();
         }
 
@@ -187,7 +188,7 @@ public class RemoteActionFileSystem extends FileSystem {
    * <p>Safe for concurrent access.
    */
   private class TreeArtifactDirectoryCache {
-    private final Set<SpecialArtifact> cachedTrees = new HashSet<>();
+    private final Set<TreeArtifact> cachedTrees = new HashSet<>();
     private final HashMap<PathFragment, HashSet<Dirent>> dirToEntries = new HashMap<>();
 
     @Nullable
@@ -201,7 +202,7 @@ public class RemoteActionFileSystem extends FileSystem {
       if (treeMetadata == null || treeMetadata.getChildren().isEmpty()) {
         return;
       }
-      SpecialArtifact parent = Iterables.getFirst(treeMetadata.getChildren(), null).getParent();
+      TreeArtifact parent = Iterables.getFirst(treeMetadata.getChildren(), null).getParent();
       if (!cachedTrees.contains(parent)) {
         insertTree(treeMetadata);
         cachedTrees.add(parent);
@@ -396,7 +397,11 @@ public class RemoteActionFileSystem extends FileSystem {
       getFromFuture(downloadIfRemote(path));
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new IOException(String.format("Received interrupt while fetching file '%s'", path), e);
+      var interruptedIoException =
+          new InterruptedIOException(
+              String.format("Received interrupt while fetching file '%s'", path));
+      interruptedIoException.initCause(e);
+      throw interruptedIoException;
     } catch (BulkTransferException e) {
       var newlyLostInputs = e.getLostArtifacts(inputArtifactData::getInput);
       if (!newlyLostInputs.isEmpty()) {
@@ -443,20 +448,20 @@ public class RemoteActionFileSystem extends FileSystem {
   }
 
   @Override
-  public void setLastModifiedTime(PathFragment path, long newTime) throws IOException {
+  public void setLastModifiedTimeNanos(PathFragment path, long newTime) throws IOException {
     path = resolveSymbolicLinks(path).asFragment();
 
     FileNotFoundException remoteException = null;
     try {
       // We can't set mtime for a remote file, set mtime of in-memory file node instead.
-      remoteOutputTree.setLastModifiedTime(path, newTime);
+      remoteOutputTree.setLastModifiedTimeNanos(path, newTime);
     } catch (FileNotFoundException e) {
       remoteException = e;
     }
 
     FileNotFoundException localException = null;
     try {
-      localFs.getPath(path).setLastModifiedTime(newTime);
+      localFs.getPath(path).setLastModifiedTimeNanos(newTime);
     } catch (FileNotFoundException e) {
       localException = e;
     }
@@ -626,9 +631,10 @@ public class RemoteActionFileSystem extends FileSystem {
   }
 
   @Override
-  public long getLastModifiedTime(PathFragment path, boolean followSymlinks) throws IOException {
+  public long getLastModifiedTimeNanos(PathFragment path, boolean followSymlinks)
+      throws IOException {
     FileStatus stat = stat(path, followSymlinks);
-    return stat.getLastModifiedTime();
+    return stat.getLastModifiedTimeNanos();
   }
 
   @Override
@@ -740,7 +746,7 @@ public class RemoteActionFileSystem extends FileSystem {
       }
 
       @Override
-      public long getLastModifiedTime() {
+      public long getLastModifiedTimeNanos() {
         try {
           return m.getModifiedTime();
         } catch (UnsupportedOperationException e) {
@@ -750,8 +756,8 @@ public class RemoteActionFileSystem extends FileSystem {
       }
 
       @Override
-      public long getLastChangeTime() {
-        return getLastModifiedTime();
+      public long getLastChangeTimeNanos() {
+        return getLastModifiedTimeNanos();
       }
 
       @Override

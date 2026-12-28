@@ -49,10 +49,9 @@ public class ShardingFiltersTest {
     Filter filter = shardingFilters.createShardingFilter(descriptions);
 
     assertThat(filter).isInstanceOf(RoundRobinShardingFilter.class);
-    RoundRobinShardingFilter shardingFilter = (RoundRobinShardingFilter) filter;
-    assertThat(shardingFilter.testToShardMap).isEqualTo(expectedFilter.testToShardMap);
-    assertThat(shardingFilter.shardIndex).isEqualTo(expectedFilter.shardIndex);
-    assertThat(shardingFilter.totalShards).isEqualTo(expectedFilter.totalShards);
+    for (Description description : descriptions) {
+      assertThat(filter.shouldRun(description)).isEqualTo(expectedFilter.shouldRun(description));
+    }
   }
 
   @Test

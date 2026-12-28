@@ -17,7 +17,6 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.v1.BuildEvent.EventCase.BAZEL_EVENT;
 import static com.google.devtools.build.v1.BuildEvent.EventCase.BUILD_ENQUEUED;
 import static com.google.devtools.build.v1.BuildEvent.EventCase.INVOCATION_ATTEMPT_STARTED;
-import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -61,6 +60,7 @@ import com.google.devtools.build.lib.server.FailureDetails.BuildProgress;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.testutil.FoundationTestCase;
 import com.google.devtools.build.lib.testutil.ManualClock;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
@@ -113,7 +113,7 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
   private static final ImmutableSet<String> KEYWORDS = ImmutableSet.of("foo=bar", "spam=eggs");
   private static final Instant COMMAND_START_TIME = Instant.ofEpochMilli(500L);
   private static final CommandContext COMMAND_CONTEXT =
-      CommandContextImpl.builder()
+      CommandContext.builder()
           .setBuildId(BUILD_REQUEST_ID)
           .setInvocationId(BUILD_INVOCATION_ID)
           .setAttemptNumber(1)
@@ -210,20 +210,11 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
                 BuildEventServiceProtoUtil.streamId(COMMAND_CONTEXT, BAZEL_EVENT)))
         .containsExactly(
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                1,
-                started.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 1, started.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                2,
-                progress.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 2, progress.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                3,
-                lastEvent.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 3, lastEvent.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.streamFinished(COMMAND_CONTEXT, timestamp, 4))
         .inOrder();
   }
@@ -245,20 +236,11 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
                 BuildEventServiceProtoUtil.streamId(COMMAND_CONTEXT, BAZEL_EVENT)))
         .containsExactly(
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                1,
-                started.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 1, started.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                2,
-                progress.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 2, progress.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                3,
-                success.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 3, success.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.streamFinished(COMMAND_CONTEXT, timestamp, 4))
         .inOrder();
   }
@@ -294,20 +276,11 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
                 BuildEventServiceProtoUtil.streamId(COMMAND_CONTEXT, BAZEL_EVENT)))
         .containsExactly(
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                1,
-                started.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 1, started.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                2,
-                progress.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 2, progress.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                3,
-                success.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 3, success.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.streamFinished(COMMAND_CONTEXT, timestamp, 4))
         .inOrder();
   }
@@ -419,20 +392,11 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
                 BuildEventServiceProtoUtil.streamId(COMMAND_CONTEXT, BAZEL_EVENT)))
         .containsAtLeast(
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                1,
-                started.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 1, started.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                2,
-                progress.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 2, progress.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                3,
-                success.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 3, success.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.streamFinished(COMMAND_CONTEXT, timestamp, 4),
             // Verify retry on streamFinished message
             BuildEventServiceProtoUtil.streamFinished(COMMAND_CONTEXT, timestamp, 4))
@@ -492,7 +456,7 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
     clock.advanceMillis(1000L);
     Instant timestamp = clock.now();
 
-    byte[] expectedPayload = progress.asStreamProto(buildEventContext).toByteArray();
+    BuildEventStreamProtos.BuildEvent expectedPayload = progress.asStreamProto(buildEventContext);
     fakeBesServer.setStreamEventPredicateAndResponseStatus(
         (req) ->
             Objects.equals(
@@ -520,10 +484,7 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
                 BuildEventServiceProtoUtil.streamId(COMMAND_CONTEXT, BAZEL_EVENT)))
         .contains(
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                1,
-                started.asStreamProto(buildEventContext).toByteArray()));
+                COMMAND_CONTEXT, timestamp, 1, started.asStreamProto(buildEventContext)));
 
     assertThat(
             fakeBesServer.getStreamEvents(
@@ -554,15 +515,9 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
                 BuildEventServiceProtoUtil.streamId(COMMAND_CONTEXT, BAZEL_EVENT)))
         .containsAtLeast(
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                1,
-                started.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 1, started.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                2,
-                success.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 2, success.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.streamFinished(COMMAND_CONTEXT, timestamp, 3));
 
     assertThat(
@@ -570,25 +525,13 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
                 BuildEventServiceProtoUtil.streamId(COMMAND_CONTEXT, BAZEL_EVENT)))
         .containsAtLeast(
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                1,
-                started.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 1, started.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                1,
-                started.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 1, started.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                2,
-                success.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 2, success.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                2,
-                success.asStreamProto(buildEventContext).toByteArray()),
+                COMMAND_CONTEXT, timestamp, 2, success.asStreamProto(buildEventContext)),
             BuildEventServiceProtoUtil.streamFinished(COMMAND_CONTEXT, timestamp, 3),
             BuildEventServiceProtoUtil.streamFinished(COMMAND_CONTEXT, timestamp, 3));
   }
@@ -667,10 +610,7 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
                 BuildEventServiceProtoUtil.streamId(COMMAND_CONTEXT, BAZEL_EVENT)))
         .contains(
             BuildEventServiceProtoUtil.bazelEvent(
-                COMMAND_CONTEXT,
-                timestamp,
-                1,
-                started.asStreamProto(buildEventContext).toByteArray()));
+                COMMAND_CONTEXT, timestamp, 1, started.asStreamProto(buildEventContext)));
 
     assertThat(
             fakeBesServer.getSuccessfulStreamEvents(
@@ -845,9 +785,15 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
             .map(File::getUri)
             .collect(Collectors.toSet());
     String file1Hash =
-        makeVfsHashFunction().getHashFunction().hashString("file1", UTF_8).toString();
+        makeVfsHashFunction()
+            .getHashFunction()
+            .hashBytes(StringUnsafe.getInternalStringBytes("file1"))
+            .toString();
     String file2Hash =
-        makeVfsHashFunction().getHashFunction().hashString("file2", UTF_8).toString();
+        makeVfsHashFunction()
+            .getHashFunction()
+            .hashBytes(StringUnsafe.getInternalStringBytes("file2"))
+            .toString();
     assertThat(referencedFiles).containsExactly("cas://" + file1Hash, "cas://" + file2Hash);
   }
 

@@ -200,7 +200,9 @@ This function must be top-level, i.e. lambdas and nested functions are not allow
                     + "('sibling' defines a directory)."),
         @Param(
             name = "sibling",
-            doc = "A file that lives in the same directory as the newly declared symlink.",
+            doc =
+                "A file that lives in the same directory as the newly declared symlink. "
+                    + "The file must be in the current package.",
             allowedTypes = {
               @ParamType(type = FileApi.class),
               @ParamType(type = NoneType.class),
@@ -294,7 +296,10 @@ This function must be top-level, i.e. lambdas and nested functions are not allow
                 "May only be used with <code>target_path</code>, not <code>target_file</code>. If"
                     + " specified, it must be one of 'file' or 'directory', indicating the target"
                     + " path's expected type.<p>On Windows, this determines which kind of"
-                    + " filesystem object to create (junction for a directory, symlink for a file)."
+                    + " symlink to create (directory or file). Unless both"
+                    + " <code>--windows_enable_symlinks</code> and"
+                    + " <code>--windows_enable_directory_symlinks</code> are enabled, directories"
+                    + " use junctions instead."
                     + " It has no effect on other operating systems."),
         @Param(
             name = "is_executable",
@@ -613,6 +618,24 @@ This function must be top-level, i.e. lambdas and nested functions are not allow
                     + " `toolchain` and `exec_group` parameters are both set, `exec_group` will be"
                     + " used. An error is raised in case the `exec_group` doesn't specify the same"
                     + " toolchain.</p>"),
+        @Param(
+            name = "stdout",
+            allowedTypes = {
+              @ParamType(type = FileApi.class),
+              @ParamType(type = NoneType.class),
+            },
+            defaultValue = "None",
+            named = true,
+            positional = false,
+            doc =
+                "If set to a <code>File</code>, the standard output of the action is redirected"
+                    + " into that file. The file becomes a regular additional output of the action"
+                    + " (it must not also be listed in <code>outputs</code>)."
+                    + "<p>When the standard output is captured into the file, it is not displayed"
+                    + " in the terminal as regular action output."
+                    + "<p>This is incompatible with persistent worker execution (the"
+                    + " <code>supports-workers</code> or <code>supports-multiplex-workers</code>"
+                    + " execution requirements)."),
       })
   void run(
       Sequence<?> outputs,
@@ -630,7 +653,8 @@ This function must be top-level, i.e. lambdas and nested functions are not allow
       Object execGroupUnchecked,
       Object shadowedAction,
       Object resourceSetUnchecked,
-      Object toolchainUnchecked)
+      Object toolchainUnchecked,
+      Object stdout)
       throws EvalException, InterruptedException;
 
   @StarlarkMethod(

@@ -22,6 +22,7 @@
 set -euo pipefail
 
 DLL="$1"
+RUST_DLL="${2:-}"
 
 function fail() {
   echo >&2 "ERROR: $*"
@@ -106,6 +107,14 @@ mkdir -p "$JNI_HEADERS_DIR"
 cp -f "$JAVAINCLUDES/jni.h" "$JNI_HEADERS_DIR/"
 cp -f "$JAVAINCLUDES/win32/jni_md.h" "$JNI_HEADERS_DIR/"
 
+BASH_BIN="$(command -v bash)" || fail "bash not found"
+BASH_WIN="$(cygpath -a -w "${BASH_BIN}")"
+RUST_DLL_STEP=""
+if [[ -n "${RUST_DLL}" ]]; then
+  RUST_DLL_WIN="$(cygpath -a -w "${RUST_DLL}")"
+  RUST_DLL_STEP="@\"${BASH_WIN}\" scripts/bootstrap/build_rust_ffi.sh windows \"${RUST_DLL_WIN}\""$'\n'"@if errorlevel 1 exit /b 1"
+fi
+
 # CL.EXE needs a bunch of environment variables whose official location is a
 # batch file. We can't make that have an effect on a bash instance, so
 # generate a batch file that invokes it.
@@ -120,7 +129,9 @@ cat > "${VSTEMP}/windows_jni.bat" <<EOF
 @$pwd_drive
 @cd "$abs_pwd"
 @set TMP=$(cygpath -a -w "${VSTEMP}")
+${RUST_DLL_STEP}
 @CL /O2 /EHsc /LD /Fe:"$(cygpath -a -w ${DLL})" /I "%TMP%" /I . /I ${JNI_HEADERS_DIR} ${SOURCES[*]} /link /DEFAULTLIB:advapi32.lib
+@exit /b %errorlevel%
 EOF
 
 # Invoke the file and hopefully generate the .DLL .

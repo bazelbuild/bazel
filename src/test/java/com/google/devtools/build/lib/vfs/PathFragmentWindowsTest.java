@@ -17,6 +17,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.vfs.PathFragment.create;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.ImmutableList;
 import java.io.File;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -139,6 +140,21 @@ public class PathFragmentWindowsTest {
   }
 
   @Test
+  public void testGetRelativeDescendantWindows() {
+    PathFragment base = create("C:/a/b");
+    assertThat(base.getRelativeDescendant("c\\d")).isEqualTo(create("C:/a/b/c/d"));
+    assertThat(base.getRelativeDescendant("c\\..\\d")).isEqualTo(create("C:/a/b/d"));
+    assertThat(base.getRelativeDescendant(".\\c\\d")).isEqualTo(create("C:/a/b/c/d"));
+
+    for (String invalid :
+        ImmutableList.of(
+            "C:/a/b/c", "C:\\a\\b\\c", "\\c", "..\\c", "..\\b\\c", "c\\..\\..\\b\\d", "", ".")) {
+      assertThrows(
+          invalid, IllegalArgumentException.class, () -> base.getRelativeDescendant(invalid));
+    }
+  }
+
+  @Test
   public void testEmptyPathToEmptyPathWindows() {
     assertThat(create("C:/")).isEqualTo(create("C:/"));
   }
@@ -146,6 +162,8 @@ public class PathFragmentWindowsTest {
   @Test
   public void testWindowsVolumeUppercase() {
     assertThat(create("C:/")).isEqualTo(create("c:/"));
+    assertThat(create("C:/foo/bar")).isEqualTo(create("c:/foo/bar"));
+    assertThat(create("c:/foo/bar").getPathString()).isEqualTo("C:/foo/bar");
   }
 
   @Test
@@ -244,7 +262,7 @@ public class PathFragmentWindowsTest {
     assertThat(create("C:/a/b")).isEqualTo(create("C:/a/b"));
     assertThat(create("C:/a/./b")).isEqualTo(create("C:/a/b"));
     assertThat(create("C:/a/../b")).isEqualTo(create("C:/b"));
-    assertThat(create("C:/../b")).isEqualTo(create("C:/../b"));
+    assertThat(create("C:/../b")).isEqualTo(create("C:/b"));
   }
 
   @Test

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include <CoreServices/CoreServices.h>
+#include <dispatch/dispatch.h>
 #include <jni.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -20,7 +21,22 @@
 #include <list>
 #include <string>
 
+#include "src/main/cpp/util/logging.h"
+
 namespace {
+
+// Lifecycle state of the FSEvents run loop, protected by
+// JNIEventsDiffAwareness::mutex.
+enum class State {
+  // Initial state after create(); run() has not started yet.
+  kInitial,
+  // run() has published runLoop and is running (or about to start) the loop.
+  kRunning,
+  // doClose() has requested shutdown and is waiting for run() to finish.
+  kClosing,
+  // run() has exited and released the stream; doClose() owns deleting `info`.
+  kClosed,
+};
 
 // A structure to pass around the FSEvents info and the list of paths.
 struct JNIEventsDiffAwareness {
@@ -33,17 +49,36 @@ struct JNIEventsDiffAwareness {
   // If true, fsevents dropped events so we don't know what changed exactly.
   bool everything_changed;
 
+  // Run loop lifecycle state, only modified while holding `mutex`.
+  State state;
+
   // List of paths that have been changed since last polling.
   std::list<std::string> paths;
 
-  // Mutex to protect concurrent accesses to paths and everything_changed.
+  // Mutex to protect concurrent accesses to paths, everything_changed, and
+  // `state`.
   pthread_mutex_t mutex;
 
-  JNIEventsDiffAwareness() : everything_changed(false) {
+  // Signaled by run() after transitioning `state` to State::kClosed and
+  // releasing `mutex`.
+  dispatch_semaphore_t closed_sem;
+
+  JNIEventsDiffAwareness()
+      : runLoop(nullptr),
+        stream(nullptr),
+        everything_changed(false),
+        state(State::kInitial),
+        closed_sem(dispatch_semaphore_create(0)) {
     pthread_mutex_init(&mutex, nullptr);
   }
 
-  ~JNIEventsDiffAwareness() { pthread_mutex_destroy(&mutex); }
+  ~JNIEventsDiffAwareness() {
+    if (runLoop != nullptr) {
+      CFRelease(runLoop);
+    }
+    dispatch_release(closed_sem);
+    pthread_mutex_destroy(&mutex);
+  }
 };
 
 // Create a CFArrayRef of CFStringRef from a Java array of UTF-8 byte strings.
@@ -103,11 +138,10 @@ void FsEventsDiffAwarenessCallback(ConstFSEventStreamRef streamRef,
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_skyframe_FsEventsNativeDepsServiceImpl_create(
-    JNIEnv* env, jobject fsEventsNativeDepsServiceImpl, jobjectArray paths,
+Java_com_google_devtools_build_lib_skyframe_MacOSXFsEventsDiffAwareness_create(
+    JNIEnv* env, jobject fsEventsDiffAwareness, jobjectArray paths,
     jobjectArray excludedPaths, jdouble latency) {
-  // Create a FSEventStreamContext to pass around (env,
-  // fsEventsNativeDepsServiceImpl)
+  // Create a FSEventStreamContext to pass around (env, fsEventsDiffAwareness)
   auto* info = new JNIEventsDiffAwareness();
 
   FSEventStreamContext context;
@@ -125,46 +159,87 @@ Java_com_google_devtools_build_lib_skyframe_FsEventsNativeDepsServiceImpl_create
   FSEventStreamSetExclusionPaths(
       info->stream, CreateCFArrayFromJavaArray(env, excludedPaths));
 
-  // Save the info pointer to FsEventsNativeDepsServiceImpl#nativePointer
+  // Save the info pointer to MacOSXFsEventsDiffAwareness#nativePointer
   jbyteArray array = env->NewByteArray(sizeof(info));
   env->SetByteArrayRegion(array, 0, sizeof(info),
                           reinterpret_cast<const jbyte *>(&info));
-  jclass clazz = env->GetObjectClass(fsEventsNativeDepsServiceImpl);
+  jclass clazz = env->GetObjectClass(fsEventsDiffAwareness);
   jfieldID fid = env->GetFieldID(clazz, "nativePointer", "J");
-  env->SetLongField(fsEventsNativeDepsServiceImpl, fid,
-                    reinterpret_cast<jlong>(info));
+  env->SetLongField(fsEventsDiffAwareness, fid, reinterpret_cast<jlong>(info));
 }
 
-JNIEventsDiffAwareness* GetInfo(JNIEnv* env,
-                                jobject fsEventsNativeDepsServiceImpl) {
-  jclass clazz = env->GetObjectClass(fsEventsNativeDepsServiceImpl);
+JNIEventsDiffAwareness* GetInfo(JNIEnv* env, jobject fsEventsDiffAwareness) {
+  jclass clazz = env->GetObjectClass(fsEventsDiffAwareness);
   jfieldID fid = env->GetFieldID(clazz, "nativePointer", "J");
-  jlong field = env->GetLongField(fsEventsNativeDepsServiceImpl, fid);
+  jlong field = env->GetLongField(fsEventsDiffAwareness, fid);
   return reinterpret_cast<JNIEventsDiffAwareness *>(field);
 }
 
 }  // namespace
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_skyframe_FsEventsNativeDepsServiceImpl_run(
-    JNIEnv* env, jobject fsEventsNativeDepsServiceImpl, jobject listening) {
-  JNIEventsDiffAwareness* info = GetInfo(env, fsEventsNativeDepsServiceImpl);
-  info->runLoop = CFRunLoopGetCurrent();
-  FSEventStreamScheduleWithRunLoop(info->stream, info->runLoop,
-                                   kCFRunLoopDefaultMode);
-  FSEventStreamStart(info->stream);
+Java_com_google_devtools_build_lib_skyframe_MacOSXFsEventsDiffAwareness_run(
+    JNIEnv* env, jobject fsEventsDiffAwareness, jobject listening) {
+  JNIEventsDiffAwareness* info = GetInfo(env, fsEventsDiffAwareness);
+  CFRunLoopRef runLoop = CFRunLoopGetCurrent();
 
   jclass countDownLatchClass = env->GetObjectClass(listening);
   jmethodID countDownMethod =
       env->GetMethodID(countDownLatchClass, "countDown", "()V");
-  env->CallVoidMethod(listening, countDownMethod);
-  CFRunLoopRun();
+
+  // Retain closed_sem across dispatch_semaphore_signal() so doClose() cannot
+  // release the semaphore before signal() returns.
+  dispatch_semaphore_t closed_sem = info->closed_sem;
+  dispatch_retain(closed_sem);
+
+  pthread_mutex_lock(&info->mutex);
+  switch (info->state) {
+    case State::kInitial:
+      CFRetain(runLoop);
+      info->runLoop = runLoop;
+      info->state = State::kRunning;
+      pthread_mutex_unlock(&info->mutex);
+
+      FSEventStreamScheduleWithRunLoop(info->stream, runLoop,
+                                       kCFRunLoopDefaultMode);
+      FSEventStreamStart(info->stream);
+      env->CallVoidMethod(listening, countDownMethod);
+      CFRunLoopRun();
+
+      FSEventStreamStop(info->stream);
+      FSEventStreamUnscheduleFromRunLoop(info->stream, runLoop,
+                                         kCFRunLoopDefaultMode);
+      FSEventStreamInvalidate(info->stream);
+      break;
+
+    case State::kClosing:
+      pthread_mutex_unlock(&info->mutex);
+      env->CallVoidMethod(listening, countDownMethod);
+      break;
+
+    case State::kRunning:
+    case State::kClosed:
+      BAZEL_LOG(FATAL) << "Unexpected state in run()";
+      break;
+  }
+
+  FSEventStreamRelease(info->stream);
+
+  pthread_mutex_lock(&info->mutex);
+  info->state = State::kClosed;
+  pthread_mutex_unlock(&info->mutex);
+
+  dispatch_semaphore_signal(closed_sem);
+  dispatch_release(closed_sem);
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL
-Java_com_google_devtools_build_lib_skyframe_FsEventsNativeDepsServiceImpl_poll(
-    JNIEnv* env, jobject fsEventsNativeDepsServiceImpl) {
-  JNIEventsDiffAwareness* info = GetInfo(env, fsEventsNativeDepsServiceImpl);
+Java_com_google_devtools_build_lib_skyframe_MacOSXFsEventsDiffAwareness_poll(
+    JNIEnv* env, jobject fsEventsDiffAwareness) {
+  JNIEventsDiffAwareness* info = GetInfo(env, fsEventsDiffAwareness);
+  if (info == nullptr) {
+    return nullptr;
+  }
   pthread_mutex_lock(&(info->mutex));
 
   jobjectArray result;
@@ -190,15 +265,52 @@ Java_com_google_devtools_build_lib_skyframe_FsEventsNativeDepsServiceImpl_poll(
   return result;
 }
 
+// Must be called at most once per JNIEventsDiffAwareness instance (enforced by
+// MacOSXFsEventsDiffAwareness#close). Always waits for run() to release the
+// stream and then deletes `info`.
 extern "C" JNIEXPORT void JNICALL
-Java_com_google_devtools_build_lib_skyframe_FsEventsNativeDepsServiceImpl_doClose(
-    JNIEnv* env, jobject fsEventsNativeDepsServiceImpl) {
-  JNIEventsDiffAwareness* info = GetInfo(env, fsEventsNativeDepsServiceImpl);
-  CFRunLoopStop(info->runLoop);
-  FSEventStreamStop(info->stream);
-  FSEventStreamUnscheduleFromRunLoop(info->stream, info->runLoop,
-                                     kCFRunLoopDefaultMode);
-  FSEventStreamInvalidate(info->stream);
-  FSEventStreamRelease(info->stream);
+Java_com_google_devtools_build_lib_skyframe_MacOSXFsEventsDiffAwareness_doClose(
+    JNIEnv* env, jobject fsEventsDiffAwareness) {
+  JNIEventsDiffAwareness* info = GetInfo(env, fsEventsDiffAwareness);
+  if (info == nullptr) {
+    return;
+  }
+
+  pthread_mutex_lock(&info->mutex);
+  switch (info->state) {
+    case State::kInitial:
+      info->state = State::kClosing;
+      pthread_mutex_unlock(&info->mutex);
+      break;
+
+    case State::kRunning: {
+      info->state = State::kClosing;
+      CFRunLoopRef runLoop = info->runLoop;
+      pthread_mutex_unlock(&info->mutex);
+      // Enqueue stop on the run loop so it still takes effect if doClose() runs
+      // after run() published runLoop but before CFRunLoopRun() begins.
+      CFRunLoopPerformBlock(runLoop, kCFRunLoopDefaultMode, ^{
+        CFRunLoopStop(CFRunLoopGetCurrent());
+      });
+      CFRunLoopStop(runLoop);
+      CFRunLoopWakeUp(runLoop);
+      break;
+    }
+
+    case State::kClosing:
+      BAZEL_LOG(FATAL) << "doClose() must only be called once";
+      break;
+
+    case State::kClosed:
+      // run() already exited on its own before doClose() was called.
+      pthread_mutex_unlock(&info->mutex);
+      break;
+  }
+
+  dispatch_semaphore_wait(info->closed_sem, DISPATCH_TIME_FOREVER);
+
+  jclass clazz = env->GetObjectClass(fsEventsDiffAwareness);
+  jfieldID fid = env->GetFieldID(clazz, "nativePointer", "J");
+  env->SetLongField(fsEventsDiffAwareness, fid, 0);
   delete info;
 }

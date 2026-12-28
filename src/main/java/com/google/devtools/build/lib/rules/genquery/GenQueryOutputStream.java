@@ -18,6 +18,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.io.ByteStreams;
 import com.google.devtools.build.lib.util.Fingerprint;
+import com.google.devtools.build.lib.util.io.ChunkedByteStringOutput;
 import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -78,7 +79,7 @@ class GenQueryOutputStream extends OutputStream {
   private int bytesWritten = 0;
   private boolean outputWasCompressed;
   private boolean closed = false;
-  private ByteString.Output bytesOut = ByteString.newOutput();
+  private ChunkedByteStringOutput bytesOut = new ChunkedByteStringOutput();
   private OutputStream out;
   private final boolean compressedOutputRequested;
 
@@ -139,7 +140,7 @@ class GenQueryOutputStream extends OutputStream {
       return;
     }
 
-    ByteString.Output compressedBytesOut = ByteString.newOutput();
+    ChunkedByteStringOutput compressedBytesOut = new ChunkedByteStringOutput();
     GZIPOutputStream gzipOut = new GZIPOutputStream(compressedBytesOut, GZIP_BYTES_BUFFER);
     bytesOut.writeTo(gzipOut);
     bytesOut = compressedBytesOut;
@@ -193,7 +194,7 @@ class GenQueryOutputStream extends OutputStream {
 
     @Override
     public ByteString getBytes() throws IOException {
-      ByteString.Output out = ByteString.newOutput(size);
+      ChunkedByteStringOutput out = new ChunkedByteStringOutput(size);
       try (GZIPInputStream gzipIn = new GZIPInputStream(compressedData.newInput())) {
         ByteStreams.copy(gzipIn, out);
       }

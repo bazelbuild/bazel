@@ -333,6 +333,10 @@ EOF
   # Bazel died.
   bazel shutdown
   local jvm_out="$(bazel --max_idle_secs=600 info output_base)/server/jvm.out"
+  # Pre-build //pkg:sleep so cold package loading and analysis after shutdown do
+  # not exhaust the 60s subtest startup timeout inside run_bazel_and_interrupt.
+  bazel --max_idle_secs=600 build //pkg:sleep >"${TEST_log}" 2>&1 \
+      || fail "Failed to build //pkg:sleep"
   for i in 1 2; do
     run_bazel_and_interrupt "Ready for interrupt" \
         --max_idle_secs=600 \

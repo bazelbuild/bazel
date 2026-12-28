@@ -82,8 +82,6 @@ class AutoAttributeList {
 
   void InitStartupInfoExW(STARTUPINFOEXW* startup_info) const;
 
-  bool HasConsoleHandle() const { return handles_.HasConsoleHandle(); }
-
  private:
   class StdHandles {
    public:
@@ -94,15 +92,6 @@ class AutoAttributeList {
     HANDLE StdIn() const { return stdin_h_; }
     HANDLE StdOut() const { return stdout_h_; }
     HANDLE StdErr() const { return stderr_h_; }
-
-    bool HasConsoleHandle() const {
-      for (size_t i = 0; i < valid_handles_; ++i) {
-        if (GetFileType(valid_handle_array_[i]) == FILE_TYPE_CHAR) {
-          return true;
-        }
-      }
-      return false;
-    }
 
    private:
     size_t valid_handles_;
@@ -133,6 +122,10 @@ wstring MakeErrorMessage(const wchar_t* file, int line,
                          const wchar_t* failed_func, const wstring& func_arg,
                          DWORD error_code);
 wstring GetLastErrorString(DWORD error_code);
+
+// Returns true if `path` refers to a Windows batch file (.bat, .cmd, .btm),
+// ignoring trailing spaces and dots stripped by Win32 path normalization.
+bool IsBatchFile(const wstring& path);
 
 // Same as `AsExecutablePathForCreateProcess` except it won't quote the result.
 wstring AsShortPath(wstring path, wstring* result);

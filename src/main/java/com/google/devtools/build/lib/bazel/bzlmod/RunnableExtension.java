@@ -18,10 +18,10 @@ package com.google.devtools.build.lib.bazel.bzlmod;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RequireRepoExtensionMetadataMode;
-import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.rules.repository.RepoRecordedInput;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import javax.annotation.Nullable;
+import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.StarlarkSemantics;
 
 /**
@@ -47,17 +47,21 @@ interface RunnableExtension {
    */
   int getFactsVersion();
 
-  /** Runs the extension. Returns null if a Skyframe restart is required. */
+  /**
+   * Runs the extension. Returns null if a Skyframe restart is required.
+   *
+   * <p>A Skyframe restart reruns the extension from scratch, so {@code env} should not require
+   * restarts, e.g. by being the environment of a worker thread.
+   */
   @Nullable
   RunModuleExtensionResult run(
       Environment env,
       SingleExtensionUsagesValue usagesValue,
       StarlarkSemantics starlarkSemantics,
       ModuleExtensionId extensionId,
-      RepositoryMapping mainRepositoryMapping,
       Facts facts,
       RequireRepoExtensionMetadataMode requireRepoExtensionMetadataMode)
-      throws InterruptedException, ExternalDepsException;
+      throws InterruptedException, ExternalDepsException, EvalException;
 
   /* Holds the result data from running a module extension */
   record RunModuleExtensionResult(

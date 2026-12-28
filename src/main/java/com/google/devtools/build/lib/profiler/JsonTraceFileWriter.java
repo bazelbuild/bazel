@@ -18,7 +18,6 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import com.google.common.base.Preconditions;
 import com.google.common.io.CountingOutputStream;
 import com.google.devtools.build.lib.analysis.BlazeVersionInfo;
-import com.google.devtools.build.lib.skybridge.ScOnly;
 import com.google.gson.FormattingStyle;
 import com.google.gson.stream.JsonWriter;
 import java.io.BufferedOutputStream;
@@ -40,7 +39,6 @@ import javax.annotation.Nullable;
 import javax.annotation.concurrent.GuardedBy;
 
 /** Writes the profile in Json Trace file format. */
-@ScOnly
 class JsonTraceFileWriter implements Runnable {
   protected final Queue<TraceData> queue;
   private final ReentrantLock lock = new ReentrantLock();
@@ -61,7 +59,7 @@ class JsonTraceFileWriter implements Runnable {
   private final SlimProfileConfiguration slimProfileConfig;
   private final UUID buildID;
   private final String outputBase;
-  private final TraceProfilerService.Format format;
+  private final Profiler.Format format;
 
   private static final long SLIM_PROFILE_EVENT_THRESHOLD = 10_000;
   private static final long SLIM_PROFILE_MAXIMAL_PAUSE_NS = Duration.ofMillis(100).toNanos();
@@ -87,7 +85,7 @@ class JsonTraceFileWriter implements Runnable {
       SlimProfileConfiguration slimProfileConfig,
       String outputBase,
       UUID buildID,
-      TraceProfilerService.Format format) {
+      Profiler.Format format) {
     this.queue = new ConcurrentLinkedQueue<>();
     this.thread = new Thread(this, "profile-writer-thread");
     this.outStream = outStream;
@@ -272,7 +270,7 @@ class JsonTraceFileWriter implements Runnable {
           target = counting;
         }
 
-        if (format == TraceProfilerService.Format.JSON_TRACE_FILE_COMPRESSED_FORMAT) {
+        if (format == Profiler.Format.JSON_TRACE_FILE_COMPRESSED_FORMAT) {
           target = new GZIPOutputStream(target);
         }
 

@@ -3,7 +3,7 @@ description: File a documentation issue (through bazel.build's "report an issue"
 labels: ["type: documentation (cleanup)", "untriaged", "team-Documentation"]
 assignees:
   - TrigunTejaP
-  - iancha1992
+  - maplesworld
   - deepalak56
 body:
   - type: input

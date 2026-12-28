@@ -17,13 +17,10 @@ package com.google.testing.junit.runner.testbed;
 import static org.junit.Assert.fail;
 
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /**
  * A JUnit4-style test meant to be invoked by junit4_testbridge_tests.sh.
  */
-@RunWith(JUnit4.class)
 public class JUnit4TestbridgeExercises {
   @Test
   public void testPass() {}

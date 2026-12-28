@@ -21,6 +21,8 @@ import com.google.common.base.Optional;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.ImmutableSortedSet;
 import com.google.devtools.build.lib.analysis.AnalysisOptions;
 import com.google.devtools.build.lib.analysis.AspectCollection;
 import com.google.devtools.build.lib.analysis.OutputGroupInfo;
@@ -44,7 +46,6 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import javax.annotation.Nullable;
 
@@ -180,10 +181,8 @@ public class BuildRequest implements OptionsProvider {
 
   private final UUID id;
   private final LoadingCache<Class<? extends OptionsBase>, Optional<OptionsBase>> optionsCache;
-  private final Map<String, Object> starlarkOptions;
-  private final Set<String> starlarkOptionsAllowingMultiple;
-  private final Map<String, String> scopesAttributes;
-  private final Map<String, Object> onLeaveScopeValues;
+  private final ImmutableMap<String, Object> starlarkOptions;
+  private final ImmutableSet<String> starlarkOptionsAllowingMultiple;
 
   /** A human-readable description of all the non-default option settings. */
   private final String optionsDescription;
@@ -222,9 +221,7 @@ public class BuildRequest implements OptionsProvider {
     this.id = id;
     this.startTimeMillis = startTimeMillis;
     this.userOptions =
-        options.getUserOptions() == null
-            ? ImmutableMap.of()
-            : ImmutableMap.copyOf(options.getUserOptions());
+        options.getUserOptions() == null ? ImmutableMap.of() : options.getUserOptions();
     this.optionsCache =
         Caffeine.newBuilder()
             .build(
@@ -238,8 +235,6 @@ public class BuildRequest implements OptionsProvider {
                 });
     this.starlarkOptions = options.getStarlarkOptions();
     this.starlarkOptionsAllowingMultiple = options.getStarlarkOptionsAllowingMultiple();
-    this.scopesAttributes = options.getScopesAttributes();
-    this.onLeaveScopeValues = options.getOnLeaveScopeValues();
     this.needsInstrumentationFilter = needsInstrumentationFilter;
     this.runTests = runTests;
     this.checkForActionConflicts = checkForActionConflicts;
@@ -271,27 +266,17 @@ public class BuildRequest implements OptionsProvider {
    * work with the results.
    */
   @Override
-  public Map<String, Object> getStarlarkOptions() {
+  public ImmutableMap<String, Object> getStarlarkOptions() {
     return starlarkOptions;
   }
 
   @Override
-  public Map<String, String> getScopesAttributes() {
-    return scopesAttributes;
-  }
-
-  @Override
-  public Map<String, Object> getOnLeaveScopeValues() {
-    return onLeaveScopeValues;
-  }
-
-  @Override
-  public Map<String, Object> getExplicitCommandLineStarlarkOptions() {
+  public ImmutableMap<String, Object> getExplicitCommandLineStarlarkOptions() {
     throw new UnsupportedOperationException("No known callers to this implementation");
   }
 
   @Override
-  public Set<String> getStarlarkOptionsAllowingMultiple() {
+  public ImmutableSet<String> getStarlarkOptionsAllowingMultiple() {
     return starlarkOptionsAllowingMultiple;
   }
 
@@ -425,10 +410,12 @@ public class BuildRequest implements OptionsProvider {
         getOptions(ExecutionOptions.class).getTestStrategy().equals("exclusive"),
         OutputGroupInfo.determineOutputGroups(
             buildOptions.getOutputGroups(),
+            buildOptions.getExtraDefaultOutputGroups(),
             validationMode(),
             /* shouldRunTests= */ shouldRunTests()),
         buildOptions.getIncompatibleFailOnUnknownOutputGroups(),
-        /* forRunCommand= */ commandName.equals("run"));
+        /* forRunCommand= */ commandName.equals("run"),
+        ImmutableSortedSet.copyOf(buildOptions.getBuildActionsWithMnemonic()));
   }
 
   public ImmutableList<String> getAspects() {

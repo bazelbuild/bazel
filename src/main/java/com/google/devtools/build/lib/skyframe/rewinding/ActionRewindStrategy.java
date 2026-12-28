@@ -66,7 +66,7 @@ import com.google.devtools.build.lib.skyframe.proto.ActionRewind.ActionRewindEve
 import com.google.devtools.build.lib.skyframe.proto.ActionRewind.LostInput;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindException.FallbackToBuildRewindingException;
 import com.google.devtools.build.lib.skyframe.rewinding.ActionRewindException.GenericActionRewindException;
-import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnalysisCacheReaderDepsProvider;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyFunction.Reset;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -74,6 +74,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -108,12 +109,12 @@ public final class ActionRewindStrategy {
       Collections.synchronizedList(new ArrayList<>(MAX_ACTION_REWIND_EVENTS));
   private final AtomicInteger rewindEventSampleCounter = new AtomicInteger();
 
-  private final Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier;
+  private final Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier;
 
   public ActionRewindStrategy(
       SkyframeActionExecutor skyframeActionExecutor,
       BugReporter bugReporter,
-      Supplier<RemoteAnalysisCacheReaderDepsProvider> cachingDependenciesSupplier) {
+      Supplier<SkycacheReaderDepsProvider> cachingDependenciesSupplier) {
     this.skyframeActionExecutor = checkNotNull(skyframeActionExecutor);
     this.bugReporter = checkNotNull(bugReporter);
     this.cachingDependenciesSupplier = cachingDependenciesSupplier;
@@ -180,7 +181,13 @@ public final class ActionRewindStrategy {
             ProfilerTask.ACTION_REWINDING)) {
       rewindPlanResult =
           prepareRewindPlan(
-              failedKey, failedKeyDeps, lostOutputsByDigest, owners, env, depsToRewind);
+              failedKey,
+              /* failedAction= */ null,
+              failedKeyDeps,
+              lostOutputsByDigest,
+              owners,
+              env,
+              depsToRewind);
     }
     Reset reset = rewindPlanResult.reset;
     if (reset == null) {
@@ -245,7 +252,13 @@ public final class ActionRewindStrategy {
             ProfilerTask.ACTION_REWINDING)) {
       rewindPlanResult =
           prepareRewindPlan(
-              failedKey, failedActionDeps, lostInputsByDigest, owners, env, depsToRewind);
+              failedKey,
+              failedAction,
+              failedActionDeps,
+              lostInputsByDigest,
+              owners,
+              env,
+              depsToRewind);
     }
     Reset rewindPlan = rewindPlanResult.reset;
     if (rewindPlan == null) {
@@ -268,7 +281,12 @@ public final class ActionRewindStrategy {
       env.getListener()
           .post(new ActionRewoundEvent(actionStartTimeNanos, BlazeClock.nanoTime(), failedAction));
     }
-    skyframeActionExecutor.prepareForRewinding(failedKey, failedAction, depsToRewind.build());
+    skyframeActionExecutor.prepareForRewinding(
+        failedKey,
+        failedAction,
+        depsToRewind.build(),
+        /* lostOwnOutputs= */ lostInputsByDigest.values().stream()
+            .anyMatch(lostInput -> isOutputOf(failedKey, lostInput)));
 
     return rewindPlanResult;
   }
@@ -322,6 +340,7 @@ public final class ActionRewindStrategy {
 
   private RewindPlanResult prepareRewindPlan(
       SkyKey failedKey,
+      @Nullable Action failedAction,
       Set<SkyKey> failedKeyDeps,
       ImmutableSetMultimap<String, ActionInput> lostInputsByDigest,
       SetMultimap<ActionInput, Artifact> owners,
@@ -337,8 +356,19 @@ public final class ActionRewindStrategy {
     // between them.
     MutableGraph<SkyKey> rewindGraph = Reset.newRewindGraphFor(failedKey);
 
+    // An output of the failed action itself may have been lost after the action created it, e.g.
+    // while it was downloaded. Rerunning the action, which rewinding does in any case and without
+    // reusing cached results, recreates it unless the action propagates its inputs without reading
+    // them, e.g. by symlinking to them: then the loss is really that of its inputs, which are
+    // rewound below.
+    ImmutableList<ActionInput> lostInputsOfDeps =
+        lostInputs.stream()
+            .filter(lostInput -> !isOutputOf(failedKey, lostInput))
+            .collect(toImmutableList());
+    boolean lostOwnOutputs = lostInputsOfDeps.size() < lostInputs.size();
+
     Set<DerivedArtifact> lostArtifacts =
-        getLostInputOwningDirectDeps(failedKey, failedKeyDeps, lostInputs, owners);
+        getLostInputOwningDirectDeps(failedKey, failedKeyDeps, lostInputsOfDeps, owners);
 
     // Additional nested sets we may need to invalidate that are the dependencies of an
     // insensitively propagating action, associated with the key that depends on them.
@@ -370,6 +400,22 @@ public final class ActionRewindStrategy {
 
       switch (checkActions(
           newlyVisitedActions,
+          env,
+          rewindGraph,
+          depsToRewind,
+          nestedSetsForPropagatingActions,
+          lostInputsAndTransitiveOwners)) {
+        case SUCCESS:
+          break;
+        case MISSING_DEPENDENCIES:
+          missingDependencies = true;
+          break;
+      }
+    }
+
+    if (lostOwnOutputs && failedAction != null) {
+      switch (checkActions(
+          ImmutableList.of(new ActionAndLookupData((ActionLookupData) failedKey, failedAction)),
           env,
           rewindGraph,
           depsToRewind,
@@ -468,7 +514,10 @@ public final class ActionRewindStrategy {
     // check inputs again and discover the propagated exception. This call is a no-op in the former
     // case, since there is no ActionExecutionState to obsolete.
     skyframeActionExecutor.prepareForRewinding(
-        failedKey, failedAction, /* depsToRewind= */ ImmutableList.of());
+        failedKey,
+        failedAction,
+        /* depsToRewind= */ ImmutableList.of(),
+        /* lostOwnOutputs= */ false);
 
     return Reset.of(rewindGraph);
   }
@@ -581,7 +630,10 @@ public final class ActionRewindStrategy {
       if (losses > skyframeActionExecutor.maxRepeatedLostInputs()) {
         // This ensures coalesced shared actions aren't orphaned.
         skyframeActionExecutor.prepareForRewinding(
-            failedKey, failedAction, /* depsToRewind= */ ImmutableList.of());
+            failedKey,
+            failedAction,
+            /* depsToRewind= */ ImmutableList.of(),
+            /* lostOwnOutputs= */ false);
         ActionInput lostInput =
             Iterables.find(
                 lostInputsByDigest.get(digest),
@@ -623,14 +675,8 @@ public final class ActionRewindStrategy {
     for (ActionInput lostInput : lostInputs) {
       lostInputsAndOwners.add(lostInput);
       if (lostInput instanceof Artifact artifact && artifact.hasParent()) {
-        Artifact parent = artifact.getParent();
-        lostInputsAndOwners.add(parent);
-        owners.put(artifact, parent);
-        if (parent.isSubTreeArtifact()) {
-          Artifact grandparent = parent.getParent();
-          lostInputsAndOwners.add(grandparent);
-          owners.put(parent, grandparent);
-        }
+        lostInputsAndOwners.add(artifact.getParent());
+        owners.put(artifact, artifact.getParent());
       }
     }
 
@@ -698,18 +744,6 @@ public final class ActionRewindStrategy {
         for (Artifact transitiveOwner : transitiveOwners) {
           checkDerived(transitiveOwner);
 
-          // The lost input may be included in a subtree artifact of a tree artifact that is
-          // included by a runfiles tree that the action directly depends on. Note that subtree
-          // artifacts cannot be nested, so one additional level is sufficient.
-          for (Artifact outerOwner : owners.get(transitiveOwner)) {
-            checkDerived(outerOwner);
-
-            if (expandedDeps.contains(Artifact.key(outerOwner))) {
-              lostInputOwningDirectDeps.add((DerivedArtifact) outerOwner);
-              foundLostInputDepOwner = true;
-            }
-          }
-
           if (expandedDeps.contains(Artifact.key(transitiveOwner))) {
             // The lost input is included in an aggregation artifact (e.g. a tree artifact or
             // fileset) that is included by an aggregation artifact (e.g. a runfiles tree) that the
@@ -752,6 +786,12 @@ public final class ActionRewindStrategy {
 
   private static void checkDerived(Artifact artifact) {
     checkState(!artifact.isSourceArtifact(), "Unexpected source artifact: %s", artifact);
+  }
+
+  private static boolean isOutputOf(SkyKey actionKey, ActionInput input) {
+    return input instanceof DerivedArtifact artifact
+        && artifact.hasKnownGeneratingAction()
+        && artifact.getGeneratingActionKey().equals(actionKey);
   }
 
   private enum CheckActionsStatus {
@@ -953,6 +993,7 @@ public final class ActionRewindStrategy {
 
     Map<ActionLookupData, ActionAnalysisMetadata> actions =
         Maps.newHashMapWithExpectedSize(actionExecutionDeps.size());
+    Map<ActionLookupData, ActionAnalysisMetadata> skippedActions = new HashMap<>();
     boolean missingAction = false;
     for (ActionLookupData dep : actionExecutionDeps) {
       ActionAnalysisMetadata actionAnalysisMetadata = getActionAnalysisMetadata(env, dep);
@@ -967,10 +1008,18 @@ public final class ActionRewindStrategy {
           || actionAnalysisMetadata.getOutputs().stream()
               .anyMatch(lostInputsAndTransitiveOwners::contains)) {
         actions.put(dep, actionAnalysisMetadata);
+      } else {
+        skippedActions.put(dep, actionAnalysisMetadata);
       }
     }
     if (missingAction) {
       return null;
+    }
+    if (actions.size() == 1 && !skippedActions.isEmpty()) {
+      // No action of the expansion outputs a lost input, so the lost inputs don't identify the
+      // files of the tree artifact, e.g. because they are files of a symlink to it. Rewinding only
+      // the template wouldn't recreate any of them, so keep all actions.
+      actions.putAll(skippedActions);
     }
     return actions;
   }

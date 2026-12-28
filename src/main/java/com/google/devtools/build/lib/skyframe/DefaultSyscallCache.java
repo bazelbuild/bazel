@@ -14,13 +14,14 @@
 package com.google.devtools.build.lib.skyframe;
 
 import static com.google.common.base.MoreObjects.firstNonNull;
+import static java.util.Objects.requireNonNull;
 
-import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.google.common.base.Ascii;
+import com.google.common.base.Throwables;
+import com.google.common.util.concurrent.SettableFuture;
+import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
-import com.google.devtools.build.lib.util.LatestObjectMetricExporter;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.Path;
@@ -29,6 +30,10 @@ import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.util.Collection;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutionException;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
@@ -43,17 +48,16 @@ import javax.annotation.Nullable;
  */
 public final class DefaultSyscallCache implements SyscallCache {
 
-  private final Supplier<LoadingCache<Path, Object>> statCacheSupplier;
-  private final Supplier<LoadingCache<Path, Object>> readdirCacheSupplier;
+  private final Supplier<ConcurrentMap<Path, Object>> statCacheSupplier;
+  private final Supplier<ConcurrentMap<Path, Object>> readdirCacheSupplier;
 
-  @Nullable private final LatestObjectMetricExporter<Cache<?, ?>> statCacheMetricExporter;
-
-  @Nullable private final LatestObjectMetricExporter<Cache<?, ?>> readdirCacheMetricExporter;
-
-  private LoadingCache<Path, Object> statCache;
+  // Volatile because clear() replaces this cache at the end of analysis while concurrent lookups
+  // still run under Skymeld.
+  private volatile ConcurrentMap<Path, Object> statCache;
 
   /* Caches the result of readdir(<path>, Symlinks.NOFOLLOW) calls. */
-  private LoadingCache<Path, Object> readdirCache;
+  // Volatile for the same reason as statCache.
+  private volatile ConcurrentMap<Path, Object> readdirCache;
 
   private static final FileStatus NO_STATUS = new FakeFileStatus();
 
@@ -103,14 +107,10 @@ public final class DefaultSyscallCache implements SyscallCache {
   }
 
   private DefaultSyscallCache(
-      Supplier<LoadingCache<Path, Object>> statCacheSupplier,
-      Supplier<LoadingCache<Path, Object>> readdirCacheSupplier,
-      @Nullable LatestObjectMetricExporter<Cache<?, ?>> statCacheMetricExporter,
-      @Nullable LatestObjectMetricExporter<Cache<?, ?>> readdirCacheMetricExporter) {
+      Supplier<ConcurrentMap<Path, Object>> statCacheSupplier,
+      Supplier<ConcurrentMap<Path, Object>> readdirCacheSupplier) {
     this.statCacheSupplier = statCacheSupplier;
     this.readdirCacheSupplier = readdirCacheSupplier;
-    this.statCacheMetricExporter = statCacheMetricExporter;
-    this.readdirCacheMetricExporter = readdirCacheMetricExporter;
     clear();
   }
 
@@ -124,8 +124,6 @@ public final class DefaultSyscallCache implements SyscallCache {
     private int maxStats = UNSET;
     private int maxReaddirs = UNSET;
     private int initialCapacity = UNSET;
-    private LatestObjectMetricExporter<Cache<?, ?>> statCacheMetricExporter = null;
-    private LatestObjectMetricExporter<Cache<?, ?>> readdirCacheMetricExporter = null;
 
     private Builder() {}
 
@@ -150,73 +148,31 @@ public final class DefaultSyscallCache implements SyscallCache {
       return this;
     }
 
-    /**
-     * Sets the metric exporter for the 'stat' cache.
-     *
-     * <p>No metrics are exported by default. If a non-null value is set, the 'stat' cache will
-     * record access statistics with some overhead.
-     *
-     * @deprecated If you need this, please file an issue on the Bazel GitHub tracker. It ultimately
-     *     did not work as intended internally at Google, but it can be retained if others are using
-     *     it.
-     */
-    @CanIgnoreReturnValue
-    @Deprecated
-    public Builder setStatCacheMetricExporter(
-        LatestObjectMetricExporter<Cache<?, ?>> statCacheMetricExporter) {
-      this.statCacheMetricExporter = statCacheMetricExporter;
-      return this;
-    }
-
-    /**
-     * Sets the metric exporter for the 'readdir' cache.
-     *
-     * <p>No metrics are exported by default. If a non-null value is set, the 'readdir' cache will
-     * record access statistics with some overhead.
-     *
-     * @deprecated If you need this, please file an issue on the Bazel GitHub tracker. It ultimately
-     *     did not work as intended internally at Google, but it can be retained if others are using
-     *     it.
-     */
-    @CanIgnoreReturnValue
-    @Deprecated
-    public Builder setReaddirCacheMetricExporter(
-        LatestObjectMetricExporter<Cache<?, ?>> readdirCacheMetricExporter) {
-      this.readdirCacheMetricExporter = readdirCacheMetricExporter;
-      return this;
-    }
-
     public DefaultSyscallCache build() {
-      Caffeine<Object, Object> statCacheBuilder = Caffeine.newBuilder();
-      if (maxStats != UNSET) {
-        statCacheBuilder.maximumSize(maxStats);
-      }
-      if (statCacheMetricExporter != null) {
-        statCacheBuilder.recordStats();
-      }
-      Caffeine<Object, Object> readdirCacheBuilder = Caffeine.newBuilder();
-      if (maxReaddirs != UNSET) {
-        readdirCacheBuilder.maximumSize(maxReaddirs);
-      }
-      if (readdirCacheMetricExporter != null) {
-        readdirCacheBuilder.recordStats();
-      }
-      if (initialCapacity != UNSET) {
-        statCacheBuilder.initialCapacity(initialCapacity);
-        readdirCacheBuilder.initialCapacity(initialCapacity);
-      }
       return new DefaultSyscallCache(
-          () -> statCacheBuilder.build(DefaultSyscallCache::statImpl),
-          () -> readdirCacheBuilder.build(DefaultSyscallCache::readdirImpl),
-          statCacheMetricExporter,
-          readdirCacheMetricExporter);
+          createMapSupplier(maxStats, initialCapacity),
+          createMapSupplier(maxReaddirs, initialCapacity));
+    }
+
+    private static <K, V> Supplier<ConcurrentMap<K, V>> createMapSupplier(
+        int maxSize, int initialCapacity) {
+      if (maxSize == UNSET) {
+        return initialCapacity == UNSET
+            ? ConcurrentHashMap::new
+            : () -> new ConcurrentHashMap<>(initialCapacity);
+      }
+      Caffeine<Object, Object> builder = Caffeine.newBuilder().maximumSize(maxSize);
+      if (initialCapacity != UNSET) {
+        builder.initialCapacity(initialCapacity);
+      }
+      return () -> builder.<K, V>build().asMap();
     }
   }
 
   @Override
   @SuppressWarnings("unchecked") // readdirImpl only returns Collection<Dirent> or IOException
   public Collection<Dirent> readdir(Path path) throws IOException {
-    Object result = readdirCache.get(path);
+    Object result = getOrLoad(readdirCache, path, DefaultSyscallCache::readdirImpl);
     if (result instanceof IOException ioException) {
       throw ioException;
     }
@@ -226,7 +182,7 @@ public final class DefaultSyscallCache implements SyscallCache {
   @Nullable
   @Override
   public FileStatus statIfFound(Path path, Symlinks symlinks) throws IOException {
-    Object result = statCache.get(path);
+    Object result = getOrLoad(statCache, path, DefaultSyscallCache::statImpl);
     if (result instanceof IOException ioException) {
       throw ioException;
     }
@@ -249,7 +205,7 @@ public final class DefaultSyscallCache implements SyscallCache {
     // over a list of directory entries as we do for cached readdir() entries. We don't ever expect
     // to get a cache hit if symlinks == Symlinks.NOFOLLOW and so we don't bother to check.
     if (symlinks == Symlinks.FOLLOW) {
-      Object result = statCache.getIfPresent(path);
+      Object result = getIfPresent(statCache, path);
       if (result != null && !(result instanceof IOException)) {
         if (result == NO_STATUS) {
           return null;
@@ -278,7 +234,7 @@ public final class DefaultSyscallCache implements SyscallCache {
     // would be resolved sequentially which can be slow on high-latency file systems. If we request
     // the type of a file with FOLLOW, and find a symlink in the directory, we fall back to doing a
     // stat.
-    if (readdirCache.getIfPresent(parent) instanceof Dirents dirents) {
+    if (getIfPresent(readdirCache, parent) instanceof Dirents dirents) {
       String baseName = path.getBaseName();
       Dirent.Type direntType = dirents.maybeGetDirentType(baseName);
       if (direntType != null) {
@@ -323,18 +279,12 @@ public final class DefaultSyscallCache implements SyscallCache {
     // Drop not just the memory of the FileStatus objects but the maps themselves.
     statCache = statCacheSupplier.get();
     readdirCache = readdirCacheSupplier.get();
-    if (statCacheMetricExporter != null) {
-      statCacheMetricExporter.setLatestInstance(statCache);
-    }
-    if (readdirCacheMetricExporter != null) {
-      readdirCacheMetricExporter.setLatestInstance(readdirCache);
-    }
   }
 
   // This is used because the cache implementations don't allow null.
   private static final class FakeFileStatus implements FileStatus {
     @Override
-    public long getLastChangeTime() {
+    public long getLastChangeTimeNanos() {
       throw new UnsupportedOperationException();
     }
 
@@ -344,7 +294,7 @@ public final class DefaultSyscallCache implements SyscallCache {
     }
 
     @Override
-    public long getLastModifiedTime() {
+    public long getLastModifiedTimeNanos() {
       throw new UnsupportedOperationException();
     }
 
@@ -397,5 +347,65 @@ public final class DefaultSyscallCache implements SyscallCache {
     } catch (IOException e) {
       return e;
     }
+  }
+
+  /**
+   * Decouples filesystem syscalls from map computations via a short-lived {@link SettableFuture}
+   * placeholder so blocking I/O does not hold {@link ConcurrentHashMap} bin locks (preventing
+   * Caffeine {@code evictionLock} stalls on bounded caches and resize stalls during {@code
+   * ConcurrentHashMap.transfer}). Replacing the placeholder upon completion avoids retaining future
+   * wrappers in settled cache entries.
+   */
+  @SuppressWarnings("unchecked") // cache only stores V or SettableFuture<V>
+  private static <K, V> V getOrLoad(ConcurrentMap<K, Object> cache, K key, Function<K, V> loader) {
+    Object entry = cache.get(key);
+    if (entry == null) {
+      SettableFuture<V> future = SettableFuture.create();
+      Object existing = cache.putIfAbsent(key, future);
+      if (existing == null) {
+        V value;
+        try {
+          value = requireNonNull(loader.apply(key));
+        } catch (Throwable t) {
+          try {
+            cache.remove(key, future);
+          } catch (Throwable removeError) {
+            t.addSuppressed(removeError);
+          } finally {
+            future.setException(t);
+          }
+          throw t;
+        }
+        future.set(value);
+        cache.replace(key, future, value);
+        return value;
+      }
+      entry = existing;
+    }
+    if (entry instanceof SettableFuture<?> future) {
+      try {
+        return (V) Uninterruptibles.getUninterruptibly(future);
+      } catch (ExecutionException e) {
+        Throwables.throwIfUnchecked(e.getCause());
+        throw new AssertionError("Unexpected checked exception", e.getCause());
+      }
+    }
+    return (V) entry;
+  }
+
+  @Nullable
+  private static <K> Object getIfPresent(ConcurrentMap<K, Object> cache, K key) {
+    Object entry = cache.get(key);
+    if (entry instanceof SettableFuture<?> future) {
+      if (!future.isDone()) {
+        return null;
+      }
+      try {
+        return Uninterruptibles.getUninterruptibly(future);
+      } catch (ExecutionException e) {
+        return null;
+      }
+    }
+    return entry;
   }
 }

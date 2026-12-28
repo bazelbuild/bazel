@@ -23,13 +23,19 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Ordering;
+import com.google.common.reflect.TypeToken;
 import com.google.errorprone.annotations.CheckReturnValue;
 import com.google.errorprone.annotations.FormatMethod;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
+import java.lang.reflect.WildcardType;
 import java.math.BigInteger;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -65,6 +71,9 @@ public final class Starlark {
 
   /** The Starlark None value. */
   public static final NoneType NONE = NoneType.NONE;
+
+  /** The Starlark {@code ...} value. */
+  public static final EllipsisValue ELLIPSIS = EllipsisValue.ELLIPSIS;
 
   /**
    * A sentinel value passed to optional parameters of StarlarkMethod-annotated methods to indicate
@@ -389,12 +398,22 @@ public final class Starlark {
     };
   }
 
-  /** Returns the type of the given Starlark value. */
-  public static StarlarkType getStarlarkType(Object value, StarlarkSemantics semantics) {
+  private static StarlarkType getStarlarkType(
+      Object value, StarlarkSemantics semantics, boolean checkSelfReferential) {
     return switch (value) {
       case String s -> Types.STR;
       case StarlarkValue x -> {
-        @Nullable StarlarkType type = x.getStarlarkType(semantics);
+        @Nullable StarlarkType type;
+        try {
+          type = x.getStarlarkType(semantics);
+        } catch (StackOverflowError e) {
+          if (checkSelfReferential) {
+            // Self-referential or overly nested value. Fall back to class-derived type.
+            type = null;
+          } else {
+            throw e;
+          }
+        }
         if (type == null) {
           type = CallUtils.getStarlarkBuiltinAutoType(value.getClass());
         }
@@ -406,6 +425,360 @@ public final class Starlark {
         throw new AssertionError("unreachable");
       }
     };
+  }
+
+  /**
+   * Returns the type of the given Starlark value. If computing the type would cause a stack
+   * overflow (as would be the case for a self-referential value), swallows the exception and falls
+   * back to deriving the type from the value's class.
+   *
+   * <p>This method must not be used by implementations of {@link StarlarkValue#getStarlarkType} -
+   * those should use {@link #getStarlarkTypePropagatingStackOverflow} instead.
+   */
+  public static StarlarkType getStarlarkType(Object value, StarlarkSemantics semantics) {
+    return getStarlarkType(value, semantics, /* checkSelfReferential= */ true);
+  }
+
+  /**
+   * Returns the type of the given Starlark value. If computing the type would cause a stack
+   * overflow, propagates the {@link StackOverflowError}.
+   *
+   * <p>This method is intended for use by implementations of {@link StarlarkValue#getStarlarkType},
+   * such as {@link Dict} or {@link StarlarkList}, which recurse back into {@link
+   * Starlark#getStarlarkType} for the types of their elements. Propagating the exception allows the
+   * top-level caller of {@link Starlark#getStarlarkType} to catch it and fall back to deriving the
+   * type from the outermost value's class. Catching the stack overflow too early would result in an
+   * unnecessarily deep type, e.g. one that attempts to unfold the first N (for a large N) levels of
+   * a self-referential value.
+   *
+   * @throws StackOverflowError on self-referential or overly nested values.
+   */
+  public static StarlarkType getStarlarkTypePropagatingStackOverflow(
+      Object value, StarlarkSemantics semantics) {
+    return getStarlarkType(value, semantics, /* checkSelfReferential= */ false);
+  }
+
+  /**
+   * Returns the heuristically "best-fitting" Starlark type for the given Java type. Falls back to
+   * {@code Any} if no specific match is found.
+   *
+   * <p>Prefer to use {@link #getStarlarkType(Object, StarlarkSemantics)} when typing a concrete
+   * value of the type.
+   *
+   * <p>Wildcards and type variables serving as type parameters of mutable Starlark containers
+   * ({@link StarlarkList}, {@link Dict}, {@link StarlarkSet}) and of non-{@link StarlarkValue} Java
+   * containers that {@link #fromJava} converts to mutable Starlark containers (non-Starlark {@link
+   * List}, {@link Map}, and {@link Set}) are mapped to {@code Any}. This is because the Starlark
+   * type system treats mutable containers as invariant, but in the Java type system, they are
+   * covariant; and we don't want the Starlark type checker to block calls to builtin methods with
+   * args that are legal under the Java type system. For example, the Java type contract of {@code
+   * foo(StarlarkList<? extends Structure> s)} is "foo can read subtypes of Structure from s, but
+   * not write them (since foo doesn't know which subtypes are allowed in s)", so we want Starlark
+   * to allow calling {@code foo} with values of type {@code StarlarkList<MyInfo>} where {@code
+   * MyInfo} implements {@code Structure}.
+   *
+   * <p>For wildcards and type variables in other contexts (top-level or as type parameters of
+   * {@link Sequence} / {@link StarlarkIterable} views), we can resolve single upper bounds to their
+   * corresponding Starlark types. Other {@link ParameterizedType}s fall back to their raw types.
+   *
+   * <p>Examples, given Java type parameters {@code <U, S extends Structure>}:
+   *
+   * <ul>
+   *   <li>{@code String} -> {@code str}, {@code ImmutableList<String>} -> {@code list[str]}, {@code
+   *       ImmutableMap<String, StarlarkInt>} -> {@code dict[str, int]}
+   *   <li>{@code S} -> {@code struct}; {@code U} -> {@code Any}
+   *   <li>{@code Sequence<? extends String>} -> {@code Sequence[str]}; {@code Sequence<?>} ->
+   *       {@code Sequence[Any]}; {@code StarlarkIterable<? super String>} -> {@code Iterable[Any]}
+   *   <li>{@code Dict<?, ?>}, {@code Dict<S, S>} -> {@code dict[Any, Any]}; {@code StarlarkList<?
+   *       extends Structure>}, {@code StarlarkList<S>} -> {@code list[Any]}
+   *   <li>{@code StarlarkList<Sequence<? extends Structure>>} -> {@code list[Sequence[struct]]}
+   *       (because the wildcard is per-element in the covariant {@code Sequence})
+   *   <li>... but {@code StarlarkList<Sequence<S>>} -> {@code list[Sequence[Any]]} (because the
+   *       type variable {@code S} is scoped outside the invariant {@code StarlarkList}, so all
+   *       sequences in the list must hold elements of the same type - a contract that we cannot
+   *       model within the Starlark type system).
+   * </ul>
+   */
+  public static StarlarkType getStarlarkTypeFromJavaType(Type type) {
+    return getStarlarkTypeFromJavaType(
+        type,
+        /* isTransitivelyWithinInvariantType= */ false,
+        /* isDirectlyWithinInvariantType= */ false,
+        /* visitedTypes= */ null);
+  }
+
+  /**
+   * Recursive implementation of {@link #getStarlarkTypeFromJavaType(Type)}.
+   *
+   * @param isTransitivelyWithinInvariantType whether {@code type} occurs inside a type argument of
+   *     a mutable container (i.e. a container whose Starlark type arguments are invariant),
+   *     requiring {@link TypeVariable}s (which are scoped outside the container) to map to {@code
+   *     Any} instead of their upper bound. Propagates through nested covariant containers.
+   * @param isDirectlyWithinInvariantType whether {@code type} is an immediate type argument of a
+   *     mutable container (i.e. a container whose Starlark type arguments are invariant), requiring
+   *     {@link WildcardType}s to map to {@code Any} instead of their upper bound. Reset when
+   *     descending into covariant containers or upper bounds.
+   * @param visitedTypes set of {@link TypeVariable}s and Java collection types currently on the
+   *     recursion stack, used to break cycles on self-referential types; lazily initialized when
+   *     needed. Since Starlark container types are (currently) non-self-referential, repeated
+   *     visits to the same type in a self-referential Java type are mapped to {@code Any}.
+   */
+  private static StarlarkType getStarlarkTypeFromJavaType(
+      Type type,
+      boolean isTransitivelyWithinInvariantType,
+      boolean isDirectlyWithinInvariantType,
+      @Nullable Set<Type> visitedTypes) {
+    return switch (type) {
+      case TypeVariable<?> typeVar ->
+          getStarlarkTypeFromTypeVariable(typeVar, isTransitivelyWithinInvariantType, visitedTypes);
+      case WildcardType wildcard ->
+          getStarlarkTypeFromWildcardType(
+              wildcard,
+              isTransitivelyWithinInvariantType,
+              isDirectlyWithinInvariantType,
+              visitedTypes);
+      case ParameterizedType ptype ->
+          getStarlarkTypeFromParameterizedType(
+              ptype, isTransitivelyWithinInvariantType, visitedTypes);
+      case Class<?> c -> getStarlarkTypeFromClass(c, visitedTypes);
+      case null, default -> Types.ANY;
+    };
+  }
+
+  /**
+   * Maps a {@link TypeVariable} to a Starlark type. A variable that's not scoped within an
+   * invariant type, not part of a cycle, and has a single upper bound is resolved to the Starlark
+   * type corresponding to that bound. Otherwise, returns {@code Any}.
+   */
+  private static StarlarkType getStarlarkTypeFromTypeVariable(
+      TypeVariable<?> typeVar,
+      boolean isTransitivelyWithinInvariantType,
+      @Nullable Set<Type> visitedTypes) {
+    if (isTransitivelyWithinInvariantType) {
+      return Types.ANY;
+    }
+    if (visitedTypes != null && visitedTypes.contains(typeVar)) {
+      return Types.ANY;
+    }
+    Type[] bounds = typeVar.getBounds();
+    if (bounds.length != 1) {
+      // Starlark does not yet have intersection types.
+      return Types.ANY;
+    }
+    Set<Type> visited = visitedTypes != null ? visitedTypes : new HashSet<>();
+    visited.add(typeVar);
+    try {
+      return getStarlarkTypeFromJavaType(
+          bounds[0],
+          isTransitivelyWithinInvariantType,
+          /* isDirectlyWithinInvariantType= */ false,
+          visited);
+    } finally {
+      visited.remove(typeVar);
+    }
+  }
+
+  /**
+   * Maps a {@link WildcardType} to a Starlark type. A wildcard that's not scoped directly within an
+   * invariant type, and that has a single upper bound, is resolved to the Starlark type
+   * corresponding to that bound. Otherwise, returns {@code Any}.
+   */
+  private static StarlarkType getStarlarkTypeFromWildcardType(
+      WildcardType wildcard,
+      boolean isTransitivelyWithinInvariantType,
+      boolean isDirectlyWithinInvariantType,
+      @Nullable Set<Type> visitedTypes) {
+    if (isDirectlyWithinInvariantType || wildcard.getLowerBounds().length > 0) {
+      return Types.ANY;
+    }
+    Type[] upperBounds = wildcard.getUpperBounds();
+    if (upperBounds.length != 1) {
+      return Types.ANY;
+    }
+    return getStarlarkTypeFromJavaType(
+        upperBounds[0],
+        isTransitivelyWithinInvariantType,
+        /* isDirectlyWithinInvariantType= */ false,
+        visitedTypes);
+  }
+
+  private static StarlarkType getStarlarkTypeFromParameterizedType(
+      ParameterizedType ptype,
+      boolean isTransitivelyWithinInvariantType,
+      @Nullable Set<Type> visitedTypes) {
+    Type rawType = ptype.getRawType();
+    if (rawType == Dict.class) {
+      return Types.dict(
+          getStarlarkTypeFromJavaType(
+              ptype.getActualTypeArguments()[0],
+              /* isTransitivelyWithinInvariantType= */ true,
+              /* isDirectlyWithinInvariantType= */ true,
+              visitedTypes),
+          getStarlarkTypeFromJavaType(
+              ptype.getActualTypeArguments()[1],
+              /* isTransitivelyWithinInvariantType= */ true,
+              /* isDirectlyWithinInvariantType= */ true,
+              visitedTypes));
+    } else if (rawType == StarlarkList.class) {
+      return Types.list(
+          getStarlarkTypeFromJavaType(
+              ptype.getActualTypeArguments()[0],
+              /* isTransitivelyWithinInvariantType= */ true,
+              /* isDirectlyWithinInvariantType= */ true,
+              visitedTypes));
+    } else if (rawType == StarlarkSet.class) {
+      return Types.set(
+          getStarlarkTypeFromJavaType(
+              ptype.getActualTypeArguments()[0],
+              /* isTransitivelyWithinInvariantType= */ true,
+              /* isDirectlyWithinInvariantType= */ true,
+              visitedTypes));
+    } else if (rawType == StarlarkIterable.class) {
+      return Types.iterable(
+          getStarlarkTypeFromJavaType(
+              ptype.getActualTypeArguments()[0],
+              isTransitivelyWithinInvariantType,
+              /* isDirectlyWithinInvariantType= */ false,
+              visitedTypes));
+    } else if (rawType == Sequence.class) {
+      return Types.sequence(
+          getStarlarkTypeFromJavaType(
+              ptype.getActualTypeArguments()[0],
+              isTransitivelyWithinInvariantType,
+              /* isDirectlyWithinInvariantType= */ false,
+              visitedTypes));
+    } else if (rawType instanceof Class<?> rawClass) {
+      @Nullable
+      StarlarkType javaCollectionType =
+          getStarlarkTypeFromJavaCollection(ptype, rawClass, visitedTypes);
+      if (javaCollectionType != null) {
+        return javaCollectionType;
+      }
+      return getStarlarkTypeFromClass(rawClass, visitedTypes);
+    }
+    return Types.ANY;
+  }
+
+  private static StarlarkType getStarlarkTypeFromClass(
+      Class<?> c, @Nullable Set<Type> visitedTypes) {
+    if (c == NoneType.class || c == void.class) {
+      return Types.NONE;
+    } else if (c == EllipsisValue.class) {
+      return Types.ELLIPSIS;
+    } else if (c == String.class) {
+      return Types.STR;
+    } else if (c == Boolean.class || c == boolean.class) {
+      return Types.BOOL;
+    } else if (c == int.class
+        || c == long.class
+        || c == Integer.class
+        || c == Long.class
+        || c == StarlarkInt.class
+        || BigInteger.class.isAssignableFrom(c)) {
+      return Types.INT;
+    } else if (c == double.class || c == Double.class || c == StarlarkFloat.class) {
+      return Types.FLOAT;
+    } else if (Tuple.class.isAssignableFrom(c)) {
+      // TODO: #27370 - Should we ever return a narrower tuple type?
+      return Types.homogeneousTuple(Types.ANY);
+    } else if (c == StarlarkIterable.class) {
+      return Types.ITERABLE_OF_ANY;
+    } else if (c == Sequence.class) {
+      return Types.sequence(Types.ANY);
+    } else if (c == StarlarkCallable.class || c == StarlarkFunction.class) {
+      return Types.ANY_CALLABLE;
+    } else if (c == StarlarkValue.class) {
+      return Types.OBJECT;
+    } else if (c == Object.class) {
+      return Types.ANY;
+    } else if (StarlarkValue.class.isAssignableFrom(c)) {
+      @Nullable StarlarkType classStarlarkType = CallUtils.getStarlarkBuiltinAutoType(c);
+      if (classStarlarkType != null) {
+        return classStarlarkType;
+      }
+      // Note that Structure overrides getStarlarkType(), so if c is a @StarlarkBuiltin-annotated
+      // interface that extends Structure and doesn't otherwise specify a static type,
+      // CallUtils.getStarlarkBuiltinAutoType(c) would be null. Treat it as an any-struct.
+      if (Structure.class.isAssignableFrom(c)) {
+        return Types.ANY_STRUCT;
+      }
+      return Types.ANY;
+    } else {
+      @Nullable
+      StarlarkType javaCollectionType = getStarlarkTypeFromJavaCollection(c, c, visitedTypes);
+      return javaCollectionType != null ? javaCollectionType : Types.ANY;
+    }
+  }
+
+  /**
+   * Maps non-{@link StarlarkValue} Java {@link List}, {@link Map}, and {@link Set} types to the
+   * Starlark container types to which they would be converted by {@link #fromJava}. Returns null
+   * for {@link StarlarkValue}s and other types.
+   */
+  @Nullable
+  private static StarlarkType getStarlarkTypeFromJavaCollection(
+      Type type, Class<?> rawClass, @Nullable Set<Type> visitedTypes) {
+    if (StarlarkValue.class.isAssignableFrom(rawClass)) {
+      return null;
+    }
+    if (!List.class.isAssignableFrom(rawClass)
+        && !Map.class.isAssignableFrom(rawClass)
+        && !Set.class.isAssignableFrom(rawClass)) {
+      return null;
+    }
+    if (visitedTypes != null && visitedTypes.contains(type)) {
+      return Types.ANY;
+    }
+    Set<Type> visited = visitedTypes != null ? visitedTypes : new HashSet<>();
+    visited.add(type);
+    try {
+      if (List.class.isAssignableFrom(rawClass)) {
+        Type[] typeArgs = getSupertypeTypeArguments(type, List.class);
+        return Types.list(
+            getStarlarkTypeFromJavaType(
+                typeArgs[0],
+                /* isTransitivelyWithinInvariantType= */ true,
+                /* isDirectlyWithinInvariantType= */ true,
+                visited));
+      } else if (Map.class.isAssignableFrom(rawClass)) {
+        Type[] typeArgs = getSupertypeTypeArguments(type, Map.class);
+        return Types.dict(
+            getStarlarkTypeFromJavaType(
+                typeArgs[0],
+                /* isTransitivelyWithinInvariantType= */ true,
+                /* isDirectlyWithinInvariantType= */ true,
+                visited),
+            getStarlarkTypeFromJavaType(
+                typeArgs[1],
+                /* isTransitivelyWithinInvariantType= */ true,
+                /* isDirectlyWithinInvariantType= */ true,
+                visited));
+      } else {
+        Type[] typeArgs = getSupertypeTypeArguments(type, Set.class);
+        return Types.set(
+            getStarlarkTypeFromJavaType(
+                typeArgs[0],
+                /* isTransitivelyWithinInvariantType= */ true,
+                /* isDirectlyWithinInvariantType= */ true,
+                visited));
+      }
+    } finally {
+      visited.remove(type);
+    }
+  }
+
+  /**
+   * Returns the type arguments of the given {@code genericSuperclass} for the given {@code type}.
+   * We use this instead of {@link TypeToken#resolveType} because the latter rewrites wildcards into
+   * artificial {@link TypeVariable}s, which can break {@link #getStarlarkTypeFromJavaType}
+   * recursive logic.
+   */
+  @SuppressWarnings({"rawtypes", "unchecked"}) // Caller ensures type is a subtype of superclass.
+  private static Type[] getSupertypeTypeArguments(Type type, Class<?> genericSuperclass) {
+    ParameterizedType supertype =
+        (ParameterizedType)
+            ((TypeToken) TypeToken.of(type)).getSupertype(genericSuperclass).getType();
+    return supertype.getActualTypeArguments();
   }
 
   /** Returns the name of the type of a value as if by the Starlark expression {@code type(x)}. */
@@ -443,6 +816,8 @@ public final class Starlark {
       return "dict";
     } else if (c.equals(NoneType.class)) {
       return "NoneType";
+    } else if (c.equals(EllipsisValue.class)) {
+      return "EllipsisType";
     } else if (c.equals(StarlarkFunction.class)) {
       return "function";
     } else if (c.equals(RangeList.class)) {
@@ -1232,27 +1607,23 @@ public final class Starlark {
    * Tags a program with static type information and performs static type checking, if enabled by
    * the given semantics; no-op otherwise.
    *
-   * @return the program with a type table attached if any form of type checking was enabled by
-   *     {@code semantics}; or the original program otherwise.
+   * @return the program with a type table attached if static type checking was enabled by {@code
+   *     semantics}; or the original program otherwise.
    * @throws SyntaxError.Exception if there were type tagging or static type checker errors.
    */
   public static Program maybeWithTypeInfo(
       Program prog, Module module, StarlarkSemantics semantics, @Nullable TypeTagger.Loader loader)
       throws SyntaxError.Exception {
-    boolean staticTypeChecking =
-        semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_STATIC_TYPE_CHECKING);
-    boolean dynamicTypeChecking =
-        semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_DYNAMIC_TYPE_CHECKING);
-    if (staticTypeChecking || dynamicTypeChecking) {
-      return withTypeInfo(prog, module, staticTypeChecking, loader);
+    if (semantics.getBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING)) {
+      return withTypeInfo(prog, module, /* typeChecking= */ true, loader);
     } else {
       return prog;
     }
   }
 
   /**
-   * Tags a program with static type information and (if {@code staticTypeChecking} is requested)
-   * performs static type checking.
+   * Tags a program with static type information and (if {@code typeChecking} is requested) performs
+   * static type checking.
    *
    * <p>This is the unconditionally-type-tagging version of {@link #maybeWithTypeInfo}.
    *
@@ -1260,10 +1631,10 @@ public final class Starlark {
    * @throws SyntaxError.Exception if there were type tagging or static type checker errors.
    */
   public static Program withTypeInfo(
-      Program prog, Module module, boolean staticTypeChecking, @Nullable TypeTagger.Loader loader)
+      Program prog, Module module, boolean typeChecking, @Nullable TypeTagger.Loader loader)
       throws SyntaxError.Exception {
     TypeTable typeTable = TypeTagger.tagProgram(prog, module, loader);
-    if (typeTable.ok() && staticTypeChecking) {
+    if (typeTable.ok() && typeChecking) {
       TypeChecker.checkProgram(prog, typeTable, module);
     }
     if (!typeTable.ok()) {
@@ -1292,16 +1663,10 @@ public final class Starlark {
     return execFileProgram(prog, module, thread);
   }
 
-  /** Variant of {@link #execFile} that creates a module for the given predeclared environment. */
-  // TODO(adonovan): is this needed?
-  public static Object execFile(
-      ParserInput input,
-      FileOptions options,
-      Map<String, Object> predeclared,
-      StarlarkThread thread)
+  /** Variant of {@link #execFile} that uses an appropriate default {@link FileOptions}. */
+  public static Object execFile(ParserInput input, Module module, StarlarkThread thread)
       throws SyntaxError.Exception, EvalException, InterruptedException {
-    Module module = Module.withPredeclared(thread.getSemantics(), predeclared);
-    return execFile(input, options, module, thread);
+    return execFile(input, thread.getSemantics().getDefaultFileOptions(), module, thread);
   }
 
   /**
@@ -1340,16 +1705,14 @@ public final class Starlark {
     }
 
     StarlarkFunction toplevel =
-        new StarlarkFunction(
-            rfn,
-            prog.getTypeTable(),
-            module,
-            globalIndex,
-            /* defaultValues= */ Tuple.empty(),
-            /* freevars= */ Tuple.empty(),
-            thread.getNextIdentityToken());
+        StarlarkFunction.ofToplevel(
+            rfn, prog.getTypeTable(), module, globalIndex, thread.getNextIdentityToken());
     Object result = Starlark.positionalOnlyCall(thread, toplevel);
-    if (prog.getTypeTable() != null) {
+    if (prog.getTypeTable() != null && prog.getTypeTable().toplevelUsesTypeSyntax()) {
+      // Only export global symbol types if the file uses type syntax. Untyped files do not export
+      // types for their globals so that refactoring an untyped file cannot break static type
+      // checking in modules that load() it.
+      //
       // For globals that don't have a declared static type, we export the value's dynamic type.
       // We export the dynamic type of the value (rather than the inferred static type) because it's
       // likely to be more useful to users who load() this module; they would want to type-check
@@ -1378,6 +1741,9 @@ public final class Starlark {
    * Parses the input as an expression, resolves it in the specified module environment, compiles
    * it, evaluates it, and returns its value.
    *
+   * @param options the {@link FileOptions} to use for parsing and resolving the input. The caller
+   *     must ensure that these options are compatible with {@link StarlarkThread}'s semantics; see
+   *     {@link StarlarkSemantics#updateFileOptions}.
    * @throws SyntaxError.Exception if there were (static) scanner, parser, resolver, type tagger, or
    *     static type checker errors.
    * @throws EvalException if there was a (dynamic) evaluation error.
@@ -1392,16 +1758,17 @@ public final class Starlark {
     return Starlark.positionalOnlyCall(thread, fn);
   }
 
-  /** Variant of {@link #eval} that creates a module for the given predeclared environment. */
-  // TODO(adonovan): is this needed?
-  public static Object eval(
-      ParserInput input,
-      FileOptions options,
-      Map<String, Object> predeclared,
-      StarlarkThread thread)
+  /** Variant of {@link #eval} that uses an appropriate default {@link FileOptions}. */
+  public static Object eval(ParserInput input, Module module, StarlarkThread thread)
       throws SyntaxError.Exception, EvalException, InterruptedException {
-    Module module = Module.withPredeclared(thread.getSemantics(), predeclared);
-    return eval(input, options, module, thread);
+    StarlarkFunction fn =
+        newExprFunction(
+            input,
+            thread.getSemantics().getDefaultFileOptions(),
+            module,
+            thread.getSemantics(),
+            thread.getNextIdentityToken());
+    return Starlark.positionalOnlyCall(thread, fn);
   }
 
   /**
@@ -1425,14 +1792,8 @@ public final class Starlark {
     prog = maybeWithTypeInfo(prog, module, semantics, /* loader= */ null);
     Resolver.Function rfn = prog.getResolvedFunction();
     int[] globalIndex = module.getIndicesOfGlobals(rfn.getGlobals()); // see execFileProgram
-    return new StarlarkFunction(
-        rfn,
-        prog.getTypeTable(),
-        module,
-        globalIndex,
-        /* defaultValues= */ Tuple.empty(),
-        /* freevars= */ Tuple.empty(),
-        referenceIdentity);
+    return StarlarkFunction.ofToplevel(
+        rfn, prog.getTypeTable(), module, globalIndex, referenceIdentity);
   }
 
   /**
@@ -1444,7 +1805,17 @@ public final class Starlark {
    *     operating system's profiling resources for this process are already in use.
    */
   public static boolean startCpuProfile(OutputStream out, Duration period) {
-    return CpuProfiler.start(out, period);
+    return CpuProfiler.start(out, period, /* utf8ByteStrings= */ false);
+  }
+
+  /**
+   * Like {@link #startCpuProfile(OutputStream, Duration)}, but for file and function names that are
+   * UTF-8 byte strings if {@code utf8ByteStrings} is true, see {@link
+   * StarlarkSemantics#INTERNAL_BAZEL_ONLY_UTF_8_BYTE_STRINGS}.
+   */
+  public static boolean startCpuProfile(
+      OutputStream out, Duration period, boolean utf8ByteStrings) {
+    return CpuProfiler.start(out, period, utf8ByteStrings);
   }
 
   /**

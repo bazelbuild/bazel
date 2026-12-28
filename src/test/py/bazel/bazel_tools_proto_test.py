@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import shutil
+import tempfile
 from src.test.py.bazel import test_base
 
 
@@ -46,9 +48,26 @@ class BazelToolsProtoTest(test_base.TestBase):
         ],
     )
 
+    startup_flags = []
+    if self.IsWindows():
+      # Building protoc from source produces deep paths under external/protobuf+
+      # that exceed Windows's 260-char MAX_PATH under TEST_TMPDIR.
+      output_base = tempfile.mkdtemp(dir=self.GetEnv('TEMP'))
+      startup_flags = [f'--output_base={output_base}']
+      # addCleanup runs in LIFO order: shut down Bazel before deleting files.
+      self.addCleanup(shutil.rmtree, output_base, ignore_errors=True)
+      self.addCleanup(self.RunBazel, startup_flags + ['shutdown'])
+
     # This should succeed because we fixed the visibility/load issues in
     # @bazel_tools//src/main/protobuf:BUILD
-    self.RunBazel(['build', '//:my_proto'])
+    self.RunBazel(
+        startup_flags
+        + [
+            'build',
+            '--@protobuf//bazel/flags:prefer_prebuilt_protoc=false',
+            '//:my_proto',
+        ]
+    )
 
   def testUnsupportedLanguageSpecificProtoTargets(self):
     self.AddBazelDep('protobuf')

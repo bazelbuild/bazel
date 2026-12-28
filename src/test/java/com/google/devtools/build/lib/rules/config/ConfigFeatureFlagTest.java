@@ -19,10 +19,13 @@ import static com.google.common.truth.Truth.assertThat;
 import com.google.common.base.Predicates;
 import com.google.common.collect.Iterables;
 import com.google.common.testing.EqualsTester;
+import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
+import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkRuleContext;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.packages.ConfiguredAttributeMapper;
 import com.google.devtools.build.lib.packages.Type;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
@@ -606,6 +609,314 @@ public final class ConfigFeatureFlagTest extends BuildViewTestCase {
         )
         """);
     assertThat(getConfiguredTarget("//test:flag")).isNotNull();
+    assertNoEvents();
+  }
+
+  @Test
+  public void projectScopedFeatureFlag_trimmedOutOfScopeAndPreservedInScope() throws Exception {
+    useConfiguration("--noenforce_transitive_configs_for_config_feature_flag");
+    scratch.file("project_def/BUILD");
+    writeProjectSclDefinition("project_def/project_proto.scl");
+    scratch.file(
+        "flags/PROJECT.scl",
+        """
+        load("//project_def:project_proto.scl", "project_pb2")
+        project = project_pb2.Project.create(
+            project_directories = ["//in_scope"],
+        )
+        """);
+    scratch.file(
+        "flags/BUILD",
+        """
+        config_feature_flag(
+            name = "project_flag",
+            allowed_values = ["default", "configured"],
+            default_value = "default",
+            scope = "project",
+        )
+        config_feature_flag(
+            name = "universal_flag",
+            allowed_values = ["default", "configured"],
+            default_value = "default",
+            scope = "universal",
+        )
+        """);
+    scratch.file(
+        "in_scope/BUILD",
+        """
+        feature_flag_setter(
+            name = "top_project_only",
+            flag_values = {
+                "//flags:project_flag": "configured",
+            },
+            deps = [
+                ":in_scope_dep",
+                "//out_of_scope:dep",
+            ],
+        )
+        feature_flag_setter(
+            name = "top_mixed",
+            flag_values = {
+                "//flags:project_flag": "configured",
+                "//flags:universal_flag": "configured",
+            },
+            deps = [
+                ":in_scope_dep",
+                "//out_of_scope:dep",
+            ],
+        )
+        filegroup(
+            name = "in_scope_dep",
+            srcs = [],
+        )
+        """);
+    scratch.file(
+        "out_of_scope/BUILD",
+        """
+        filegroup(
+            name = "dep",
+            srcs = [],
+        )
+        """);
+
+    Label projectFlag = Label.parseCanonical("//flags:project_flag");
+    Label universalFlag = Label.parseCanonical("//flags:universal_flag");
+
+    ConfiguredTarget baselineOutOfScope = getConfiguredTarget("//out_of_scope:dep");
+    ConfiguredTarget topProjectOnly = getConfiguredTarget("//in_scope:top_project_only");
+    ConfiguredTarget inScopeFromProjectOnly =
+        getDirectPrerequisite(topProjectOnly, "//in_scope:in_scope_dep");
+    ConfiguredTarget outOfScopeFromProjectOnly =
+        getDirectPrerequisite(topProjectOnly, "//out_of_scope:dep");
+
+    assertThat(getConfiguration(inScopeFromProjectOnly).getOptions().getStarlarkOptions())
+        .containsEntry(projectFlag, new FeatureFlagValue.SetValue("configured"));
+    assertThat(getConfiguration(outOfScopeFromProjectOnly).getOptions().getStarlarkOptions())
+        .doesNotContainKey(projectFlag);
+    assertThat(getConfiguration(outOfScopeFromProjectOnly))
+        .isEqualTo(getConfiguration(baselineOutOfScope));
+
+    ConfiguredTarget topMixed = getConfiguredTarget("//in_scope:top_mixed");
+    BuildConfigurationValue inScopeMixedConfig =
+        getConfiguration(getDirectPrerequisite(topMixed, "//in_scope:in_scope_dep"));
+    BuildConfigurationValue outOfScopeMixedConfig =
+        getConfiguration(getDirectPrerequisite(topMixed, "//out_of_scope:dep"));
+    assertThat(inScopeMixedConfig.getOptions().getStarlarkOptions())
+        .containsAtLeast(
+            projectFlag,
+            new FeatureFlagValue.SetValue("configured"),
+            universalFlag,
+            new FeatureFlagValue.SetValue("configured"));
+    assertThat(outOfScopeMixedConfig.getOptions().getStarlarkOptions())
+        .doesNotContainKey(projectFlag);
+    assertThat(outOfScopeMixedConfig.getOptions().getStarlarkOptions())
+        .containsEntry(universalFlag, new FeatureFlagValue.SetValue("configured"));
+  }
+
+  @Test
+  public void projectScopedFeatureFlag_withoutProjectFile_trimmedEverywhere() throws Exception {
+    useConfiguration("--noenforce_transitive_configs_for_config_feature_flag");
+    scratch.file(
+        "flags/BUILD",
+        """
+        config_feature_flag(
+            name = "project_flag",
+            allowed_values = ["default", "configured"],
+            default_value = "default",
+            scope = "project",
+        )
+        """);
+    scratch.file(
+        "app/BUILD",
+        """
+        feature_flag_setter(
+            name = "top",
+            flag_values = {
+                "//flags:project_flag": "configured",
+            },
+            deps = [":dep"],
+        )
+        filegroup(
+            name = "dep",
+            srcs = [],
+        )
+        """);
+
+    Label projectFlag = Label.parseCanonical("//flags:project_flag");
+    ConfiguredTarget baselineDep = getConfiguredTarget("//app:dep");
+    ConfiguredTarget top = getConfiguredTarget("//app:top");
+    ConfiguredTarget dep = getDirectPrerequisite(top, "//app:dep");
+
+    assertThat(getConfiguration(dep).getOptions().getStarlarkOptions())
+        .doesNotContainKey(projectFlag);
+    assertThat(getConfiguration(dep)).isEqualTo(getConfiguration(baselineDep));
+  }
+
+  @Test
+  public void projectScopedFeatureFlag_unknownValuePreservedWhenEnforcingTransitiveConfigs()
+      throws Exception {
+    reporter.removeHandler(failFastHandler); // expecting an error
+    scratch.file("project_def/BUILD");
+    writeProjectSclDefinition("project_def/project_proto.scl");
+    scratch.file(
+        "flags/PROJECT.scl",
+        """
+        load("//project_def:project_proto.scl", "project_pb2")
+        project = project_pb2.Project.create(
+            project_directories = ["//in_scope"],
+        )
+        """);
+    scratch.file(
+        "flags/BUILD",
+        """
+        config_feature_flag(
+            name = "project_flag",
+            allowed_values = ["default", "configured"],
+            default_value = "default",
+            scope = "project",
+        )
+        config_setting(
+            name = "project_flag_configured",
+            flag_values = {":project_flag": "configured"},
+            transitive_configs = [":project_flag"],
+        )
+        """);
+    scratch.file(
+        "in_scope/BUILD",
+        """
+        feature_flag_setter(
+            name = "top",
+            flag_values = {"//flags:project_flag": "configured"},
+            transitive_configs = ["//flags:project_flag"],
+            deps = [":broken"],
+        )
+        filegroup(
+            name = "broken",
+            srcs = ["//out_of_scope:reader"],
+            transitive_configs = [],
+        )
+        """);
+    scratch.file(
+        "out_of_scope/BUILD",
+        """
+        filegroup(
+            name = "reader",
+            srcs = select({
+                "//flags:project_flag_configured": ["a.txt"],
+                "//conditions:default": ["b.txt"],
+            }),
+            transitive_configs = ["//flags:project_flag"],
+        )
+        """);
+
+    assertThat(getConfiguredTarget("//in_scope:top")).isNull();
+    assertContainsEvent(
+        "Feature flag //flags:project_flag was accessed in a configuration it is not present in."
+            + " All targets which depend on //flags:project_flag directly or indirectly must name"
+            + " it in their transitive_configs attribute.");
+  }
+
+  @Test
+  public void projectScopedFeatureFlag_resetsToDefaultValueWhenEnforcingTransitiveConfigs()
+      throws Exception {
+    scratch.file("project_def/BUILD");
+    writeProjectSclDefinition("project_def/project_proto.scl");
+    scratch.file(
+        "flags/PROJECT.scl",
+        """
+        load("//project_def:project_proto.scl", "project_pb2")
+        project = project_pb2.Project.create(
+            project_directories = ["//flags", "//in_scope"],
+        )
+        """);
+    scratch.file(
+        "flags/BUILD",
+        """
+        config_feature_flag(
+            name = "project_flag",
+            allowed_values = ["default", "configured"],
+            default_value = "default",
+            scope = "project",
+        )
+        config_setting(
+            name = "project_flag_configured",
+            flag_values = {":project_flag": "configured"},
+            transitive_configs = [":project_flag"],
+        )
+        """);
+    scratch.file(
+        "in_scope/BUILD",
+        """
+        feature_flag_setter(
+            name = "top",
+            flag_values = {"//flags:project_flag": "configured"},
+            transitive_configs = ["//flags:project_flag"],
+            deps = [
+                ":in_scope_reader",
+                "//out_of_scope:reader",
+            ],
+        )
+        filegroup(
+            name = "in_scope_reader",
+            srcs = select({
+                "//flags:project_flag_configured": ["configured.txt"],
+                "//conditions:default": ["default.txt"],
+            }),
+            transitive_configs = ["//flags:project_flag"],
+        )
+        """);
+    scratch.file(
+        "out_of_scope/BUILD",
+        """
+        filegroup(
+            name = "reader",
+            srcs = select({
+                "//flags:project_flag_configured": ["configured.txt"],
+                "//conditions:default": ["default.txt"],
+            }),
+            transitive_configs = ["//flags:project_flag"],
+        )
+        """);
+
+    Label projectFlag = Label.parseCanonical("//flags:project_flag");
+    ConfiguredTarget standaloneOutOfScope = getConfiguredTarget("//out_of_scope:reader");
+    ConfiguredTarget top = getConfiguredTarget("//in_scope:top");
+    ConfiguredTarget inScopeReader = getDirectPrerequisite(top, "//in_scope:in_scope_reader");
+    ConfiguredTarget outOfScopeFromTop = getDirectPrerequisite(top, "//out_of_scope:reader");
+
+    assertThat(standaloneOutOfScope).isNotNull();
+    assertThat(getConfiguration(standaloneOutOfScope).getOptions().getStarlarkOptions())
+        .containsEntry(projectFlag, FeatureFlagValue.DefaultValue.INSTANCE);
+    assertThat(ActionsTestUtil.prettyArtifactNames(getFilesToBuild(standaloneOutOfScope)))
+        .containsExactly("out_of_scope/default.txt");
+
+    assertThat(getConfiguration(inScopeReader).getOptions().getStarlarkOptions())
+        .containsEntry(projectFlag, new FeatureFlagValue.SetValue("configured"));
+    assertThat(ActionsTestUtil.prettyArtifactNames(getFilesToBuild(inScopeReader)))
+        .containsExactly("in_scope/configured.txt");
+
+    assertThat(getConfiguration(outOfScopeFromTop).getOptions().getStarlarkOptions())
+        .containsEntry(projectFlag, FeatureFlagValue.DefaultValue.INSTANCE);
+    assertThat(ActionsTestUtil.prettyArtifactNames(getFilesToBuild(outOfScopeFromTop)))
+        .containsExactly("out_of_scope/default.txt");
+    assertThat(getConfiguration(outOfScopeFromTop))
+        .isEqualTo(getConfiguration(standaloneOutOfScope));
+    assertNoEvents();
+  }
+
+  @Test
+  public void nonExistentPackageInTransitiveConfigs_doesNotFailBuild() throws Exception {
+    scratch.file(
+        "test/BUILD",
+        """
+        filegroup(
+            name = "top",
+            srcs = [],
+            transitive_configs = ["//nonexistent_pkg:flag"],
+        )
+        """);
+
+    assertThat(getConfiguredTarget("//test:top")).isNotNull();
     assertNoEvents();
   }
 

@@ -52,19 +52,10 @@ import java.io.InterruptedIOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.SortedMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
 
 /** Abstract common ancestor for spawn strategies implementing the common parts. */
 public abstract class AbstractSpawnStrategy implements SandboxedSpawnStrategy {
-
-  /**
-   * Last unique identifier assigned to a spawn by this strategy.
-   *
-   * <p>These identifiers must be unique per strategy within the context of a Bazel server instance
-   * to avoid cross-contamination across actions in case we perform asynchronous deletions.
-   */
-  private static final AtomicInteger execCount = new AtomicInteger();
 
   private final SpawnInputExpander spawnInputExpander = new SpawnInputExpander();
   private final SpawnRunner spawnRunner;
@@ -218,7 +209,6 @@ public abstract class AbstractSpawnStrategy implements SandboxedSpawnStrategy {
     @Nullable private final SandboxedSpawnStrategy.StopConcurrentSpawns stopConcurrentSpawns;
     private final Duration timeout;
 
-    private final int id = execCount.incrementAndGet();
     // Memoize the input mapping so that prefetchInputs can reuse it instead of recomputing it.
     // TODO(ulfjack): Guard against client modification of this map.
     private SortedMap<PathFragment, ActionInput> lazyInputMapping;
@@ -233,11 +223,6 @@ public abstract class AbstractSpawnStrategy implements SandboxedSpawnStrategy {
       super(spawn, actionExecutionContext);
       this.stopConcurrentSpawns = stopConcurrentSpawns;
       this.timeout = timeout;
-    }
-
-    @Override
-    public int getId() {
-      return id;
     }
 
     @Override

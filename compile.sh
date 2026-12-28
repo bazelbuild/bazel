@@ -61,11 +61,18 @@ new_step 'Building Bazel with Bazel'
 display "."
 log "Building output/bazel"
 # We set host and target platform directly because we are building for the local
-# host.
+# host. On Windows, use //:windows_host_platform so @rules_rs crate platform
+# constraints (windows/abi:msvc) are satisfied while keeping the host MSVC
+# toolchain via --extra_toolchains=@local_config_cc_toolchains//:all.
+if [ "${PLATFORM}" = "windows" ]; then
+  _BOOTSTRAP_PLATFORM="//:windows_host_platform"
+else
+  _BOOTSTRAP_PLATFORM="@platforms//host"
+fi
 bazel_build "src:bazel_nojdk${EXE_EXT}" \
   --action_env=PATH \
-  --host_platform=@platforms//host \
-  --platforms=@platforms//host \
+  --host_platform="${_BOOTSTRAP_PLATFORM}" \
+  --platforms="${_BOOTSTRAP_PLATFORM}" \
   || fail "Could not build Bazel"
 bazel_bin_path="$(get_bazel_bin_path)/src/bazel_nojdk${EXE_EXT}"
 [ -e "$bazel_bin_path" ] \

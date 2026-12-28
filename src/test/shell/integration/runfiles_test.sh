@@ -195,14 +195,6 @@ EOF
 ./test_foo_runfiles/__init__.py file
 ./test_foo_runfiles/_py.venv regular dir
 ./test_foo_runfiles/_py.venv/__init__.py file
-./test_foo_runfiles/_py.venv/lib regular dir
-./test_foo_runfiles/_py.venv/lib/__init__.py file
-./test_foo_runfiles/_py.venv/lib/python3.11 regular dir
-./test_foo_runfiles/_py.venv/lib/python3.11/__init__.py file
-./test_foo_runfiles/_py.venv/lib/python3.11/site-packages regular dir
-./test_foo_runfiles/_py.venv/lib/python3.11/site-packages/__init__.py file
-./test_foo_runfiles/_py.venv/lib/python3.11/site-packages/_bazel_site_init.py file
-./test_foo_runfiles/_py.venv/lib/python3.11/site-packages/bazel.pth file
 ./test_foo_runfiles/_py_stage2_bootstrap.py file
 ./test_foo_runfiles/a regular dir
 ./test_foo_runfiles/a/__init__.py file
@@ -226,10 +218,46 @@ EOF
 "
   expected="$expected$(get_python_runtime_runfiles)"
 
+  if is_windows; then
+    expected="${expected}
+./test_foo_runfiles/_py.venv/Lib regular dir
+./test_foo_runfiles/_py.venv/Lib/__init__.py file
+./test_foo_runfiles/_py.venv/Lib/site-packages regular dir
+./test_foo_runfiles/_py.venv/Lib/site-packages/__init__.py file
+./test_foo_runfiles/_py.venv/Lib/site-packages/_bazel_site_init.py file
+./test_foo_runfiles/_py.venv/Lib/site-packages/bazel.pth file
+./test_foo_runfiles/_py.venv/Scripts regular dir
+./test_foo_runfiles/_py.venv/Scripts/python.exe file
+./test_foo_runfiles/_py.venv/Scripts/python3.dll file
+./test_foo_runfiles/_py.venv/Scripts/python314.dll file
+./test_foo_runfiles/_py.venv/Scripts/vcruntime140.dll file
+./test_foo_runfiles/_py.venv/Scripts/vcruntime140_1.dll file
+"
+  else
+    expected="${expected}
+./test_foo_runfiles/_py.venv/bin regular dir
+./test_foo_runfiles/_py.venv/bin/python3 file
+./test_foo_runfiles/_py.venv/lib regular dir
+./test_foo_runfiles/_py.venv/lib/__init__.py file
+./test_foo_runfiles/_py.venv/lib/python3.14 regular dir
+./test_foo_runfiles/_py.venv/lib/python3.14/__init__.py file
+./test_foo_runfiles/_py.venv/lib/python3.14/site-packages regular dir
+./test_foo_runfiles/_py.venv/lib/python3.14/site-packages/__init__.py file
+./test_foo_runfiles/_py.venv/lib/python3.14/site-packages/_bazel_site_init.py file
+./test_foo_runfiles/_py.venv/lib/python3.14/site-packages/bazel.pth file
+./test_foo_runfiles/_py.venv/pyvenv.cfg file
+"
+  fi
+
   # Some files are Google-specific and don't exist in the upstream Bazel.
   if [[ "$PRODUCT_NAME" == "blaze" ]]; then
     expected="${expected}
+./__pycache__ regular dir
+./test_foo_runfiles/__pycache__ regular dir
 ./test_foo_runfiles/_private_py.lazy_imports_info.json file
+./test_foo_runfiles/a/b/__pycache__ regular dir
+./test_foo_runfiles/c/__pycache__ regular dir
+./test_foo_runfiles/c/d/__pycache__ regular dir
 "
     # Filter out Bazel Python runfiles.
     filters='_py.venv|_py_stage2_bootstrap.py|py.build_data.txt'
@@ -247,19 +275,21 @@ EOF
 
   # Remove Python toolchain runfiles for more focused testing.
   export MANIFEST_NO_TOOLCHAIN=$(mktemp)
-  cat ../MANIFEST | grep -v rules_python | grep -v '^__init__.py' > "$MANIFEST_NO_TOOLCHAIN"
+  cat ../MANIFEST | grep -v '^rules_python' | grep -v '^__init__.py' > "$MANIFEST_NO_TOOLCHAIN"
 
   # Sort and delete empty lines. This makes it easier to append to the
   # expected string and not have to worry about stray newlines from shell
   # commands and quoting.
   expected=$(sort <<<"$expected" | sed '/^$/d')
-  actual=$(recursive_path_info .)
+  # Filtering out *.pyc files because they exist by default only in Blaze;
+  # also their file names are not stable - they depend on the version of Python.
+  actual=$(recursive_path_info . | grep -v '\.pyc ')
   assert_equals "$expected" "$actual"
 
   # The manifest only records files and symlinks, not real directories
   expected="$expected$(get_repo_mapping_manifest_file)"
   expected_manifest_size=$(echo "$expected" | grep -v ' regular dir' | wc -l)
-  actual_manifest_size=$(cat "$MANIFEST_NO_TOOLCHAIN" | wc -l)
+  actual_manifest_size=$(grep -v '\.pyc ' "$MANIFEST_NO_TOOLCHAIN" | wc -l)
   assert_equals $expected_manifest_size $actual_manifest_size
 
   # that accounts for everything

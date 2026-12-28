@@ -28,6 +28,7 @@
 #endif
 
 #include <algorithm>
+#include <cerrno>
 #include <cinttypes>
 #include <cstdint>
 #include <cstring>
@@ -70,8 +71,10 @@ OutputJar::OutputJar(Options* options)
       buffer_(nullptr),
       entries_(0),
       duplicate_entries_(0),
+#ifdef __linux__
       fallocated_(0),
       fallocate_failed_(false),
+#endif
       cen_(nullptr),
       cen_size_(0),
       cen_capacity_(0),
@@ -138,7 +141,7 @@ size_t OutputJar::WriteNoLock(const void* buffer, size_t count) {
   EnsureCapacity(count);
 #if defined(__linux__)
   return fwrite_unlocked(buffer, 1, count, file_);
-#elif defined(_WIN32)
+#elif defined(_WIN32) && (defined(_MSC_VER) || defined(_UCRT))
   return _fwrite_nolock(buffer, 1, count, file_);
 #else
   return fwrite(buffer, 1, count, file_);
@@ -280,7 +283,8 @@ int OutputJar::Doit() {
     const char* data_end = reinterpret_cast<const char*>(mapped_file.end());
     // TODO(asmundak): this isn't right, we should parse properties file.
     while (data < data_end) {
-      const char* next_data = strchr(static_cast<const char*>(data), '\n');
+      const char* next_data =
+          static_cast<const char*>(memchr(data, '\n', data_end - data));
       if (next_data) {
         ++next_data;
       } else {
@@ -543,9 +547,7 @@ bool OutputJar::AddJar(int jar_path_index) {
 
       // Plain file entry. If duplicates are not allowed, bail out. Otherwise
       // just ignore this entry.
-      if (options_->no_duplicates ||
-          (options_->no_duplicate_classes &&
-           absl::EndsWith(entry_name_view, ".class"))) {
+      if (options_->no_duplicates) {
         diag_errx(
             1, "%s:%d: %.*s is present both in %s and %s", __FILE__, __LINE__,
             file_name_length, file_name,
@@ -594,7 +596,7 @@ bool OutputJar::AddJar(int jar_path_index) {
     //  local header
     //  file data
     //  data descriptor, if present.
-    int64_t copy_from = jar_entry->local_header_offset();
+    uint64_t copy_from = input_jar.LocalHeaderOffset(lh);
     size_t num_bytes = lh->size();
     if (jar_entry->no_size_in_local_header()) {
       const DDR* ddr = reinterpret_cast<const DDR*>(
@@ -872,52 +874,47 @@ void OutputJar::AppendToDirectoryBuffer(const CDH* cdh, int64_t lh_pos,
   // position relative to 4G boundary changes.
   // The rest of the input CDH is copied.
 
-  // 1. Decide if we need to drop UnixTime.
-  size_t removed_unix_time_field_size = 0;
-  if (fix_timestamp) {
-    auto unix_time_field = cdh->unix_time_extra_field();
-    if (unix_time_field != nullptr) {
-      removed_unix_time_field_size = unix_time_field->size();
+  // 1. Validate extra fields and calculate the size of extra fields to keep
+  // (all extra fields except Zip64 and, if fix_timestamp is set, UnixTime).
+  const uint16_t ef_size = cdh->extra_fields_length();
+  auto ef_begin = reinterpret_cast<const ExtraField*>(cdh->extra_fields());
+  auto ef_end =
+      reinterpret_cast<const ExtraField*>(ziph::byte_ptr(ef_begin) + ef_size);
+  uint32_t kept_ef_size = 0;
+  for (const ExtraField* ef = ef_begin; ef < ef_end; ef = ef->next()) {
+    if (ziph::byte_ptr(ef) + sizeof(ExtraField) > ziph::byte_ptr(ef_end) ||
+        ziph::byte_ptr(ef) + ef->size() > ziph::byte_ptr(ef_end)) {
+      diag_errx(1, "malformed extra field in CDH for %.*s",
+                (int)cdh->file_name_length(), cdh->file_name());
+    }
+    if (!((fix_timestamp && ef->is_unix_time()) || ef->is_zip64())) {
+      kept_ef_size += ef->size();
     }
   }
 
-  // 2. Figure out how many attributes input entry has and how many
-  // the output entry is going to have.
-  const Zip64ExtraField* zip64_ef = cdh->zip64_extra_field();
-  const int zip64_attr_count = zip64_ef == nullptr ? 0 : zip64_ef->attr_count();
+  // 2. Figure out how many Zip64 attributes the output entry needs based on
+  // the 32-bit sentinel fields and the output local header offset.
+  const bool uncompressed_needs64 =
+      ziph::zfield_has_ext64(cdh->uncompressed_file_size32());
+  const bool compressed_needs64 =
+      ziph::zfield_has_ext64(cdh->compressed_file_size32());
   const bool lh_pos_needs64 = ziph::zfield_needs_ext64(lh_pos);
-  int out_zip64_attr_count;
-  if (zip64_attr_count > 0) {
-    out_zip64_attr_count = zip64_attr_count;
-    // The number of attributes may remain the same, or it may increase or
-    // decrease by 1, depending on local_header_offset value.
-    if (ziph::zfield_has_ext64(cdh->local_header_offset32()) !=
-        lh_pos_needs64) {
-      if (lh_pos_needs64) {
-        out_zip64_attr_count += 1;
-      } else {
-        out_zip64_attr_count -= 1;
-      }
-    }
-  } else {
-    out_zip64_attr_count = lh_pos_needs64 ? 1 : 0;
-  }
-  const uint16_t zip64_size = Zip64ExtraField::space_needed(zip64_attr_count);
-  const uint16_t out_zip64_size =
+  const int out_zip64_attr_count = (uncompressed_needs64 ? 1 : 0) +
+                                   (compressed_needs64 ? 1 : 0) +
+                                   (lh_pos_needs64 ? 1 : 0);
+  const uint32_t out_zip64_size =
       Zip64ExtraField::space_needed(out_zip64_attr_count);
 
   // Allocate output CDH and copy everything but extra fields.
-  const uint16_t ef_size = cdh->extra_fields_length();
-  const uint16_t out_ef_size =
-      (ef_size + out_zip64_size) - (removed_unix_time_field_size + zip64_size);
+  const uint32_t out_ef_size = kept_ef_size + out_zip64_size;
+  if (out_ef_size > UINT16_MAX) {
+    diag_errx(1, "extra fields size %u exceeds 64KB in CDH for %.*s",
+              out_ef_size, (int)cdh->file_name_length(), cdh->file_name());
+  }
 
   const size_t out_cdh_size = cdh->size() + out_ef_size - ef_size;
   CDH* out_cdh = reinterpret_cast<CDH*>(ReserveCdr(out_cdh_size));
 
-  // Calculate ExtraFields boundaries in the input and output entries.
-  auto ef_begin = reinterpret_cast<const ExtraField*>(cdh->extra_fields());
-  auto ef_end =
-      reinterpret_cast<const ExtraField*>(ziph::byte_ptr(ef_begin) + ef_size);
   // Copy [cdh..ef_begin) -> [out_cdh..out_ef_begin)
   memcpy(out_cdh, cdh, ziph::byte_ptr(ef_begin) - ziph::byte_ptr(cdh));
 
@@ -933,11 +930,6 @@ void OutputJar::AppendToDirectoryBuffer(const CDH* cdh, int64_t lh_pos,
   // Copy extra fields, dropping Zip64 and possibly UnixTime fields.
   ExtraField* out_ef = out_ef_begin;
   for (const ExtraField* ef = ef_begin; ef < ef_end; ef = ef->next()) {
-    if (ziph::byte_ptr(ef) + sizeof(ExtraField) > ziph::byte_ptr(ef_end) ||
-        ziph::byte_ptr(ef) + ef->size() > ziph::byte_ptr(ef_end)) {
-      diag_errx(1, "malformed extra field in CDH for %.*s",
-                (int)cdh->file_name_length(), cdh->file_name());
-    }
     if ((fix_timestamp && ef->is_unix_time()) || ef->is_zip64()) {
       // Skip this one.
     } else {
@@ -952,22 +944,19 @@ void OutputJar::AppendToDirectoryBuffer(const CDH* cdh, int64_t lh_pos,
     Zip64ExtraField* out_zip64_ef = reinterpret_cast<Zip64ExtraField*>(out_ef);
     out_zip64_ef->signature();
     out_zip64_ef->attr_count(out_zip64_attr_count);
-    int copy_count = out_zip64_attr_count < zip64_attr_count
-                         ? out_zip64_attr_count
-                         : zip64_attr_count;
-    if (copy_count > 0) {
-      out_zip64_ef->attr64(0, zip64_ef->attr64(0));
-      if (copy_count > 1) {
-        out_zip64_ef->attr64(1, zip64_ef->attr64(1));
-      }
+    int attr_no = 0;
+    if (uncompressed_needs64) {
+      out_zip64_ef->attr64(attr_no++, cdh->uncompressed_file_size());
     }
-    // Set 64-bit local_header_offset if necessary. It's always the last
-    // attribute.
+    if (compressed_needs64) {
+      out_zip64_ef->attr64(attr_no++, cdh->compressed_file_size());
+    }
     if (lh_pos_needs64) {
-      out_zip64_ef->attr64(out_zip64_attr_count - 1, lh_pos);
+      out_zip64_ef->attr64(attr_no++, lh_pos);
     }
   }
   out_cdh->extra_fields(ziph::byte_ptr(out_ef_begin), out_ef_size);
+  out_cdh->start_disk_nr(0);
   out_cdh->local_header_offset32(lh_pos_needs64 ? 0xFFFFFFFF : lh_pos);
   if (fix_timestamp) {
     out_cdh->last_mod_file_time(normalized_time);

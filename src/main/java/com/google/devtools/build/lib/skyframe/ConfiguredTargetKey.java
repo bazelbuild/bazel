@@ -244,6 +244,24 @@ public class ConfiguredTargetKey implements ActionLookupKey {
     return new Builder();
   }
 
+  /**
+   * Returns an uninterned key, only for checking whether a configured target already exists in the
+   * graph. Interning a key that is absent from the graph adds it to the weak interner, which
+   * dominates the cost of probing many absent keys. The result must not be requested from Skyframe
+   * or retained.
+   */
+  public static ConfiguredTargetKey forGraphLookup(
+      Label label, @Nullable BuildConfigurationKey configurationKey) {
+    return new ConfiguredTargetKey(
+        label,
+        configurationKey,
+        computeHashCode(
+            label,
+            configurationKey,
+            /* executionPlatformLabel= */ null,
+            /* shouldApplyRuleTransition= */ true));
+  }
+
   /** Returns the {@link ConfiguredTargetKey} that owns {@code configuredTarget}. */
   public static ConfiguredTargetKey fromConfiguredTarget(CqueryNode configuredTarget) {
     // If configuredTarget is a MergedConfiguredTarget unwraps it first. MergedConfiguredTarget is
@@ -393,15 +411,13 @@ public class ConfiguredTargetKey implements ActionLookupKey {
       codedOut.writeRawByte((byte) presenceMask);
 
       if (label != null) {
-        context.putSharedValue(label, /* distinguisher= */ null, Label.deferredCodec(), codedOut);
+        context.putSharedValue(label, Label.deferredCodec(), codedOut);
       }
       if (configurationKey != null) {
-        context.putSharedValue(
-            configurationKey, /* distinguisher= */ null, configurationKeyCodec, codedOut);
+        context.putSharedValue(configurationKey, configurationKeyCodec, codedOut);
       }
       if (executionPlatformLabel != null) {
-        context.putSharedValue(
-            executionPlatformLabel, /* distinguisher= */ null, Label.deferredCodec(), codedOut);
+        context.putSharedValue(executionPlatformLabel, Label.deferredCodec(), codedOut);
       }
     }
 
@@ -413,24 +429,15 @@ public class ConfiguredTargetKey implements ActionLookupKey {
       var builder = builder();
       if ((presenceMask & LABEL_MASK) != 0) {
         context.getSharedValue(
-            codedIn,
-            /* distinguisher= */ null,
-            Label.deferredCodec(),
-            builder,
-            ConfiguredTargetKeyCodec::setLabel);
+            codedIn, Label.deferredCodec(), builder, ConfiguredTargetKeyCodec::setLabel);
       }
       if ((presenceMask & CONFIGURATION_KEY_MASK) != 0) {
         context.getSharedValue(
-            codedIn,
-            /* distinguisher= */ null,
-            configurationKeyCodec,
-            builder,
-            ConfiguredTargetKeyCodec::setConfigurationKey);
+            codedIn, configurationKeyCodec, builder, ConfiguredTargetKeyCodec::setConfigurationKey);
       }
       if ((presenceMask & EXECUTION_PLATFORM_MASK) != 0) {
         context.getSharedValue(
             codedIn,
-            /* distinguisher= */ null,
             Label.deferredCodec(),
             builder,
             ConfiguredTargetKeyCodec::setExecutionPlatformLabel);

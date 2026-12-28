@@ -26,6 +26,19 @@ java_library(
 )
 
 java_library(
+    name = "async_directory_cleaner",
+    srcs = ["AsyncDirectoryCleaner.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/shell",
+        "//src/main/java/com/google/devtools/build/lib/util:command",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//third_party/java/error_prone:annotations",
+        "//third_party/java/flogger",
+        "//third_party/java/guava:annotations",
+    ],
+)
+
+java_library(
     name = "safe_request_logging",
     srcs = ["SafeRequestLogging.java"],
     deps = ["//third_party/java/guava:collect"],
@@ -106,6 +119,7 @@ java_library(
     srcs = ["CommandLineEvent.java"],
     deps = [
         ":blaze_server_startup_options",
+        ":safe_request_logging",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/util:pair",
@@ -226,28 +240,6 @@ java_library(
 )
 
 java_library(
-    name = "options_supplier",
-    srcs = ["OptionsSupplier.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/skybridge:skybridge_interface",
-        "//src/main/java/com/google/devtools/common/options",
-    ],
-)
-
-java_library(
-    name = "blaze_service",
-    srcs = [
-        "BlazeService.java",
-    ],
-    deps = [
-        ":options_supplier",
-        "//src/main/java/com/google/devtools/build/lib/skybridge:skybridge_interface",
-        "//src/main/java/com/google/devtools/build/lib/util:serialized_abrupt_exit_exception",
-        "//src/main/java/com/google/devtools/common/options",
-    ],
-)
-
-java_library(
     name = "instrumentation_output",
     srcs = ["InstrumentationOutput.java"],
     deps = [
@@ -261,12 +253,14 @@ java_library(
     srcs = ["GotOptionsEvent.java"],
     deps = [
         ":common_command_options",
+        ":safe_request_logging",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/util",
         "//src/main/java/com/google/devtools/common/options",
         "//src/main/protobuf:invocation_policy_java_proto",
         "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -283,7 +277,6 @@ java_library(
         "//third_party/java/guava:annotations",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
-        "//third_party/java/guava:eventbus",
     ],
 )
 
@@ -325,13 +318,12 @@ java_library(
     srcs = ["CacheFileDigestsModule.java"],
     deps = [
         ":blaze_command_cluster",
-        "//src/main/java/com/google/devtools/build/lib/buildtool:build_request",
-        "//src/main/java/com/google/devtools/build/lib/exec:execution_options",
-        "//src/main/java/com/google/devtools/build/lib/exec:executor_builder",
         "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/common/options",
         "//third_party/java/caffeine",
         "//third_party/java/flogger",
         "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
     ],
 )
 
@@ -515,6 +507,7 @@ java_library(
     srcs = ["TestResultAggregator.java"],
     deps = [
         ":test_summary",
+        "//src/main/java/com/google/devtools/build/lib/analysis:alias_provider",
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
         "//src/main/java/com/google/devtools/build/lib/analysis:configured_target",
         "//src/main/java/com/google/devtools/build/lib/analysis:transitive_info_collection",
@@ -544,24 +537,6 @@ java_library(
 java_library(
     name = "build_phase",
     srcs = ["BuildPhase.java"],
-)
-
-java_library(
-    name = "project_file_support",
-    srcs = ["ProjectFileSupport.java"],
-    deps = [
-        ":common_command_options",
-        ":project_file",
-        "//src/main/java/com/google/devtools/build/lib/events",
-        "//src/main/java/com/google/devtools/build/lib/pkgcache",
-        "//src/main/java/com/google/devtools/build/lib/pkgcache:package_options",
-        "//src/main/java/com/google/devtools/build/lib/runtime/events",
-        "//src/main/java/com/google/devtools/build/lib/skyframe:bazel_skyframe_executor_constants",
-        "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
-        "//src/main/java/com/google/devtools/build/lib/vfs",
-        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//src/main/java/com/google/devtools/common/options",
-    ],
 )
 
 java_library(
@@ -727,6 +702,7 @@ java_library(
     srcs = ["TestSummary.java"],
     deps = [
         ":build_event_streamer_utils",
+        "//src/main/java/com/google/devtools/build/lib/analysis:alias_provider",
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
         "//src/main/java/com/google/devtools/build/lib/analysis:configured_target",
         "//src/main/java/com/google/devtools/build/lib/analysis/config:build_configuration",
@@ -773,7 +749,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
         "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
         "//src/main/java/com/google/devtools/build/lib/exec/local:options",
         "//src/main/java/com/google/devtools/build/lib/skyframe:top_level_status_events",
         "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
@@ -796,6 +771,7 @@ java_library(
         "//third_party/java/guava:eventbus",
         "//third_party/java/jsr305_annotations",
         "//third_party/java/protobuf:protobuf_lite",
+        "//third_party/java/zstd_jni",
     ],
 )
 
@@ -837,10 +813,8 @@ java_library(
         ":blaze_command_cluster",
         ":common_command_options",
         ":instrumentation_output",
-        "//src/main/java/com/google/devtools/build/lib/actions:action_execution_inactivity_event",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
-        "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
         "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/profiler",
@@ -854,7 +828,6 @@ java_library(
         "//third_party/java/flogger",
         "//third_party/java/guava:base",
         "//third_party/java/guava:concurrent",
-        "//third_party/java/guava:eventbus",
         "//third_party/java/jsr305_annotations",
     ],
 )
@@ -899,18 +872,6 @@ java_library(
 )
 
 java_library(
-    name = "project_file",
-    srcs = ["ProjectFile.java"],
-    deps = [
-        "//src/main/java/com/google/devtools/build/lib/events",
-        "//src/main/java/com/google/devtools/build/lib/util:abrupt_exit_exception",
-        "//src/main/java/com/google/devtools/build/lib/vfs",
-        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
-        "//src/main/java/com/google/devtools/common/options",
-    ],
-)
-
-java_library(
     name = "build_event_streamer",
     srcs = ["BuildEventStreamer.java"],
     deps = [
@@ -919,8 +880,9 @@ java_library(
         ":test_summary",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
-        "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
+        "//src/main/java/com/google/devtools/build/lib/actions:build_configuration_event",
         "//src/main/java/com/google/devtools/build/lib/analysis:build_info_event",
+        "//src/main/java/com/google/devtools/build/lib/analysis:extra/extra_action",
         "//src/main/java/com/google/devtools/build/lib/analysis:no_build_event",
         "//src/main/java/com/google/devtools/build/lib/bugreport",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
@@ -928,6 +890,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/transports",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_request",
         "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
+        "//src/main/java/com/google/devtools/build/lib/collect/compacthashset",
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
         "//src/main/java/com/google/devtools/build/lib/pkgcache",
@@ -948,23 +911,23 @@ java_library(
     srcs = ["BuildSummaryStatsModule.java"],
     deps = [
         ":blaze_command_cluster",
+        ":instrumentation_output",
         ":spawn_stats",
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/actions/cache",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_request",
+        "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
         "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
-        "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/exec:execution_options",
         "//src/main/java/com/google/devtools/build/lib/exec:executor_builder",
         "//src/main/java/com/google/devtools/build/lib/metrics/criticalpath",
         "//src/main/java/com/google/devtools/build/lib/profiler",
-        "//src/main/java/com/google/devtools/build/lib/skyframe:execution_finished_event",
-        "//src/main/java/com/google/devtools/build/lib/skyframe:top_level_status_events",
         "//third_party/java/flogger",
         "//third_party/java/guava:base",
         "//third_party/java/guava:collect",
         "//third_party/java/guava:eventbus",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 
@@ -995,11 +958,6 @@ java_library(
 )
 
 java_library(
-    name = "line_buffered_output_stream",
-    srcs = ["LineBufferedOutputStream.java"],
-)
-
-java_library(
     name = "synchronized_output_stream",
     srcs = ["SynchronizedOutputStream.java"],
     deps = [
@@ -1018,7 +976,9 @@ java_library(
         ":test_result_notifier",
         ":test_summary",
         ":test_summary_options",
+        "//src/main/java/com/google/devtools/build/lib/analysis:alias_provider",
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
+        "//src/main/java/com/google/devtools/build/lib/analysis:analysis_failure_event",
         "//src/main/java/com/google/devtools/build/lib/analysis:configured_target",
         "//src/main/java/com/google/devtools/build/lib/analysis:target_complete_event",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
@@ -1071,9 +1031,9 @@ java_library(
     ],
     deps = [
         ":after_command_event",
+        ":async_directory_cleaner",
         ":blaze_command_result",
         ":blaze_server_startup_options",
-        ":blaze_service",
         ":build_metadata_event",
         ":client_options",
         ":command_complete_event",
@@ -1090,11 +1050,8 @@ java_library(
         ":keep_state_after_build_option",
         ":memory_optimizations",
         ":memory_pressure",
-        ":options_supplier",
         ":original_unstructured_command_line_event",
         ":passive_experimental_event_handler",
-        ":project_file",
-        ":project_file_support",
         ":quiescing_executors_impl",
         ":rc_chunk_of_args",
         ":repository_remote_helpers_factory",
@@ -1128,15 +1085,16 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/bazel/repository/downloader",
         "//src/main/java/com/google/devtools/build/lib/bugreport",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_request",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_request_options",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
         "//src/main/java/com/google/devtools/build/lib/buildtool:command_precomplete_event",
+        "//src/main/java/com/google/devtools/build/lib/buildtool:output_directory_links_utils",
         "//src/main/java/com/google/devtools/build/lib/buildtool/buildevent",
         "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/collect/nestedset",
-        "//src/main/java/com/google/devtools/build/lib/compress:compression_service",
         "//src/main/java/com/google/devtools/build/lib/concurrent",
         "//src/main/java/com/google/devtools/build/lib/events",
         "//src/main/java/com/google/devtools/build/lib/events:event_bus_event_handler",
@@ -1156,7 +1114,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/profiler:collect_local_resource_usage",
         "//src/main/java/com/google/devtools/build/lib/profiler:google-auto-profiler-utils",
         "//src/main/java/com/google/devtools/build/lib/profiler:memory_profiler",
-        "//src/main/java/com/google/devtools/build/lib/profiler:system_network_stats_service",
         "//src/main/java/com/google/devtools/build/lib/profiler/memory:allocation_tracker",
         "//src/main/java/com/google/devtools/build/lib/query2",
         "//src/main/java/com/google/devtools/build/lib/query2/common:options",
@@ -1166,20 +1123,21 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/sandbox/cgroups/proto:cgroups_info_java_proto",
         "//src/main/java/com/google/devtools/build/lib/server:command_server",
         "//src/main/java/com/google/devtools/build/lib/server:gc_and_interner_shrinking_idle_task",
-        "//src/main/java/com/google/devtools/build/lib/server:grpc_command_server_service",
+        "//src/main/java/com/google/devtools/build/lib/server:grpc_command_server",
         "//src/main/java/com/google/devtools/build/lib/server:idle_task",
         "//src/main/java/com/google/devtools/build/lib/server:install_base_garbage_collector",
         "//src/main/java/com/google/devtools/build/lib/server:pid_file_watcher",
         "//src/main/java/com/google/devtools/build/lib/server:shutdown_hooks",
         "//src/main/java/com/google/devtools/build/lib/server:terminal_size_monitor",
         "//src/main/java/com/google/devtools/build/lib/server/signal",
+        "//src/main/java/com/google/devtools/build/lib/shell",
         "//src/main/java/com/google/devtools/build/lib/skyframe:build_result_listener",
         "//src/main/java/com/google/devtools/build/lib/skyframe:default_syscall_cache",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:detailed_exceptions",
         "//src/main/java/com/google/devtools/build/lib/skyframe:diff_awareness",
         "//src/main/java/com/google/devtools/build/lib/skyframe:precomputed_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe:repository_mapping_value",
         "//src/main/java/com/google/devtools/build/lib/skyframe:sequenced_skyframe_executor_factory",
-        "//src/main/java/com/google/devtools/build/lib/skyframe:skyfocus_options",
         "//src/main/java/com/google/devtools/build/lib/skyframe:skyframe_core",
         "//src/main/java/com/google/devtools/build/lib/skyframe:skyframe_executor_factory",
         "//src/main/java/com/google/devtools/build/lib/skyframe:target_pattern_phase_value",
@@ -1200,7 +1158,6 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/util:file_system_lock",
         "//src/main/java/com/google/devtools/build/lib/util:interrupted_failure_details",
         "//src/main/java/com/google/devtools/build/lib/util:os",
-        "//src/main/java/com/google/devtools/build/lib/util:serialized_abrupt_exit_exception",
         "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
         "//src/main/java/com/google/devtools/build/lib/util/io",
         "//src/main/java/com/google/devtools/build/lib/util/io:io-proto",
@@ -1218,7 +1175,6 @@ java_library(
         "//src/main/protobuf:failure_details_java_proto",
         "//src/main/protobuf:invocation_policy_java_proto",
         "//third_party/google/protobuf:any_java_proto",
-        "//third_party/java/auto:auto_value",
         "//third_party/java/caffeine",
         "//third_party/java/error_prone:annotations",
         "//third_party/java/flogger",

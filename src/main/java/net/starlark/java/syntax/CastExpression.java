@@ -14,7 +14,7 @@
 
 package net.starlark.java.syntax;
 
-import javax.annotation.Nullable;
+import com.google.common.base.Preconditions;
 
 /** Syntax node for cast() expressions. */
 public final class CastExpression extends Expression {
@@ -22,12 +22,12 @@ public final class CastExpression extends Expression {
   private final Expression type;
   private final Expression value;
   private final int rparenOffset;
-  // Set by type tagging.
-  @Nullable private StarlarkType starlarkType;
+  // Sequence number within the resolved file or expression; set by Resolver.
+  private int castId = -1;
 
   CastExpression(
       FileLocations locs, int startOffset, Expression type, Expression value, int rparenOffset) {
-    super(locs, Kind.CAST);
+    super(locs);
     this.startOffset = startOffset;
     this.type = type;
     this.value = value;
@@ -48,22 +48,23 @@ public final class CastExpression extends Expression {
     return type;
   }
 
-  /**
-   * Returns the Starlark type extracted from the {@link #getType()} expression. Non-null after type
-   * tagging.
-   */
-  @Nullable
-  public StarlarkType getStarlarkType() {
-    return starlarkType;
-  }
-
-  /** Intended for use by {@link TypeTagger}. */
-  void setStarlarkType(StarlarkType starlarkType) {
-    this.starlarkType = starlarkType;
-  }
-
   public Expression getValue() {
     return value;
+  }
+
+  /**
+   * Returns the sequence number of this cast expression within the resolved file or expression, or
+   * -1 if this node has not been resolved.
+   */
+  int getCastId() {
+    return castId;
+  }
+
+  /** Sets the sequence number of this cast expression. Intended for use by {@link Resolver}. */
+  void setCastId(int castId) {
+    Preconditions.checkArgument(castId >= 0, "castId must be non-negative: %s", castId);
+    Preconditions.checkState(this.castId == -1, "castId already set to %s", this.castId);
+    this.castId = castId;
   }
 
   @Override

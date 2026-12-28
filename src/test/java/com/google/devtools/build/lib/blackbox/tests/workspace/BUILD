@@ -21,6 +21,7 @@ java_test(
         "RepoWithRuleWritingTextGeneratorTest.java",
     ],
     tags = ["black_box_test"],
+    test_class = "com.google.devtools.build.lib.blackbox.tests.workspace.RepoWithRuleWritingTextGeneratorTest",
     deps = common_deps,
 )
 
@@ -33,6 +34,7 @@ java_test(
         "WorkspaceTestUtils.java",
     ],
     tags = ["black_box_test"],
+    test_class = "com.google.devtools.build.lib.blackbox.tests.workspace.WorkspaceBlackBoxTest",
     deps = common_deps,
 )
 
@@ -47,12 +49,8 @@ java_test(
     tags = [
         "black_box_test",
     ],
-    deps = common_deps + [
-        "//src/main/java/com/google/devtools/build/lib/bazel/repository/decompressor",
-        "//src/main/java/com/google/devtools/build/lib/vfs",
-        "//src/test/java/com/google/devtools/build/lib/events:testutil",
-        "//src/test/java/com/google/devtools/build/lib/vfs/util",
-    ],
+    test_class = "com.google.devtools.build.lib.blackbox.tests.workspace.BazelEmbeddedStarlarkBlackBoxTest",
+    deps = common_deps,
 )
 
 java_test(
@@ -65,6 +63,7 @@ java_test(
         "WorkspaceTestUtils.java",
     ],
     tags = ["black_box_test"],
+    test_class = "com.google.devtools.build.lib.blackbox.tests.workspace.GitRepositoryBlackBoxTest",
     deps = common_deps + [
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/test/java/com/google/devtools/build/lib/events:testutil",
@@ -80,6 +79,7 @@ java_test(
         "WorkspaceTestUtils.java",
     ],
     tags = ["black_box_test"],
+    test_class = "com.google.devtools.build.lib.blackbox.tests.workspace.PatchApiBlackBoxTest",
     deps = common_deps + [
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/test/java/com/google/devtools/build/lib/events:testutil",

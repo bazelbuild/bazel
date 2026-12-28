@@ -25,18 +25,19 @@ import com.google.common.testing.EquivalenceTester;
 import com.google.common.testing.GcFinalization;
 import com.google.devtools.build.lib.actions.Artifact.ArchivedTreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.ArtifactSerializationContext;
+import com.google.devtools.build.lib.actions.Artifact.ConstantMetadataArtifact;
 import com.google.devtools.build.lib.actions.Artifact.DerivedArtifact;
+import com.google.devtools.build.lib.actions.Artifact.FilesetArtifact;
+import com.google.devtools.build.lib.actions.Artifact.RunfilesArtifact;
 import com.google.devtools.build.lib.actions.Artifact.SourceArtifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifactType;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
+import com.google.devtools.build.lib.actions.Artifact.UnresolvedSymlinkArtifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.actions.util.LabelArtifactOwner;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
-import com.google.devtools.build.lib.compress.CompressionService;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.rules.cpp.CppFileTypes;
 import com.google.devtools.build.lib.rules.java.JavaSemantics;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
@@ -71,7 +72,6 @@ import org.junit.runner.RunWith;
 @RunWith(TestParameterInjector.class)
 public final class ArtifactTest {
 
-  private static final CompressionService COMPRESSION_SERVICE = new CompressionServiceImpl();
 
   private final Scratch scratch = new Scratch();
   private Path execDir;
@@ -254,7 +254,7 @@ public final class ArtifactTest {
             ActionsTestUtil.NULL_ARTIFACT_OWNER);
     anotherArtifact.setGeneratingActionKey(ActionsTestUtil.NULL_ACTION_LOOKUP_DATA);
 
-    SpecialArtifact tree =
+    TreeArtifact tree =
         ActionsTestUtil.createTreeArtifactWithGeneratingAction(
             rootDir, rootDir.getExecPath().getRelative("tree"));
     TreeFileArtifact treeChild = TreeFileArtifact.createTreeOutput(tree, "child");
@@ -263,7 +263,7 @@ public final class ArtifactTest {
         ArchivedTreeArtifact.createWithCustomDerivedTreeRoot(
             tree, PathFragment.create("custom"), PathFragment.create("archived.zip"));
 
-    SpecialArtifact templateExpansionTree =
+    TreeArtifact templateExpansionTree =
         ActionsTestUtil.createTreeArtifactWithGeneratingAction(
             rootDir, rootDir.getExecPath().getRelative("template"));
     TreeFileArtifact expansionOutput =
@@ -273,13 +273,34 @@ public final class ArtifactTest {
             ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER);
     expansionOutput.setGeneratingActionKey(
         ActionLookupData.create(ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER, 0));
-    SpecialArtifact expansionSubdir =
-        SpecialArtifact.createSubTreeArtifact(
-            templateExpansionTree,
-            PathFragment.create("subdir"),
-            ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER);
-    expansionSubdir.setGeneratingActionKey(
-        ActionLookupData.create(ActionsTestUtil.NULL_TEMPLATE_EXPANSION_ARTIFACT_OWNER, 1));
+
+    FilesetArtifact fileset =
+        FilesetArtifact.create(
+            rootDir,
+            rootDir.getExecPath().getRelative("fileset"),
+            ActionsTestUtil.NULL_ARTIFACT_OWNER);
+    fileset.setGeneratingActionKey(ActionsTestUtil.NULL_ACTION_LOOKUP_DATA);
+
+    RunfilesArtifact runfiles =
+        RunfilesArtifact.create(
+            rootDir,
+            rootDir.getExecPath().getRelative("runfiles"),
+            ActionsTestUtil.NULL_ARTIFACT_OWNER);
+    runfiles.setGeneratingActionKey(ActionsTestUtil.NULL_ACTION_LOOKUP_DATA);
+
+    UnresolvedSymlinkArtifact symlink =
+        UnresolvedSymlinkArtifact.create(
+            rootDir,
+            rootDir.getExecPath().getRelative("symlink"),
+            ActionsTestUtil.NULL_ARTIFACT_OWNER);
+    symlink.setGeneratingActionKey(ActionsTestUtil.NULL_ACTION_LOOKUP_DATA);
+
+    ConstantMetadataArtifact constantMetadata =
+        ConstantMetadataArtifact.create(
+            rootDir,
+            rootDir.getExecPath().getRelative("stamp"),
+            ActionsTestUtil.NULL_ARTIFACT_OWNER);
+    constantMetadata.setGeneratingActionKey(ActionsTestUtil.NULL_ACTION_LOOKUP_DATA);
 
     SerializationTester tester =
         new SerializationTester(
@@ -290,7 +311,10 @@ public final class ArtifactTest {
                 archivedTree,
                 customArchivedTree,
                 expansionOutput,
-                expansionSubdir)
+                fileset,
+                runfiles,
+                symlink,
+                constantMetadata)
             .addDependency(FileSystem.class, scratch.getFileSystem())
             .addDependency(
                 RootCodecDependencies.class, new RootCodecDependencies(anotherRoot.getRoot()))
@@ -346,20 +370,16 @@ public final class ArtifactTest {
       deserialized1 =
           (SourceArtifact)
               objectCodecs.deserializeMemoizedAndBlocking(
-                  COMPRESSION_SERVICE,
                   fingerprintValueService,
                   objectCodecs
-                      .serializeMemoizedAndBlocking(
-                          COMPRESSION_SERVICE, fingerprintValueService, sourceArtifact)
+                      .serializeMemoizedAndBlocking(fingerprintValueService, sourceArtifact)
                       .getObject());
       deserialized2 =
           (SourceArtifact)
               objectCodecs.deserializeMemoizedAndBlocking(
-                  COMPRESSION_SERVICE,
                   fingerprintValueService,
                   objectCodecs
-                      .serializeMemoizedAndBlocking(
-                          COMPRESSION_SERVICE, fingerprintValueService, sourceArtifact)
+                      .serializeMemoizedAndBlocking(fingerprintValueService, sourceArtifact)
                       .getObject());
     } else {
       deserialized1 =
@@ -376,11 +396,10 @@ public final class ArtifactTest {
       deserialized =
           (Artifact)
               objectCodecs.deserializeMemoizedAndBlocking(
-                  COMPRESSION_SERVICE,
                   fingerprintValueService,
                   objectCodecs
                       .serializeMemoizedAndBlocking(
-                          COMPRESSION_SERVICE, fingerprintValueService, sourceArtifactFromFactory)
+                          fingerprintValueService, sourceArtifactFromFactory)
                       .getObject());
     } else {
       deserialized =
@@ -538,7 +557,7 @@ public final class ArtifactTest {
   public void archivedTreeArtifact_create_returnsArtifactInArchivedRoot() {
     ArtifactRoot root =
         ArtifactRoot.asDerivedRoot(execDir, RootType.OUTPUT, "blaze-out", "fastbuild");
-    SpecialArtifact tree = createTreeArtifact(root, "tree");
+    TreeArtifact tree = createTreeArtifact(root, "tree");
 
     ArchivedTreeArtifact archivedTreeArtifact = ArchivedTreeArtifact.createForTree(tree);
 
@@ -555,7 +574,7 @@ public final class ArtifactTest {
   public void archivedTreeArtifact_create_returnsArtifactWithGeneratingActionFromParent() {
     ActionLookupKey actionLookupKey = mock(ActionLookupKey.class);
     ActionLookupData actionLookupData = ActionLookupData.create(actionLookupKey, 0);
-    SpecialArtifact tree = createTreeArtifact(rootDir, "tree", actionLookupData);
+    TreeArtifact tree = createTreeArtifact(rootDir, "tree", actionLookupData);
 
     ArchivedTreeArtifact archivedTreeArtifact = ArchivedTreeArtifact.createForTree(tree);
 
@@ -569,7 +588,7 @@ public final class ArtifactTest {
   public void archivedTreeArtifact_createWithCustomDerivedTreeRoot_returnsArtifactWithCustomRoot() {
     ArtifactRoot root =
         ArtifactRoot.asDerivedRoot(execDir, RootType.OUTPUT, "blaze-out", "fastbuild");
-    SpecialArtifact tree = createTreeArtifact(root, "dir/tree");
+    TreeArtifact tree = createTreeArtifact(root, "dir/tree");
 
     ArchivedTreeArtifact archivedTreeArtifact =
         ArchivedTreeArtifact.createWithCustomDerivedTreeRoot(
@@ -723,18 +742,17 @@ public final class ArtifactTest {
         .test();
   }
 
-  private static SpecialArtifact createTreeArtifact(ArtifactRoot root, String relativePath) {
+  private static TreeArtifact createTreeArtifact(ArtifactRoot root, String relativePath) {
     return createTreeArtifact(root, relativePath, ActionsTestUtil.NULL_ACTION_LOOKUP_DATA);
   }
 
-  private static SpecialArtifact createTreeArtifact(
+  private static TreeArtifact createTreeArtifact(
       ArtifactRoot root, String relativePath, ActionLookupData actionLookupData) {
-    SpecialArtifact treeArtifact =
-        SpecialArtifact.create(
+    TreeArtifact treeArtifact =
+        TreeArtifact.create(
             root,
             root.getExecPath().getRelative(relativePath),
-            actionLookupData.getActionLookupKey(),
-            SpecialArtifactType.TREE);
+            actionLookupData.getActionLookupKey());
     treeArtifact.setGeneratingActionKey(actionLookupData);
     return treeArtifact;
   }

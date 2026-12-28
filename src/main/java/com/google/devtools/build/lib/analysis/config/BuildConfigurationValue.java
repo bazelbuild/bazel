@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.analysis.config;
 
+import static com.google.devtools.build.lib.analysis.constraints.ConstraintConstants.getOsFromConstraintsOrHost;
+
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
 import com.google.common.cache.CacheBuilder;
@@ -29,7 +31,9 @@ import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.BuildConfigurationEvent;
 import com.google.devtools.build.lib.actions.CommandLineLimits;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
-import com.google.devtools.build.lib.analysis.PlatformOptions;
+import com.google.devtools.build.lib.analysis.config.CoreOptions.IncludeConfigFragmentsEnum;
+import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
+import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent;
 import com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil;
@@ -41,6 +45,7 @@ import com.google.devtools.build.lib.concurrent.BlazeInterners;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.packages.BuiltinRestriction;
+import com.google.devtools.build.lib.packages.BuiltinRestriction.Allowlist;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import com.google.devtools.build.lib.starlarkbuildapi.BuildConfigurationApi;
@@ -52,6 +57,7 @@ import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.common.options.TriState;
 import java.io.PrintStream;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -92,14 +98,15 @@ public class BuildConfigurationValue
 
   /** Global state necessary to build a BuildConfiguration. */
   public interface GlobalStateProvider {
-    /** Computes the default shell environment for actions from the command line options. */
-    ActionEnvironment getActionEnvironment(BuildOptions options);
+    /**
+     * Computes the default shell environment for actions that execute on {@code executionOs} from
+     * the command line options.
+     */
+    ActionEnvironment getActionEnvironment(BuildOptions options, OS executionOs);
 
     FragmentRegistry getFragmentRegistry();
 
     ImmutableSet<String> getReservedActionMnemonics();
-
-    String getRunfilesPrefix();
   }
 
   private final OutputDirectories outputDirectories;
@@ -107,7 +114,6 @@ public class BuildConfigurationValue
   private final ImmutableSortedMap<Class<? extends Fragment>, Fragment> fragments;
 
   private final ImmutableMap<String, Class<? extends Fragment>> starlarkVisibleFragments;
-  private final String workspaceName;
   private final ImmutableSet<String> reservedActionMnemonics;
   private final CommandLineLimits commandLineLimits;
 
@@ -117,11 +123,19 @@ public class BuildConfigurationValue
    */
   private final ImmutableMap<String, String> globalMakeEnv;
 
+  /** The default action environment for each execution OS. */
+  private final ImmutableMap<OS, ActionEnvironment> actionEnvironments;
+
+  /** The default action environment for actions that execute on the host OS. */
   private final ActionEnvironment actionEnv;
+
   private final ActionEnvironment testEnv;
 
   private final BuildOptions buildOptions;
   private final CoreOptions options;
+
+  /** Details of this configuration's Starlark build settings, such as their scopes. */
+  private final StarlarkBuildSettingsDetailsValue starlarkFlagDetails;
 
   /** The cpu value based on the platform the configuration is built for. */
   private final String platformCpu;
@@ -134,6 +148,12 @@ public class BuildConfigurationValue
    */
   private final String mnemonic;
 
+  /**
+   * Whether {@link #mnemonic} depends on the baseline options rather than being a pure function of
+   * {@link #buildOptions}.
+   */
+  private final boolean mnemonicDependsOnBaseline;
+
   private final ImmutableMap<String, String> commandLineBuildVariables;
 
   /** Data for introspecting the options used by this configuration. */
@@ -143,6 +163,9 @@ public class BuildConfigurationValue
 
   @Nullable // lazily initialized
   private transient volatile BuildConfigurationEvent buildEvent;
+
+  @Nullable // lazily initialized
+  private transient volatile BuildEventId buildEventId;
 
   /**
    * Validates the options for this BuildConfigurationValue. Issues warnings for the use of
@@ -163,6 +186,17 @@ public class BuildConfigurationValue
                     Joiner.on(", ").join(coreOptions.getAllowedCpuValues()))));
       }
     }
+    if (coreOptions.getTrimConfiguredTargets()
+        && coreOptions.getIncludeRequiredConfigFragmentsProvider()
+            != IncludeConfigFragmentsEnum.TRANSITIVE
+        && coreOptions.getIncludeRequiredConfigFragmentsProvider()
+            != IncludeConfigFragmentsEnum.TRANSITIVE_STARLARK_ONLY) {
+      reporter.handle(
+          Event.error(
+              "--trim_configured_targets requires"
+                  + " --include_config_fragments_provider=transitive or"
+                  + " --include_config_fragments_provider=transitive_starlark_only"));
+    }
 
     for (Fragment fragment : fragments.values()) {
       fragment.reportInvalidOptions(reporter, this.buildOptions);
@@ -181,14 +215,26 @@ public class BuildConfigurationValue
     }
     // Order doesn't matter here as ActionEnvironment sorts by key.
     Map<String, String> testEnv = new HashMap<>();
+    // Variables that are unset via --test_env==NAME are not only removed from the --test_env
+    // layer, but also from the default test environment set up by Bazel (e.g. HOME).
+    Set<String> unsetTestEnv = new HashSet<>();
     for (EnvVar envVar : buildOptions.get(TestOptions.class).getTestEnvironment()) {
       switch (envVar) {
-        case EnvVar.Set(String name, String value) -> testEnv.put(name, value);
-        case EnvVar.Inherit(String name) -> testEnv.put(name, null);
-        case EnvVar.Unset(String name) -> testEnv.remove(name);
+        case EnvVar.Set(String name, String value) -> {
+          testEnv.put(name, value);
+          unsetTestEnv.remove(name);
+        }
+        case EnvVar.Inherit(String name) -> {
+          testEnv.put(name, null);
+          unsetTestEnv.remove(name);
+        }
+        case EnvVar.Unset(String name) -> {
+          testEnv.remove(name);
+          unsetTestEnv.add(name);
+        }
       }
     }
-    return ActionEnvironment.split(testEnv);
+    return ActionEnvironment.split(testEnv, unsetTestEnv);
   }
 
   // Only BuildConfigurationFunction should instantiate this.
@@ -196,6 +242,7 @@ public class BuildConfigurationValue
       BuildOptions buildOptions,
       @Nullable BuildOptions baselineOptions,
       String platformCpu,
+      StarlarkBuildSettingsDetailsValue starlarkFlagDetails,
       // Arguments below this are server-global.
       BlazeDirectories directories,
       GlobalStateProvider globalProvider,
@@ -209,18 +256,19 @@ public class BuildConfigurationValue
     ImmutableSortedMap<Class<? extends Fragment>, Fragment> fragments =
         getConfigurationFragments(buildOptions, fragmentClasses, fragmentFactory);
 
-    String mnemonic =
-        OutputPathMnemonicComputer.computeMnemonic(buildOptions, baselineOptions, fragments);
+    OutputPathMnemonicComputer.Result mnemonic =
+        OutputPathMnemonicComputer.computeMnemonic(buildOptions, baselineOptions);
 
     return new BuildConfigurationValue(
         buildOptions,
-        mnemonic,
+        mnemonic.mnemonic(),
+        mnemonic.dependsOnBaseline(),
         platformCpu,
-        globalProvider.getRunfilesPrefix(),
+        starlarkFlagDetails,
         directories,
         fragments,
         globalProvider.getReservedActionMnemonics(),
-        globalProvider.getActionEnvironment(buildOptions));
+        computeActionEnvironments(buildOptions, globalProvider));
   }
 
   // TODO(blaze-configurability-team): Ideally tests use the above create; however,
@@ -246,12 +294,23 @@ public class BuildConfigurationValue
     return new BuildConfigurationValue(
         buildOptions,
         mnemonic,
+        // The mnemonic passed to createForTesting is taken at face value.
+        /* mnemonicDependsOnBaseline= */ false,
         "",
-        globalProvider.getRunfilesPrefix(),
+        StarlarkBuildSettingsDetailsValue.EMPTY,
         directories,
         fragments,
         globalProvider.getReservedActionMnemonics(),
-        globalProvider.getActionEnvironment(buildOptions));
+        computeActionEnvironments(buildOptions, globalProvider));
+  }
+
+  private static ImmutableMap<OS, ActionEnvironment> computeActionEnvironments(
+      BuildOptions buildOptions, GlobalStateProvider globalProvider) {
+    ImmutableMap.Builder<OS, ActionEnvironment> result = ImmutableMap.builder();
+    for (OS os : OS.values()) {
+      result.put(os, globalProvider.getActionEnvironment(buildOptions, os));
+    }
+    return result.buildOrThrow();
   }
 
   private static ImmutableSortedMap<Class<? extends Fragment>, Fragment> getConfigurationFragments(
@@ -272,24 +331,24 @@ public class BuildConfigurationValue
   BuildConfigurationValue(
       BuildOptions buildOptions,
       String mnemonic,
+      boolean mnemonicDependsOnBaseline,
       String platformCpu,
+      StarlarkBuildSettingsDetailsValue starlarkFlagDetails,
       // Arguments below this are either server-global and constant or completely dependent values.
-      String workspaceName,
       BlazeDirectories directories,
       ImmutableMap<Class<? extends Fragment>, Fragment> fragments,
       ImmutableSet<String> reservedActionMnemonics,
-      ActionEnvironment actionEnvironment) {
+      ImmutableMap<OS, ActionEnvironment> actionEnvironments) {
     this.fragments =
         fragmentsInterner.intern(
             ImmutableSortedMap.copyOf(fragments, FragmentClassSet.LEXICAL_FRAGMENT_SORTER));
     this.starlarkVisibleFragments = buildIndexOfStarlarkVisibleFragments();
     this.buildOptions = buildOptions;
+    this.starlarkFlagDetails = starlarkFlagDetails;
     this.mnemonic = mnemonic;
+    this.mnemonicDependsOnBaseline = mnemonicDependsOnBaseline;
     this.options = buildOptions.get(CoreOptions.class);
-    this.outputDirectories =
-        new OutputDirectories(
-            directories, options, buildOptions.get(PlatformOptions.class), mnemonic, workspaceName);
-    this.workspaceName = workspaceName;
+    this.outputDirectories = new OutputDirectories(directories, options, mnemonic);
 
     // We can't use an ImmutableMap.Builder here; we need the ability to add entries with keys that
     // are already in the map so that the same define can be specified on the command line twice,
@@ -297,7 +356,8 @@ public class BuildConfigurationValue
     commandLineBuildVariables =
         ImmutableMap.copyOf(options.getNormalizedCommandLineBuildVariables());
 
-    this.actionEnv = actionEnvironment;
+    this.actionEnvironments = actionEnvironments;
+    this.actionEnv = actionEnvironments.get(OS.getCurrent());
     this.testEnv = setupTestEnvironment();
     this.buildOptionDetails =
         BuildOptionDetails.forOptions(
@@ -331,15 +391,22 @@ public class BuildConfigurationValue
     if (!(other instanceof BuildConfigurationValue otherVal)) {
       return false;
     }
-    // Only considering arguments that are non-dependent and non-server-global.
+    // Only considering arguments that are non-dependent and non-server-global, plus the Starlark
+    // flag details. hashCode skips the latter since hashing them is expensive.
     return this.buildOptions.equals(otherVal.buildOptions)
-        && this.workspaceName.equals(otherVal.workspaceName)
-        && this.mnemonic.equals(otherVal.mnemonic);
+        && this.mnemonic.equals(otherVal.mnemonic)
+        && Objects.equals(this.platformCpu, otherVal.platformCpu)
+        && this.starlarkFlagDetails.equals(otherVal.starlarkFlagDetails);
+  }
+
+  /** Returns the details of this configuration's Starlark build settings. */
+  public StarlarkBuildSettingsDetailsValue starlarkFlagDetails() {
+    return starlarkFlagDetails;
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(buildOptions, workspaceName, mnemonic);
+    return Objects.hash(buildOptions, mnemonic, platformCpu);
   }
 
   private ImmutableMap<String, Class<? extends Fragment>> buildIndexOfStarlarkVisibleFragments() {
@@ -464,13 +531,24 @@ public class BuildConfigurationValue
     return outputDirectories.getHostPathSeparator();
   }
 
-  public String getWorkspaceName() {
-    return workspaceName;
-  }
-
   @Override
   public String getMnemonic() {
     return outputDirectories.getMnemonic();
+  }
+
+  /**
+   * Returns whether {@link #getMnemonic} depends on the baseline options used to construct this
+   * configuration, as opposed to being a pure function of {@link #getOptions}.
+   *
+   * <p>When false, two configurations with equal {@link BuildOptions} (built by the same Blaze
+   * release) are guaranteed to have equal mnemonics and thus equal output directories, so {@link
+   * BuildConfigurationKey} suffices to identify the output directory. When true, the mnemonic
+   * contains a segment (such as the starlark transition hash, {@code ST-<hash>}) whose presence or
+   * value varies with the baseline, and callers that need to distinguish output directories must
+   * additionally incorporate {@link #getMnemonic}.
+   */
+  public boolean mnemonicDependsOnBaseline() {
+    return mnemonicDependsOnBaseline;
   }
 
   /** Returns whether to use automatic exec groups. */
@@ -495,12 +573,26 @@ public class BuildConfigurationValue
 
   @Override
   public void debugPrint(PrintStream out) {
-    out.printf("BuildConfigurationValue: %s\n", this.checksum());
     out.printf("  %s\n", this.options);
   }
 
-  public ActionEnvironment getActionEnvironment() {
+  /**
+   * Returns the default environment for actions that execute on the host OS.
+   *
+   * <p>Prefer {@link #getActionEnvironment(PlatformInfo)} when the action's execution platform is
+   * known.
+   */
+  public ActionEnvironment getHostActionEnvironment() {
     return actionEnv;
+  }
+
+  /**
+   * Returns the default environment for actions that execute on {@code executionPlatform}.
+   *
+   * <p>Falls back to the host OS's environment if the platform is null or has no OS constraint.
+   */
+  public ActionEnvironment getActionEnvironment(@Nullable PlatformInfo executionPlatform) {
+    return actionEnvironments.get(getOsFromConstraintsOrHost(executionPlatform));
   }
 
   /**
@@ -617,9 +709,22 @@ public class BuildConfigurationValue
     return options.getStampBinaries();
   }
 
+  /**
+   * Allowlist for {@link #stampBinariesForStarlark}: a superset of the default allowlist.
+   *
+   * <p>Note that calling {@link #stampBinariesForStarlark} does not entail a dependency on {@link
+   * com.google.devtools.build.lib.skyframe.PrecomputedValue#STAMP_SETTING_MARKER}, so callers must
+   * be well-behaved (i.e., they should use the return value only to decide whether to add stamp
+   * file inputs, not to diverge other behavior). Consult the owners of b/419546090 prior to adding
+   * to this allowlist.
+   */
+  private static final Allowlist STAMP_BINARIES_ALLOWLIST =
+      Allowlist.defaultPlus(
+          BuiltinRestriction.mainRepoAllowlistEntry("tools/build_defs/gcl/internal"));
+
   @Override
   public boolean stampBinariesForStarlark(StarlarkThread thread) throws EvalException {
-    BuiltinRestriction.failIfCalledOutsideDefaultAllowlist(thread);
+    BuiltinRestriction.failIfCalledOutsideAllowlist(thread, STAMP_BINARIES_ALLOWLIST);
     return stampBinaries();
   }
 
@@ -668,6 +773,11 @@ public class BuildConfigurationValue
   @Override
   public CommandLineLimits getCommandLineLimits() {
     return commandLineLimits;
+  }
+
+  @Override
+  public CoreOptions.OutputPathsMode getOutputPathsMode() {
+    return options.getOutputPathsMode();
   }
 
   @Override
@@ -910,7 +1020,14 @@ public class BuildConfigurationValue
   }
 
   public BuildEventId getEventId() {
-    return BuildEventIdUtil.configurationId(checksum());
+    if (buildEventId == null) {
+      synchronized (this) {
+        if (buildEventId == null) {
+          buildEventId = BuildEventIdUtil.configurationId(checksum());
+        }
+      }
+    }
+    return buildEventId;
   }
 
   @Override

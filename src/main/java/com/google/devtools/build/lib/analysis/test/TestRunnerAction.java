@@ -43,10 +43,12 @@ import com.google.devtools.build.lib.actions.EnvironmentalExecException;
 import com.google.devtools.build.lib.actions.ExecException;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.NotifyOnActionCacheHit;
+import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.SpawnExecutedEvent;
 import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.TestExecException;
 import com.google.devtools.build.lib.analysis.FilesToRunProvider;
+import com.google.devtools.build.lib.analysis.actions.PathMappers;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.RunUnder;
 import com.google.devtools.build.lib.analysis.test.TestActionContext.AttemptGroup;
@@ -57,7 +59,10 @@ import com.google.devtools.build.lib.analysis.test.TestActionContext.TestRunnerS
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions.CancelConcurrentTests;
 import com.google.devtools.build.lib.buildeventstream.TestFileNameConstants;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.server.FailureDetails.Execution.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
@@ -108,6 +113,8 @@ public class TestRunnerAction extends AbstractAction
 
   private static final String GUID = "cc41f9d0-47a6-11e7-8726-eb6ce83a8cc8";
   public static final String MNEMONIC = "TestRunner";
+  public static final String TEST_XML_GENERATION_MNEMONIC = "TestXmlGeneration";
+  public static final String TEST_COVERAGE_POST_PROCESSING_MNEMONIC = "TestCoveragePostProcessing";
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
@@ -145,7 +152,6 @@ public class TestRunnerAction extends AbstractAction
   private final TestTargetExecutionSettings executionSettings;
   private final int shardNum;
   private final int runNumber;
-  private final String workspaceName;
 
   /**
    * Cached test result status used to minimize disk accesses. This field is set when test status is
@@ -169,6 +175,7 @@ public class TestRunnerAction extends AbstractAction
   private final CancelConcurrentTests cancelConcurrentTests;
 
   private final boolean splitCoveragePostProcessing;
+  private final boolean incompatibleSeparateTestSpawnMnemonics;
   private final NestedSet<Artifact> lcovMergerFilesToRun;
 
   /**
@@ -216,10 +223,10 @@ public class TestRunnerAction extends AbstractAction
       int shardNum,
       int runNumber,
       BuildConfigurationValue configuration,
-      String workspaceName,
       @Nullable PathFragment shExecutable,
       CancelConcurrentTests cancelConcurrentTests,
       boolean splitCoveragePostProcessing,
+      boolean incompatibleSeparateTestSpawnMnemonics,
       NestedSet<Artifact> lcovMergerFilesToRun,
       @Nullable String unrunnableReason) {
     super(
@@ -273,17 +280,17 @@ public class TestRunnerAction extends AbstractAction
     this.undeclaredOutputsAnnotationsPbPath =
         undeclaredOutputsAnnotationsDir.getChild("ANNOTATIONS.pb");
     this.testInfrastructureFailure = baseDir.getChild("test.infrastructure_failure");
-    this.workspaceName = workspaceName;
 
     this.coverageEnv = coverageEnv;
     this.extraTestEnv = extraTestEnv;
     this.requiredClientEnvVariables =
         LazySetConcatenation.from(
-            configuration.getActionEnvironment().getInheritedEnv(),
+            getEnvironment().getInheritedEnv(),
             configuration.getTestActionEnvironment().getInheritedEnv(),
             this.extraTestEnv.getInheritedEnv());
     this.cancelConcurrentTests = cancelConcurrentTests;
     this.splitCoveragePostProcessing = splitCoveragePostProcessing;
+    this.incompatibleSeparateTestSpawnMnemonics = incompatibleSeparateTestSpawnMnemonics;
     this.lcovMergerFilesToRun = lcovMergerFilesToRun;
     this.unrunnableReason = unrunnableReason;
 
@@ -352,7 +359,7 @@ public class TestRunnerAction extends AbstractAction
 
   @Override
   public final ActionEnvironment getEnvironment() {
-    return configuration.getActionEnvironment();
+    return configuration.getActionEnvironment(getOwner().getExecutionPlatform());
   }
 
   public BuildConfigurationValue getConfiguration() {
@@ -365,6 +372,11 @@ public class TestRunnerAction extends AbstractAction
 
   public boolean getSplitCoveragePostProcessing() {
     return splitCoveragePostProcessing;
+  }
+
+  /** Returns whether derived test spawns use mnemonics distinct from TestRunner. */
+  public boolean usesSeparateSpawnMnemonics() {
+    return incompatibleSeparateTestSpawnMnemonics;
   }
 
   public NestedSet<Artifact> getLcovMergerFilesToRun() {
@@ -528,7 +540,7 @@ public class TestRunnerAction extends AbstractAction
     extraTestEnv.addTo(fp);
     // TODO(ulfjack): It might be better for performance to hash the action and test envs in config,
     // and only add a hash here.
-    configuration.getActionEnvironment().addTo(fp);
+    getEnvironment().addTo(fp);
     configuration.getTestActionEnvironment().addTo(fp);
     // The 'requiredClientEnvVariables' are handled by Skyframe and don't need to be added here.
     fp.addString(testProperties.getSize().toString());
@@ -544,6 +556,13 @@ public class TestRunnerAction extends AbstractAction
     fp.addBoolean(testConfiguration.getZipUndeclaredTestOutputs());
     fp.addStringMap(getExecutionInfo());
     fp.addNullableString(unrunnableReason);
+    PathMappers.addToFingerprint(
+        getMnemonic(),
+        getExecutionInfo(),
+        NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+        actionKeyContext,
+        PathMappers.getOutputPathsMode(configuration),
+        fp);
   }
 
   /**
@@ -737,13 +756,17 @@ public class TestRunnerAction extends AbstractAction
   }
 
   public void setupEnvVariables(Map<String, String> env) {
+    setupEnvVariables(env, PathMapper.NOOP);
+  }
+
+  public void setupEnvVariables(Map<String, String> env, PathMapper pathMapper) {
     // Allow --test_env and rules to overwite these values
     coverageEnv.forEach(env::putIfAbsent);
 
     env.put("TEST_TARGET", Label.print(getOwner().getLabel()));
     env.put("TEST_SIZE", getTestProperties().getSize().toString());
     env.put("TEST_TIMEOUT", Long.toString(getTimeout().toSeconds()));
-    env.put("TEST_WORKSPACE", getRunfilesPrefix());
+    env.put("TEST_WORKSPACE", LabelConstants.MAIN_REPO_DIR_NAME);
     env.put(
         "TEST_BINARY",
         getExecutionSettings()
@@ -774,33 +797,42 @@ public class TestRunnerAction extends AbstractAction
       env.put("TESTBRIDGE_TEST_RUNNER_FAIL_FAST", "1");
     }
 
-    env.put("TEST_WARNINGS_OUTPUT_FILE", getTestWarningsPath().getPathString());
-    env.put("TEST_UNUSED_RUNFILES_LOG_FILE", getUnusedRunfilesLogPath().getPathString());
+    env.put("TEST_WARNINGS_OUTPUT_FILE", pathMapper.map(getTestWarningsPath()).getPathString());
+    env.put(
+        "TEST_UNUSED_RUNFILES_LOG_FILE",
+        pathMapper.map(getUnusedRunfilesLogPath()).getPathString());
 
-    env.put("TEST_LOGSPLITTER_OUTPUT_FILE", getSplitLogsPath().getPathString());
+    env.put("TEST_LOGSPLITTER_OUTPUT_FILE", pathMapper.map(getSplitLogsPath()).getPathString());
 
     if (testConfiguration.getZipUndeclaredTestOutputs()) {
-      env.put("TEST_UNDECLARED_OUTPUTS_ZIP", getUndeclaredOutputsZipPath().getPathString());
+      env.put(
+          "TEST_UNDECLARED_OUTPUTS_ZIP",
+          pathMapper.map(getUndeclaredOutputsZipPath()).getPathString());
     }
 
-    env.put("TEST_UNDECLARED_OUTPUTS_DIR", undeclaredOutputsDir.getExecPathString());
-    env.put("TEST_UNDECLARED_OUTPUTS_MANIFEST", getUndeclaredOutputsManifestPath().getPathString());
+    env.put(
+        "TEST_UNDECLARED_OUTPUTS_DIR", pathMapper.getMappedExecPathString(undeclaredOutputsDir));
+    env.put(
+        "TEST_UNDECLARED_OUTPUTS_MANIFEST",
+        pathMapper.map(getUndeclaredOutputsManifestPath()).getPathString());
     env.put(
         "TEST_UNDECLARED_OUTPUTS_ANNOTATIONS",
-        getUndeclaredOutputsAnnotationsPath().getPathString());
+        pathMapper.map(getUndeclaredOutputsAnnotationsPath()).getPathString());
     env.put(
         "TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR",
-        getUndeclaredOutputsAnnotationsDir().getPathString());
+        pathMapper.map(getUndeclaredOutputsAnnotationsDir()).getPathString());
 
-    env.put("TEST_PREMATURE_EXIT_FILE", getExitSafeFile().getPathString());
-    env.put("TEST_INFRASTRUCTURE_FAILURE_FILE", getInfrastructureFailureFile().getPathString());
+    env.put("TEST_PREMATURE_EXIT_FILE", pathMapper.map(getExitSafeFile()).getPathString());
+    env.put(
+        "TEST_INFRASTRUCTURE_FAILURE_FILE",
+        pathMapper.map(getInfrastructureFailureFile()).getPathString());
 
     if (isSharded()) {
       env.put("TEST_SHARD_INDEX", Integer.toString(getShardNum()));
       env.put("TEST_TOTAL_SHARDS", Integer.toString(getExecutionSettings().getTotalShards()));
-      env.put("TEST_SHARD_STATUS_FILE", getTestShard().getPathString());
+      env.put("TEST_SHARD_STATUS_FILE", pathMapper.map(getTestShard()).getPathString());
     }
-    env.put("XML_OUTPUT_FILE", testXml.getExecPathString());
+    env.put("XML_OUTPUT_FILE", pathMapper.getMappedExecPathString(testXml));
 
     if (!configuration.runfilesEnabled()) {
       // If runfiles are disabled, tell remote-runtest.sh/local-runtest.sh about that.
@@ -812,9 +844,9 @@ public class TestRunnerAction extends AbstractAction
       // TODO(ulfjack): Find a way to avoid setting this variable.
       env.put("RUNTEST_PRESERVE_CWD", "1");
 
-      env.put("COVERAGE_MANIFEST", getCoverageManifest().getExecPathString());
-      env.put("COVERAGE_DIR", getCoverageDirectory().getPathString());
-      env.put("COVERAGE_OUTPUT_FILE", getCoverageData().getExecPathString());
+      env.put("COVERAGE_MANIFEST", pathMapper.getMappedExecPathString(getCoverageManifest()));
+      env.put("COVERAGE_DIR", pathMapper.map(getCoverageDirectory()).getPathString());
+      env.put("COVERAGE_OUTPUT_FILE", pathMapper.getMappedExecPathString(getCoverageData()));
       env.put("SPLIT_COVERAGE_POST_PROCESSING", splitCoveragePostProcessing ? "1" : "0");
       env.put("IS_COVERAGE_SPAWN", "0");
     }
@@ -1007,11 +1039,6 @@ public class TestRunnerAction extends AbstractAction
     return runNumber;
   }
 
-  /** Returns the workspace name. */
-  public String getRunfilesPrefix() {
-    return workspaceName;
-  }
-
   @Override
   public ActionResult execute(ActionExecutionContext actionExecutionContext)
       throws ActionExecutionException, InterruptedException {
@@ -1121,7 +1148,7 @@ public class TestRunnerAction extends AbstractAction
 
   @Override
   public List<String> getArguments() throws CommandLineExpansionException, InterruptedException {
-    return TestStrategy.expandedArgsFromAction(this);
+    return TestStrategy.expandedArgsFromAction(this, PathMapper.NOOP);
   }
 
   @Override

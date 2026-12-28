@@ -34,12 +34,6 @@ public class CppFileTypesTest {
   }
 
   @Test
-  public void testRlib() {
-    assertThat(CppFileTypes.RUST_RLIB.matches("foo.a")).isFalse();
-    assertThat(CppFileTypes.RUST_RLIB.matches("foo.rlib")).isTrue();
-  }
-
-  @Test
   public void testVersionedSharedLibraries() {
     assertThat(CppFileTypes.SHARED_LIBRARY.matches("somelibrary.so")).isTrue();
     assertThat(CppFileTypes.VERSIONED_SHARED_LIBRARY.matches("somelibrary.so.2")).isTrue();
@@ -68,14 +62,6 @@ public class CppFileTypesTest {
     assertThat(CppFileTypes.ASSEMBLER.matches("foo.asm")).isTrue();
     assertThat(CppFileTypes.ASSEMBLER.matches("foo.pic.s")).isFalse();
     assertThat(CppFileTypes.ASSEMBLER.matches("foo.S")).isFalse();
-  }
-
-  @Test
-  public void testNoExtensionLibraries() {
-    assertThat(Link.SHARED_LIBRARY_FILETYPES.matches("someframework")).isTrue();
-    assertThat(Link.ONLY_SHARED_LIBRARY_FILETYPES.matches("someframework")).isTrue();
-    assertThat(Link.ARCHIVE_LIBRARY_FILETYPES.matches("someframework")).isTrue();
-    assertThat(Link.ARCHIVE_FILETYPES.matches("someframework")).isTrue();
   }
 
   @Test

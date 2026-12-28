@@ -41,10 +41,14 @@ public final class FutureCommandResult {
    * Returns the result of command execution. If the process is not finished yet (as reported by
    * {@link #isDone()}, the call will block until that process terminates.
    *
+   * <p>If {@link #killSubprocessOnInterrupt} is false and the thread is interrupted, this waits for
+   * the subprocess and its output streams to complete and returns with the interrupt flag
+   * preserved.
+   *
    * @return non-null result of command execution
    * @throws AbnormalTerminationException if command execution failed
    * @throws InterruptedException if {@link #killSubprocessOnInterrupt} is true and thread is
-   *     interrupted before subprocess completes.
+   *     interrupted before or as the subprocess exits.
    */
   public CommandResult get() throws AbnormalTerminationException, InterruptedException {
     TerminationStatus status;
@@ -56,12 +60,7 @@ public final class FutureCommandResult {
       throw e;
     }
     try {
-      if (Thread.currentThread().isInterrupted()) {
-        // Can be interrupted if killSubprocessOnInterrupt is false, or interrupt raced with us.
-        outErrConsumers.cancel();
-      } else {
-        outErrConsumers.waitForCompletion();
-      }
+      outErrConsumers.waitForCompletion();
     } catch (IOException ioe) {
       CommandResult noOutputResult =
           CommandResult.builder()
@@ -115,7 +114,11 @@ public final class FutureCommandResult {
           }
         }
       }
-      if (wasInterrupted && killSubprocessOnInterrupt) {
+      // Subprocess.waitFor() can return without throwing if the subprocess already exited while the
+      // thread was interrupted. Keep killSubprocessOnInterrupt first so CONTINUE mode preserves the
+      // interrupt flag, and check Thread.interrupted() before wasInterrupted so any second
+      // interrupt arriving during post-destroy waiting is also cleared.
+      if (killSubprocessOnInterrupt && (Thread.interrupted() || wasInterrupted)) {
         // Don't need to do any clean-up in finally block below.
         wasInterrupted = false;
         throw new InterruptedException();

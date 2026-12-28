@@ -70,6 +70,7 @@ public class ResolverTest {
   @Test
   public void testAssignmentNotValidLValue() throws Exception {
     assertInvalid("cannot assign to '\"a\"'", "'a' = 1");
+    assertInvalid("cannot assign to '...'", "... = 1");
   }
 
   @Test
@@ -89,9 +90,28 @@ public class ResolverTest {
   @Test
   public void testLoadAfterStatement() throws Exception {
     options.requireLoadStatementsFirst(true);
-    List<SyntaxError> errors = getResolutionErrors("a = 5", "load(':b.bzl', 'c')");
-    assertContainsError(errors, ":2:1: load statements must appear before any other statement");
-    assertContainsError(errors, ":1:1: \tfirst non-load statement appears here");
+    List<SyntaxError> errors =
+        getResolutionErrors(
+            "a = 5", //
+            "load(':b.bzl', 'c')",
+            "load(':d.bzl', 'e')");
+    assertContainsError(
+        errors,
+        ":2:1: load statements must appear before any other statement (first non-load statement at"
+            + " line 1)");
+    assertThat(errors).hasSize(1);
+
+    errors =
+        getResolutionErrors(
+            "\"\"\"docstring\"\"\"", //
+            "load(':a.bzl', 'a')",
+            "b = 5",
+            "load(':c.bzl', 'c')");
+    assertContainsError(
+        errors,
+        ":4:1: load statements must appear before any other statement (first non-load statement at"
+            + " line 3)");
+    assertThat(errors).hasSize(1);
   }
 
   @Test
@@ -615,6 +635,25 @@ public class ResolverTest {
   }
 
   @Test
+  public void testBindingScopeAndIndex_typeAlias_selfReferential() throws Exception {
+    options.allowTypeSyntax(true);
+    options.resolveTypeSyntax(true);
+
+    // Self-referential type aliases resolve, although (for now) they will fail in type tagging.
+    checkBindings("type Tᴳ₀ = preᴾ₀ | preᴾ₀[Tᴳ₀]");
+    checkBindings("type Tᴳ₀[Uᴸ₀] = preᴾ₀ | preᴾ₀[Tᴳ₀[Uᴸ₀]]");
+
+    // The following are dumb and need to stay illegal, but they also resolve.
+    checkBindings("type Tᴳ₀ = Tᴳ₀");
+    checkBindings(
+        """
+        type Tᴳ₀ = Uᴳ₁
+        type Uᴳ₁ = Tᴳ₀
+        """);
+    checkBindings("type Tᴳ₀ = preᴾ₀[Tᴳ₀]");
+  }
+
+  @Test
   public void testBindingScopeAndIndex_cast() throws Exception {
     options.allowTypeSyntax(true);
     options.resolveTypeSyntax(true);
@@ -637,9 +676,12 @@ public class ResolverTest {
         yᴳ₂ : pre   = 1
         """);
 
+    // The LHS of a type alias statement is still bound so it can be exported and loaded, while its
+    // type parameters, RHS, and type-position uses remain unresolved.
     checkBindings(
         """
-        type T   = S  #
+        type Tᴳ₀ = S  #
+        type Pᴳ₁[U  ] = S  #
         cast(T  , preᴾ₀)
         """);
   }

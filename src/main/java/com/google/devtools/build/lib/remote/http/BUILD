@@ -14,10 +14,6 @@ filegroup(
 java_library(
     name = "http",
     srcs = glob(["*.java"]),
-    runtime_deps = [
-        # This is required for client TLS.
-        "//third_party/java/netty_tcnative",
-    ],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/analysis:blaze_version_info",
         "//src/main/java/com/google/devtools/build/lib/authandtls",
@@ -28,6 +24,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/remote/util:digest_output_stream",
         "//src/main/java/com/google/devtools/build/lib/remote/util:digest_util",
         "//src/main/java/com/google/devtools/build/lib/remote/util:utils",
+        "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
         "//third_party/java/auth_kit",
         "//third_party/java/flogger",
         "//third_party/java/guava:base",

@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.profiler;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -23,7 +24,10 @@ import static org.mockito.Mockito.when;
 import com.google.common.io.ByteStreams;
 import com.google.devtools.build.lib.profiler.MemoryProfiler.MemoryProfileStableHeapParameters;
 import com.google.devtools.build.lib.profiler.MemoryProfiler.Sleeper;
+import com.google.devtools.build.lib.skymetal.SkymetalMemory;
+import com.google.devtools.build.lib.skymetal.TrackingAllocatorTestUtils;
 import com.google.devtools.common.options.OptionsParsingException;
+import java.io.ByteArrayOutputStream;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
 import java.time.Duration;
@@ -214,6 +218,113 @@ public class MemoryProfilerTest {
     profiler.start(ByteStreams.nullOutputStream());
     profiler.markPhase(ProfilePhase.FINISH);
     assertThat(awaitCalled.get()).isFalse();
+  }
+
+  @Test
+  public void markPhase_recordsRustHeapPerPhaseAndAtFinish() throws Exception {
+    MemoryProfiler profiler = MemoryProfiler.instance();
+    profiler.setStableMemoryParameters(
+        new MemoryProfileStableHeapParameters.Converter().convert("1,10"), FILLER_PATTERN);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    profiler.start(out);
+
+    long baseline = SkymetalMemory.getUsedBytes();
+    try (var initAlloc = TrackingAllocatorTestUtils.allocate(32_768)) {
+      profiler.markPhase(ProfilePhase.ANALYZE);
+      assertThat(profiler.getRustHeapUsedMemoryAtFinish()).isEqualTo(0L);
+
+      long expectedAfterInit = baseline + initAlloc.size();
+      try (var finishAlloc = TrackingAllocatorTestUtils.allocate(65_536)) {
+        profiler.markPhase(ProfilePhase.FINISH);
+
+        long expectedAtFinish = expectedAfterInit + finishAlloc.size();
+        assertThat(profiler.getRustHeapUsedMemoryAtFinish()).isEqualTo(expectedAtFinish);
+        assertThat(out.toString(UTF_8).lines().toList())
+            .containsAtLeast(
+                ProfilePhase.INIT.description + ":rust-heap:used:" + expectedAfterInit,
+                ProfilePhase.ANALYZE.description + ":rust-heap:used:" + expectedAtFinish)
+            .inOrder();
+      }
+    }
+
+    profiler.stop();
+    assertThat(profiler.getRustHeapUsedMemoryAtFinish()).isEqualTo(0L);
+  }
+
+  @Test
+  public void start_resetsRustHeapUsedMemoryAtFinish() throws Exception {
+    MemoryProfiler profiler = MemoryProfiler.instance();
+    profiler.setStableMemoryParameters(
+        new MemoryProfileStableHeapParameters.Converter().convert("1,10"), FILLER_PATTERN);
+    profiler.start(ByteStreams.nullOutputStream());
+
+    long baseline = SkymetalMemory.getUsedBytes();
+    try (var alloc = TrackingAllocatorTestUtils.allocate(65_536)) {
+      profiler.markPhase(ProfilePhase.FINISH);
+      assertThat(profiler.getRustHeapUsedMemoryAtFinish()).isEqualTo(baseline + alloc.size());
+    }
+
+    profiler.start(ByteStreams.nullOutputStream());
+    assertThat(profiler.getRustHeapUsedMemoryAtFinish()).isEqualTo(0L);
+  }
+
+  @Test
+  public void prepareBeanAndGetLocalMinUsage_usesPostGcHeapSamplerWithoutExtraGc()
+      throws Exception {
+    MemoryProfiler profiler = MemoryProfiler.instance();
+    profiler.setStableMemoryParameters(
+        new MemoryProfileStableHeapParameters.Converter().convert("3,5"), FILLER_PATTERN);
+    profiler.start(ByteStreams.nullOutputStream());
+
+    MemoryMXBean bean = Mockito.mock(MemoryMXBean.class);
+    // Deliberately make raw MemoryMXBean used bytes disagree with same-GC filler-adjusted bytes:
+    // cycle 0: raw=100, adj=90; cycle 1: raw=150, adj=70 (true min); cycle 2: raw=110, adj=80.
+    when(bean.getHeapMemoryUsage())
+        .thenReturn(
+            new MemoryUsage(10, 100, 200, 300),
+            new MemoryUsage(10, 150, 200, 300),
+            new MemoryUsage(10, 110, 200, 300));
+    MemoryUsage expectedNonHeap = new MemoryUsage(2, 2, 2, 2);
+    when(bean.getNonHeapMemoryUsage())
+        .thenReturn(new MemoryUsage(1, 1, 1, 1), expectedNonHeap, new MemoryUsage(3, 3, 3, 3));
+
+    long[] usedSamples = {90L, 70L, 80L};
+    int[] calls = {0};
+    RecordingSleeper sleeper = new RecordingSleeper();
+
+    MemoryProfiler.HeapAndNonHeap result =
+        profiler.prepareBeanAndGetLocalMinUsage(
+            ProfilePhase.FINISH, bean, sleeper, () -> usedSamples[calls[0]++]);
+
+    assertThat(calls[0]).isEqualTo(3);
+    assertThat(result.heap().getUsed()).isEqualTo(70L);
+    assertThat(result.nonHeap()).isSameInstanceAs(expectedNonHeap);
+    verify(bean, times(0)).gc();
+    assertThat(sleeper.sleeps)
+        .containsExactly(Duration.ofSeconds(5), Duration.ofSeconds(5))
+        .inOrder();
+  }
+
+  @Test
+  public void prepareBeanAndGetLocalMinUsage_fallsBackToBeanGcWhenPostGcHeapSamplerFails()
+      throws Exception {
+    MemoryProfiler profiler = MemoryProfiler.instance();
+    profiler.setStableMemoryParameters(
+        new MemoryProfileStableHeapParameters.Converter().convert("2,1"), FILLER_PATTERN);
+    profiler.start(ByteStreams.nullOutputStream());
+
+    MemoryMXBean bean = Mockito.mock(MemoryMXBean.class);
+    MemoryUsage first = new MemoryUsage(0, 200, 500, 500);
+    MemoryUsage second = new MemoryUsage(0, 120, 500, 500);
+    when(bean.getHeapMemoryUsage()).thenReturn(first, second);
+    when(bean.getNonHeapMemoryUsage()).thenReturn(new MemoryUsage(0, 10, 10, 10));
+    RecordingSleeper sleeper = new RecordingSleeper();
+
+    MemoryProfiler.HeapAndNonHeap result =
+        profiler.prepareBeanAndGetLocalMinUsage(ProfilePhase.FINISH, bean, sleeper, () -> -1L);
+
+    assertThat(result.heap()).isSameInstanceAs(second);
+    verify(bean, times(2)).gc();
   }
 
   private static class RecordingSleeper implements Sleeper {

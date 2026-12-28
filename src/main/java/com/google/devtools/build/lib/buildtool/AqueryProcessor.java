@@ -13,6 +13,9 @@
 // limitations under the License.
 package com.google.devtools.build.lib.buildtool;
 
+import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
+import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
+
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.actions.CommandLineExpansionException;
@@ -51,7 +54,6 @@ import com.google.devtools.build.lib.skyframe.actiongraph.v2.AqueryOutputHandler
 import com.google.devtools.build.lib.skyframe.actiongraph.v2.InvalidAqueryOutputFormatException;
 import com.google.devtools.build.skyframe.WalkableGraph;
 import java.io.IOException;
-import java.io.PrintStream;
 import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -85,17 +87,10 @@ public final class AqueryProcessor extends PostAnalysisQueryProcessor<Configured
 
     try (QueryRuntimeHelper queryRuntimeHelper =
         env.getRuntime().getQueryRuntimeHelperFactory().create(env, aqueryOptions)) {
-
-      PrintStream printStream =
-          queryRuntimeHelper.getOutputStreamForQueryOutput() == null
-              ? null
-              : new PrintStream(queryRuntimeHelper.getOutputStreamForQueryOutput());
-
       try (AqueryOutputHandler aqueryOutputHandler =
           ActionGraphProtoOutputFormatterCallback.constructAqueryOutputHandler(
               OutputType.fromString(aqueryOptions.getOutputFormat()),
-              queryRuntimeHelper.getOutputStreamForQueryOutput(),
-              printStream)) {
+              queryRuntimeHelper.getOutputStreamForQueryOutput())) {
         ActionGraphDump actionGraphDump =
             new ActionGraphDump(
                 aqueryOptions.getIncludeCommandline(),
@@ -225,9 +220,11 @@ public final class AqueryProcessor extends PostAnalysisQueryProcessor<Configured
 
         String patternString = functionExpression.getArgs().get(0).getWord();
         try {
-          actionFiltersBuilder.put(actionFilterFunction.getName(), Pattern.compile(patternString));
+          actionFiltersBuilder.put(
+              actionFilterFunction.getName(), Pattern.compile(internalToUnicode(patternString)));
         } catch (PatternSyntaxException e) {
-          throw new AqueryActionFilterException("Wrong query syntax: " + e.getMessage());
+          throw new AqueryActionFilterException(
+              "Wrong query syntax: " + unicodeToInternal(e.getMessage()));
         }
       } else {
         nonAqueryFilterFunctionExpression = functionExpression;

@@ -550,6 +550,22 @@ public class SafeExecutorTest {
   }
 
   @Test
+  public void safeFutures_unsupportedExecutor_throwsUnsupportedOperationException() {
+    SafeExecutor customExecutor =
+        new SafeExecutor() {
+          @Override
+          public void execute(RejectionHandlingRunnable task) {}
+
+          @Override
+          public <T> void addCallback(
+              ListenableFuture<T> future, FutureCallback<? super T> callback) {}
+        };
+
+    assertThrows(
+        UnsupportedOperationException.class, () -> SafeFutures.submit(() -> "val", customExecutor));
+  }
+
+  @Test
   public void safeExecutorOwner_awaitTermination_returnsTrueWhenTerminated() {
     ExecutorService delegate = Executors.newSingleThreadExecutor();
     SafeExecutorOwner owner = new SafeExecutorOwner(delegate);

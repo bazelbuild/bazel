@@ -167,9 +167,6 @@ public final class Attribute implements Comparable<Attribute> {
      */
     SKIP_CONSTRAINTS_OVERRIDE,
 
-    /** Whether we should use output_licenses to check the licences on this attribute. */
-    OUTPUT_LICENSES,
-
     /**
      * Has a Starlark-defined configuration transition. Transitions for analysis testing are tracked
      * separately: see {@link #HAS_ANALYSIS_TEST_TRANSITION}.
@@ -536,12 +533,6 @@ public final class Attribute implements Comparable<Attribute> {
       return setPropertyFlag(PropertyFlag.ORDER_INDEPENDENT);
     }
 
-    /** Mark the built attribute as to use output_licenses for license checking. */
-    public Builder<TYPE> useOutputLicenses() {
-      Preconditions.checkState(BuildType.isLabelType(type), "must be a label type");
-      return setPropertyFlag(PropertyFlag.OUTPUT_LICENSES);
-    }
-
     /**
      * Indicate the attribute uses uses a starlark-defined (non-analysis-test) configuration
      * transition. Transitions for analysis testing are tracked separately: see {@link
@@ -733,6 +724,32 @@ public final class Attribute implements Comparable<Attribute> {
     /** Returns where the value of this attribute comes from. Useful only for Starlark. */
     public AttributeValueSource getValueSource() {
       return valueSource;
+    }
+
+    public boolean isMandatory() {
+      return propertyFlags.contains(PropertyFlag.MANDATORY);
+    }
+
+    public boolean isForDependencyResolution() {
+      return propertyFlags.contains(PropertyFlag.FOR_DEPENDENCY_RESOLUTION);
+    }
+
+    public boolean isTaggable() {
+      return propertyFlags.contains(PropertyFlag.TAGGABLE);
+    }
+
+    public boolean isConfigurable() {
+      return type.getLabelClass() != LabelClass.OUTPUT
+          && !propertyFlags.contains(PropertyFlag.NONCONFIGURABLE);
+    }
+
+    public boolean checkAllowedValues() {
+      return propertyFlags.contains(PropertyFlag.CHECK_ALLOWED_VALUES);
+    }
+
+    @Nullable
+    public PredicateWithMessage<Object> getAllowedValues() {
+      return allowedValues;
     }
 
     /** Switches on the capability of an attribute to be published to the rule's tag set. */
@@ -1042,7 +1059,7 @@ public final class Attribute implements Comparable<Attribute> {
     /** The value of the attribute must be one of allowedValues. */
     @CanIgnoreReturnValue
     public Builder<TYPE> allowedValues(PredicateWithMessage<Object> allowedValues) {
-      this.allowedValues = allowedValues;
+      this.allowedValues = Preconditions.checkNotNull(allowedValues);
       propertyFlags.add(PropertyFlag.CHECK_ALLOWED_VALUES);
       return this;
     }
@@ -1392,9 +1409,11 @@ public final class Attribute implements Comparable<Attribute> {
      *
      * <p>It is necessary to partition by rule class because a {@code
      * StarlarkComputedDefaultTemplate} may be shared among multiple rule classes with different
-     * default values for dependency attributes.
+     * default values for dependency attributes. Keyed by {@link RuleClassId} rather than {@link
+     * RuleClass} to avoid a {@code RuleClass -> Attribute -> StarlarkComputedDefaultTemplate ->
+     * RuleClass} reference cycle.
      */
-    private final Map<RuleClass, StarlarkComputedDefault> defaultInstances =
+    private final Map<RuleClassId, StarlarkComputedDefault> defaultInstances =
         new ConcurrentHashMap<>(1);
 
     /**
@@ -1444,11 +1463,11 @@ public final class Attribute implements Comparable<Attribute> {
       }
 
       // None of the dependency attributes were specified. Share a single instance.
-      RuleClass ruleClass = target.getRuleClassObject();
-      StarlarkComputedDefault result = defaultInstances.get(ruleClass);
+      RuleClassId ruleClassId = target.getRuleClassObject().getRuleClassId();
+      StarlarkComputedDefault result = defaultInstances.get(ruleClassId);
       if (result == null) {
         result = computePossibleValuesInternal(attr, rule, targetDefinitionContext);
-        result = firstNonNull(defaultInstances.putIfAbsent(ruleClass, result), result);
+        result = firstNonNull(defaultInstances.putIfAbsent(ruleClassId, result), result);
       }
       return result;
     }
@@ -2028,6 +2047,35 @@ public final class Attribute implements Comparable<Attribute> {
                 || defaultValue instanceof MaterializingDefault),
         "analysis dependent attributes require a default value that is one (and vice versa): %s",
         name);
+    Preconditions.checkArgument(
+        !propertyFlags.contains(PropertyFlag.CHECK_ALLOWED_VALUES) || allowedValues != null,
+        "CHECK_ALLOWED_VALUES requires allowedValues to be non-null: %s",
+        name);
+    if (propertyFlags.contains(PropertyFlag.TAGGABLE)) {
+      Preconditions.checkArgument(
+          type.supportsTagConversion(),
+          "TAGGABLE attribute '%s' of type %s does not support tag conversion",
+          name,
+          type);
+      Preconditions.checkArgument(
+          type.getLabelClass() == LabelClass.OUTPUT
+              || propertyFlags.contains(PropertyFlag.NONCONFIGURABLE),
+          "TAGGABLE attribute '%s' must be non-configurable",
+          name);
+      Preconditions.checkArgument(
+          !(defaultValue instanceof LateBoundDefault
+              || defaultValue instanceof MaterializingDefault
+              || defaultValue instanceof StarlarkComputedDefaultTemplate
+              || (defaultValue instanceof ComputedDefault computedDefault
+                  && !computedDefault.resolvableWithRawAttributes())),
+          "TAGGABLE attribute '%s' cannot have a configurable or analysis-dependent default",
+          name);
+    }
+    Preconditions.checkArgument(
+        !(defaultValue instanceof MaterializingDefault
+            && propertyFlags.contains(PropertyFlag.FOR_DEPENDENCY_RESOLUTION)),
+        "materializing attribute '%s' cannot be for dependency resolution",
+        name);
     this.name = name;
     this.publicName = getStarlarkName(name);
     this.doc = doc;
@@ -2137,11 +2185,6 @@ public final class Attribute implements Comparable<Attribute> {
   /** Returns true if this parameter is order-independent. */
   public boolean isOrderIndependent() {
     return getPropertyFlag(PropertyFlag.ORDER_INDEPENDENT);
-  }
-
-  /** Returns true if output_licenses should be used for checking licensing. */
-  public boolean useOutputLicenses() {
-    return getPropertyFlag(PropertyFlag.OUTPUT_LICENSES);
   }
 
   /**

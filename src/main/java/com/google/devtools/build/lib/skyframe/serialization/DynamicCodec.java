@@ -13,18 +13,22 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe.serialization;
 
+import static com.google.common.base.Throwables.throwIfUnchecked;
 import static com.google.devtools.build.lib.skyframe.serialization.CodecHelpers.readChar;
 import static com.google.devtools.build.lib.skyframe.serialization.CodecHelpers.readShort;
 import static com.google.devtools.build.lib.skyframe.serialization.CodecHelpers.writeChar;
 import static com.google.devtools.build.lib.skyframe.serialization.CodecHelpers.writeShort;
+import static com.google.devtools.build.lib.skyframe.serialization.FieldAccessUtils.unreflectAdaptedGetter;
+import static com.google.devtools.build.lib.skyframe.serialization.FieldAccessUtils.unreflectAdaptedSetter;
 import static com.google.devtools.build.lib.unsafe.UnsafeProvider.unsafe;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.skyframe.serialization.AsyncDeserializationContext.FieldSetter;
-
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import java.io.IOException;
+import java.lang.invoke.MethodHandle;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -35,22 +39,25 @@ import java.util.List;
 import java.util.Map;
 
 /** A codec that serializes arbitrary types. */
-@SuppressWarnings("SunApi") // TODO: b/331765692 - clean this up
 public final class DynamicCodec extends AsyncObjectCodec<Object> {
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
   private final Class<?> type;
   private final FieldHandler[] handlers;
-
-  public DynamicCodec(Class<?> type) {
-    this(type, getFieldHandlers(type));
-  }
+  private final SerializationLayout serializationLayout;
 
   @SuppressWarnings("AvoidObjectArrays") // less overhead
-  private DynamicCodec(Class<?> type, FieldHandler[] handlers) {
+  private DynamicCodec(
+      Class<?> type, FieldHandler[] handlers, SerializationLayout serializationLayout) {
     this.type = type;
     this.handlers = handlers;
+    this.serializationLayout = serializationLayout;
+  }
+
+  /** Creates a codec instance for {@code type}. */
+  public static DynamicCodec create(Class<?> type) {
+    return new DynamicCodec(type, getFieldHandlers(type), SerializationLayout.DYNAMIC_CODEC);
   }
 
   /** Creates a codec instance with custom handlers for specified fields. */
@@ -67,12 +74,20 @@ public final class DynamicCodec extends AsyncObjectCodec<Object> {
                 override.getKey(), type));
       }
     }
-    return new DynamicCodec(type, handlers.values().toArray(FieldHandler[]::new));
+    return new DynamicCodec(
+        type,
+        handlers.values().toArray(FieldHandler[]::new),
+        overrides.isEmpty() ? SerializationLayout.DYNAMIC_CODEC : SerializationLayout.OTHER);
   }
 
   @Override
   public Class<?> getEncodedClass() {
     return type;
+  }
+
+  @Override
+  public SerializationLayout getSerializationLayout() {
+    return serializationLayout;
   }
 
   @Override
@@ -97,8 +112,9 @@ public final class DynamicCodec extends AsyncObjectCodec<Object> {
       throws SerializationException, IOException {
     Object instance;
     try {
+      // Unlike its memory-access methods, Unsafe.allocateInstance isn't deprecated by JEP 471.
       instance = unsafe().allocateInstance(type);
-    } catch (ReflectiveOperationException e) {
+    } catch (InstantiationException e) {
       throw new SerializationException("Could not instantiate object of type: " + type, e);
     }
     context.registerInitialValue(instance);
@@ -133,7 +149,7 @@ public final class DynamicCodec extends AsyncObjectCodec<Object> {
    * fresh copy that the caller may freely modify.
    */
   @SuppressWarnings("NonApiType") // type communicates fixed ordering
-  public static <T> LinkedHashMap<Field, FieldHandler> getFieldHandlerMap(Class<T> type) {
+  private static <T> LinkedHashMap<Field, FieldHandler> getFieldHandlerMap(Class<T> type) {
     LinkedHashMap<Field, FieldHandler> handlers = new LinkedHashMap<>();
     for (Field field : getSerializableFields(type)) {
       handlers.put(field, getHandlerForField(field));
@@ -141,204 +157,302 @@ public final class DynamicCodec extends AsyncObjectCodec<Object> {
     return handlers;
   }
 
-  private static final class BooleanHandler implements FieldHandler {
-    private final long offset;
+  /**
+   * Base class for {@link FieldHandler}s backed by adapted {@link MethodHandle}s.
+   *
+   * <p>Subclasses repeat the {@code try { invokeExact(...); } catch (Throwable t) ...} boilerplate
+   * rather than delegating to a shared helper because {@link MethodHandle#invokeExact} is
+   * signature-polymorphic: the primitive return and argument types must be statically written at
+   * each call site (e.g., {@code (boolean) getter.invokeExact(obj)}) so {@code javac} emits unboxed
+   * primitive descriptors ({@code (Object)Z}, {@code (Object, Z)V}) without boxing through {@link
+   * Object}.
+   */
+  private abstract static class MethodHandleFieldHandler implements FieldHandler {
+    final MethodHandle getter;
+    final MethodHandle setter;
 
-    private BooleanHandler(long offset) {
-      this.offset = offset;
+    private MethodHandleFieldHandler(Field field, Class<?> handleType) {
+      this.getter = unreflectAdaptedGetter(field, handleType);
+      this.setter = unreflectAdaptedSetter(field, handleType);
+    }
+  }
+
+  private static final class BooleanHandler extends MethodHandleFieldHandler {
+    private BooleanHandler(Field field) {
+      super(field, boolean.class);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void serialize(SerializationContext context, CodedOutputStream codedOut, Object obj)
         throws IOException {
-      codedOut.writeBoolNoTag(unsafe().getBoolean(obj, offset));
+      boolean value;
+      try {
+        value = (boolean) getter.invokeExact(obj);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
+      codedOut.writeBoolNoTag(value);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void deserialize(
         AsyncDeserializationContext context, CodedInputStream codedIn, Object obj)
         throws IOException {
-      unsafe().putBoolean(obj, offset, codedIn.readBool());
+      boolean value = codedIn.readBool();
+      try {
+        setter.invokeExact(obj, value);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
     }
   }
 
-  private static final class ByteHandler implements FieldHandler {
-    private final long offset;
-
-    private ByteHandler(long offset) {
-      this.offset = offset;
+  private static final class ByteHandler extends MethodHandleFieldHandler {
+    private ByteHandler(Field field) {
+      super(field, byte.class);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void serialize(SerializationContext context, CodedOutputStream codedOut, Object obj)
         throws IOException {
-      codedOut.writeRawByte(unsafe().getByte(obj, offset));
+      byte value;
+      try {
+        value = (byte) getter.invokeExact(obj);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
+      codedOut.writeRawByte(value);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void deserialize(
         AsyncDeserializationContext context, CodedInputStream codedIn, Object obj)
         throws IOException {
-      unsafe().putByte(obj, offset, codedIn.readRawByte());
+      byte value = codedIn.readRawByte();
+      try {
+        setter.invokeExact(obj, value);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
     }
   }
 
-  private static final class ShortHandler implements FieldHandler {
-    private final long offset;
-
-    private ShortHandler(long offset) {
-      this.offset = offset;
+  private static final class ShortHandler extends MethodHandleFieldHandler {
+    private ShortHandler(Field field) {
+      super(field, short.class);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void serialize(SerializationContext context, CodedOutputStream codedOut, Object obj)
         throws IOException {
-      writeShort(codedOut, unsafe().getShort(obj, offset));
+      short value;
+      try {
+        value = (short) getter.invokeExact(obj);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
+      writeShort(codedOut, value);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void deserialize(
         AsyncDeserializationContext context, CodedInputStream codedIn, Object obj)
         throws IOException {
-      unsafe().putShort(obj, offset, readShort(codedIn));
+      short value = readShort(codedIn);
+      try {
+        setter.invokeExact(obj, value);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
     }
   }
 
-  private static final class CharHandler implements FieldHandler {
-    private final long offset;
-
-    private CharHandler(long offset) {
-      this.offset = offset;
+  private static final class CharHandler extends MethodHandleFieldHandler {
+    private CharHandler(Field field) {
+      super(field, char.class);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void serialize(SerializationContext context, CodedOutputStream codedOut, Object obj)
         throws IOException {
-      writeChar(codedOut, unsafe().getChar(obj, offset));
+      char value;
+      try {
+        value = (char) getter.invokeExact(obj);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
+      writeChar(codedOut, value);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void deserialize(
         AsyncDeserializationContext context, CodedInputStream codedIn, Object obj)
         throws IOException {
-      unsafe().putChar(obj, offset, readChar(codedIn));
+      char value = readChar(codedIn);
+      try {
+        setter.invokeExact(obj, value);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
     }
   }
 
-  private static final class IntHandler implements FieldHandler {
-    private final long offset;
-
-    private IntHandler(long offset) {
-      this.offset = offset;
+  private static final class IntHandler extends MethodHandleFieldHandler {
+    private IntHandler(Field field) {
+      super(field, int.class);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void serialize(SerializationContext context, CodedOutputStream codedOut, Object obj)
         throws IOException {
-      codedOut.writeInt32NoTag(unsafe().getInt(obj, offset));
+      int value;
+      try {
+        value = (int) getter.invokeExact(obj);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
+      codedOut.writeInt32NoTag(value);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void deserialize(
         AsyncDeserializationContext context, CodedInputStream codedIn, Object obj)
         throws IOException {
-      unsafe().putInt(obj, offset, codedIn.readInt32());
+      int value = codedIn.readInt32();
+      try {
+        setter.invokeExact(obj, value);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
     }
   }
 
-  private static final class LongHandler implements FieldHandler {
-    private final long offset;
-
-    private LongHandler(long offset) {
-      this.offset = offset;
+  private static final class LongHandler extends MethodHandleFieldHandler {
+    private LongHandler(Field field) {
+      super(field, long.class);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void serialize(SerializationContext context, CodedOutputStream codedOut, Object obj)
         throws IOException {
-      codedOut.writeInt64NoTag(unsafe().getLong(obj, offset));
+      long value;
+      try {
+        value = (long) getter.invokeExact(obj);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
+      codedOut.writeInt64NoTag(value);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void deserialize(
         AsyncDeserializationContext context, CodedInputStream codedIn, Object obj)
         throws IOException {
-      unsafe().putLong(obj, offset, codedIn.readInt64());
+      long value = codedIn.readInt64();
+      try {
+        setter.invokeExact(obj, value);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
     }
   }
 
-  private static final class FloatHandler implements FieldHandler {
-    private final long offset;
-
-    private FloatHandler(long offset) {
-      this.offset = offset;
+  private static final class FloatHandler extends MethodHandleFieldHandler {
+    private FloatHandler(Field field) {
+      super(field, float.class);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void serialize(SerializationContext context, CodedOutputStream codedOut, Object obj)
         throws IOException {
-      codedOut.writeFloatNoTag(unsafe().getFloat(obj, offset));
+      float value;
+      try {
+        value = (float) getter.invokeExact(obj);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
+      codedOut.writeFloatNoTag(value);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void deserialize(
         AsyncDeserializationContext context, CodedInputStream codedIn, Object obj)
         throws IOException {
-      unsafe().putFloat(obj, offset, codedIn.readFloat());
+      float value = codedIn.readFloat();
+      try {
+        setter.invokeExact(obj, value);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
     }
   }
 
-  private static final class DoubleHandler implements FieldHandler {
-    private final long offset;
-
-    private DoubleHandler(long offset) {
-      this.offset = offset;
+  private static final class DoubleHandler extends MethodHandleFieldHandler {
+    private DoubleHandler(Field field) {
+      super(field, double.class);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void serialize(SerializationContext context, CodedOutputStream codedOut, Object obj)
         throws IOException {
-      codedOut.writeDoubleNoTag(unsafe().getDouble(obj, offset));
+      double value;
+      try {
+        value = (double) getter.invokeExact(obj);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
+      codedOut.writeDoubleNoTag(value);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void deserialize(
         AsyncDeserializationContext context, CodedInputStream codedIn, Object obj)
         throws IOException {
-      unsafe().putDouble(obj, offset, codedIn.readDouble());
+      double value = codedIn.readDouble();
+      try {
+        setter.invokeExact(obj, value);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
     }
   }
 
-  private static final class ObjectHandler implements FieldHandler, FieldSetter<Object> {
+  private static final class ObjectHandler extends MethodHandleFieldHandler
+      implements FieldSetter<Object> {
     private final Class<?> type;
-    private final long offset;
 
-    private ObjectHandler(Class<?> type, long offset) {
-      this.type = type;
-      this.offset = offset;
+    private ObjectHandler(Field field) {
+      super(field, Object.class);
+      this.type = field.getType();
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void serialize(SerializationContext context, CodedOutputStream codedOut, Object obj)
         throws IOException, SerializationException {
-      context.serialize(unsafe().getObject(obj, offset), codedOut);
+      Object value;
+      try {
+        value = getter.invokeExact(obj);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
+      context.serialize(value, codedOut);
     }
 
     @Override
@@ -348,7 +462,6 @@ public final class DynamicCodec extends AsyncObjectCodec<Object> {
       context.deserialize(codedIn, obj, (FieldSetter<Object>) this);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void set(Object target, Object fieldValue) throws SerializationException {
       if (!type.isInstance(fieldValue)) {
@@ -361,34 +474,49 @@ public final class DynamicCodec extends AsyncObjectCodec<Object> {
                 + fieldValue.getClass()
                 + ")");
       }
-      unsafe().putObject(target, offset, fieldValue);
+      try {
+        setter.invokeExact(target, fieldValue);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
     }
   }
 
-  private static final class ArrayHandler implements FieldHandler {
+  private static final class ArrayHandler extends MethodHandleFieldHandler {
     private final ArrayProcessor arrayProcessor;
     private final Class<?> type;
-    private final long offset;
 
-    private ArrayHandler(Class<?> type, long offset) {
+    private ArrayHandler(Field field) {
+      super(field, Object.class);
+      this.type = field.getType();
       this.arrayProcessor = ArrayProcessor.forType(type);
-      this.type = type;
-      this.offset = offset;
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void serialize(SerializationContext context, CodedOutputStream codedOut, Object obj)
         throws IOException, SerializationException {
-      arrayProcessor.serialize(context, codedOut, type, unsafe().getObject(obj, offset));
+      Object value;
+      try {
+        value = getter.invokeExact(obj);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
+      arrayProcessor.serialize(context, codedOut, type, value);
     }
 
-    // TODO: b/386384684 - remove Unsafe usage
     @Override
     public void deserialize(
         AsyncDeserializationContext context, CodedInputStream codedIn, Object obj)
         throws IOException, SerializationException {
-      unsafe().putObject(obj, offset, arrayProcessor.deserialize(context, codedIn, type));
+      Object value = arrayProcessor.deserialize(context, codedIn, type);
+      try {
+        setter.invokeExact(obj, value);
+      } catch (Throwable t) {
+        throwIfUnchecked(t);
+        throw new AssertionError(t);
+      }
     }
   }
 
@@ -403,7 +531,13 @@ public final class DynamicCodec extends AsyncObjectCodec<Object> {
     return handlers;
   }
 
-  private static <T> List<Field> getSerializableFields(Class<T> type) {
+  /**
+   * Returns the fields of {@code type} that are serialized, in wire order: non-static,
+   * non-transient fields declared by {@code type} and its superclasses, ordered by {@link
+   * FieldComparator}.
+   */
+  @VisibleForTesting
+  static <T> List<Field> getSerializableFields(Class<T> type) {
     ArrayList<Field> fields = new ArrayList<>();
     for (Class<? super T> next = type; next != null; next = next.getSuperclass()) {
       for (Field field : next.getDeclaredFields()) {
@@ -419,35 +553,33 @@ public final class DynamicCodec extends AsyncObjectCodec<Object> {
     return fields;
   }
 
-  // TODO: b/386384684 - remove Unsafe usage
   private static FieldHandler getHandlerForField(Field field) {
-    long offset = unsafe().objectFieldOffset(field);
     Class<?> fieldType = field.getType();
     if (fieldType.isPrimitive()) {
       if (fieldType.equals(boolean.class)) {
-        return new BooleanHandler(offset);
+        return new BooleanHandler(field);
       } else if (fieldType.equals(byte.class)) {
-        return new ByteHandler(offset);
+        return new ByteHandler(field);
       } else if (fieldType.equals(short.class)) {
-        return new ShortHandler(offset);
+        return new ShortHandler(field);
       } else if (fieldType.equals(char.class)) {
-        return new CharHandler(offset);
+        return new CharHandler(field);
       } else if (fieldType.equals(int.class)) {
-        return new IntHandler(offset);
+        return new IntHandler(field);
       } else if (fieldType.equals(long.class)) {
-        return new LongHandler(offset);
+        return new LongHandler(field);
       } else if (fieldType.equals(float.class)) {
-        return new FloatHandler(offset);
+        return new FloatHandler(field);
       } else if (fieldType.equals(double.class)) {
-        return new DoubleHandler(offset);
+        return new DoubleHandler(field);
       } else {
         throw new UnsupportedOperationException(
             "Unexpected primitive field type " + fieldType + " for " + field.getDeclaringClass());
       }
     } else if (fieldType.isArray()) {
-      return new ArrayHandler(fieldType, offset);
+      return new ArrayHandler(field);
     }
-    return new ObjectHandler(fieldType, offset);
+    return new ObjectHandler(field);
   }
 
   private static final class FieldComparator implements Comparator<Field> {

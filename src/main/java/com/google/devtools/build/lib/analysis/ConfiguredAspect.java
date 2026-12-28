@@ -25,7 +25,7 @@ import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionConflictException;
 import com.google.devtools.build.lib.actions.Actions;
 import com.google.devtools.build.lib.actions.Artifact;
-import com.google.devtools.build.lib.analysis.starlark.StarlarkApiProvider;
+import com.google.devtools.build.lib.analysis.test.AnalysisFailureInfo;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.packages.Info;
@@ -55,6 +55,17 @@ public interface ConfiguredAspect extends ProviderCollection {
 
   ImmutableList<ActionAnalysisMetadata> getActions();
 
+  /**
+   * Returns actions visible to Starlark via {@code target.actions}.
+   *
+   * <p>For aliased aspects, {@link #getActions()} is empty so Skyframe does not double-own or
+   * double-count actions, while this method preserves the aliased real aspect's actions so
+   * dependent aspects inspecting {@code target.actions} still see them.
+   */
+  default ImmutableList<ActionAnalysisMetadata> getActionsForStarlark() {
+    return getActions();
+  }
+
   /** Returns the providers created by the aspect. */
   TransitiveInfoProviderMap getProviders();
 
@@ -76,13 +87,6 @@ public interface ConfiguredAspect extends ProviderCollection {
       return get(OutputGroupInfo.STARLARK_CONSTRUCTOR.getKey());
     }
     return getProviders().get(legacyKey);
-  }
-
-  static ConfiguredAspect forAlias(ConfiguredAspect real) {
-    // Aspect on aliases don't have actions, so don't return the actions of the
-    // aliased target. They still propagate providers from the real aspect,
-    // though.
-    return new BasicConfiguredAspect(ImmutableList.of(), real.getProviders());
   }
 
   static Builder builder(RuleContext ruleContext) {
@@ -178,6 +182,11 @@ public interface ConfiguredAspect extends ProviderCollection {
                 /* actionsWithoutExtraAction= */ ImmutableSet.of(), ruleContext));
       }
 
+      if (!providers.contains(AnalysisFailureInfo.STARLARK_CONSTRUCTOR.getKey())
+          && !ruleContext.verifyNestedSetCountLimit()) {
+        return null;
+      }
+
       AnalysisEnvironment analysisEnvironment = ruleContext.getAnalysisEnvironment();
       ImmutableList<ActionAnalysisMetadata> actions = analysisEnvironment.getRegisteredActions();
       try {
@@ -192,15 +201,6 @@ public interface ConfiguredAspect extends ProviderCollection {
       maybeAddRequiredConfigFragmentsProvider();
 
       TransitiveInfoProviderMap providerMap = providers.build();
-
-      // Initialize every StarlarkApiProvider
-      for (int i = 0; i < providerMap.getProviderCount(); i++) {
-        Object obj = providerMap.getProviderInstanceAt(i);
-        if (obj instanceof StarlarkApiProvider starlarkApiProvider) {
-          starlarkApiProvider.init(providerMap);
-        }
-      }
-
       if (actions.isEmpty() && providerMap.getProviderCount() == 0) {
         return BasicConfiguredAspect.EMPTY;
       }

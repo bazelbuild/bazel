@@ -20,8 +20,7 @@ import com.google.devtools.build.lib.actions.AbstractAction;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.Artifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifactType;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.analysis.FilesToRunProvider;
 import com.google.devtools.build.lib.analysis.actions.SpawnAction;
@@ -47,9 +46,8 @@ public final class StarlarkTemplateContext implements StarlarkTemplateContextApi
   private final ActionLookupKey artifactOwner;
   private final SpawnAction.Builder spawnActionBuilder;
   private final InterruptibleSupplier<RepositoryMapping> repoMappingSupplier;
-  private final ImmutableSet<SpecialArtifact> outputDirectories;
+  private final ImmutableSet<TreeArtifact> outputDirectories;
   private final ImmutableMap<String, String> executionInfo;
-  private final boolean isSubdirectoryAllowed;
   private ImmutableList.Builder<AbstractAction> actions = ImmutableList.builder();
 
   public StarlarkTemplateContext(
@@ -58,9 +56,8 @@ public final class StarlarkTemplateContext implements StarlarkTemplateContextApi
       ActionLookupKey artifactOwner,
       SpawnAction.Builder spawnActionBuilder,
       InterruptibleSupplier<RepositoryMapping> repoMappingSupplier,
-      ImmutableSet<SpecialArtifact> outputDirectories,
-      ImmutableMap<String, String> executionInfo,
-      boolean isSubdirectoryAllowed) {
+      ImmutableSet<TreeArtifact> outputDirectories,
+      ImmutableMap<String, String> executionInfo) {
     this.semantics = semantics;
     this.actionOwner = actionOwner;
     this.artifactOwner = artifactOwner;
@@ -68,7 +65,6 @@ public final class StarlarkTemplateContext implements StarlarkTemplateContextApi
     this.repoMappingSupplier = repoMappingSupplier;
     this.outputDirectories = outputDirectories;
     this.executionInfo = executionInfo;
-    this.isSubdirectoryAllowed = isSubdirectoryAllowed;
   }
 
   @Override
@@ -167,31 +163,7 @@ public final class StarlarkTemplateContext implements StarlarkTemplateContextApi
     }
 
     return TreeFileArtifact.createTemplateExpansionOutput(
-        SpecialArtifact.cast(directory, SpecialArtifactType.TREE, "directory"),
-        PathFragment.create(filename),
-        artifactOwner);
-  }
-
-  @Override
-  public Artifact declareSubdirectory(String subdirectory, FileApi directory) throws EvalException {
-    if (!isSubdirectoryAllowed) {
-      throw Starlark.errorf(
-          "Target %s is not allowlisted to use declare_subdirectory. See"
-              + " //tools/allowlists/subdirectory_allowlist",
-          actionOwner.getLabel() != null ? actionOwner.getLabel() : actionOwner);
-    }
-    SpecialArtifact parent = SpecialArtifact.cast(directory, SpecialArtifactType.TREE, "directory");
-    // We do not support nesting subtrees in subtrees.
-    if (parent.isSubTreeArtifact()) {
-      throw Starlark.errorf(
-          "Cannot declare subdirectory `%s` in another subdirectory %s", subdirectory, directory);
-    }
-    if (!outputDirectories.contains(parent)) {
-      throw Starlark.errorf(
-          "Cannot declare subdirectory `%s` in non-output directory %s", subdirectory, directory);
-    }
-    return SpecialArtifact.createSubTreeArtifact(
-        parent, PathFragment.create(subdirectory), artifactOwner);
+        (TreeArtifact) directory, PathFragment.create(filename), artifactOwner);
   }
 
   @Override

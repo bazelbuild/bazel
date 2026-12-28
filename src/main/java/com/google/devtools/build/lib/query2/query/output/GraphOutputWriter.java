@@ -14,23 +14,25 @@
 package com.google.devtools.build.lib.query2.query.output;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
-import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Ordering;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.collect.EquivalenceRelation;
 import com.google.devtools.build.lib.graph.Digraph;
 import com.google.devtools.build.lib.graph.DotOutputVisitor;
 import com.google.devtools.build.lib.graph.LabelSerializer;
 import com.google.devtools.build.lib.graph.Node;
 import com.google.devtools.build.lib.packages.LabelPrinter;
 import com.google.devtools.build.lib.packages.Target;
+import java.io.BufferedWriter;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
-import java.io.PrintWriter;
+import java.io.UncheckedIOException;
+import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -42,6 +44,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiPredicate;
 import javax.annotation.Nullable;
 
 /**
@@ -115,18 +118,23 @@ public final class GraphOutputWriter<T> {
    * @param conditionalEdges edges corresponding to select()s (see {@link ConditionalEdges})
    * @param out output stream to write to
    */
-  public void write(
-      Digraph<T> graph, @Nullable ConditionalEdges conditionalEdges, OutputStream out) {
-    PrintWriter printWriter = new PrintWriter(new OutputStreamWriter(out, UTF_8));
-    if (mergeEquivalentNodes) {
-      outputFactored(graph, conditionalEdges, printWriter);
-    } else {
-      outputUnfactored(graph, conditionalEdges, printWriter);
+  public void write(Digraph<T> graph, @Nullable ConditionalEdges conditionalEdges, OutputStream out)
+      throws IOException {
+    Writer writer = new BufferedWriter(new OutputStreamWriter(out, ISO_8859_1));
+    try {
+      if (mergeEquivalentNodes) {
+        outputFactored(graph, conditionalEdges, writer);
+      } else {
+        outputUnfactored(graph, conditionalEdges, writer);
+      }
+      writer.flush();
+    } catch (UncheckedIOException e) {
+      throw e.getCause();
     }
   }
 
   private void outputUnfactored(
-      Digraph<T> graph, @Nullable ConditionalEdges conditionalEdges, PrintWriter out) {
+      Digraph<T> graph, @Nullable ConditionalEdges conditionalEdges, Writer out) {
     graph.visitNodesBeforeEdges(
         new DotOutputVisitor<T>(
             out, lineTerminator, node -> nodeReader.getLabel(node, labelPrinter)) {
@@ -134,7 +142,7 @@ public final class GraphOutputWriter<T> {
           public void beginVisit() {
             super.beginVisit();
             // TODO(bazel-team): (2009) make this the default in Digraph.
-            out.printf("  node [shape=box];%s", lineTerminator);
+            write("  node [shape=box];" + lineTerminator);
           }
 
           @Override
@@ -144,7 +152,7 @@ public final class GraphOutputWriter<T> {
                 getConditionsGraphLabel(
                     ImmutableSet.of(lhs), ImmutableSet.of(rhs), conditionalEdges);
             if (!outputLabel.isEmpty()) {
-              out.printf("  [label=\"%s\"];%s", outputLabel, lineTerminator);
+              write("  [label=\"" + outputLabel + "\"];" + lineTerminator);
             }
           }
         },
@@ -169,8 +177,7 @@ public final class GraphOutputWriter<T> {
     return result;
   }
 
-  private void outputFactored(
-      Digraph<T> graph, ConditionalEdges conditionalEdges, PrintWriter out) {
+  private void outputFactored(Digraph<T> graph, ConditionalEdges conditionalEdges, Writer out) {
 
     Collection<Set<Node<T>>> partition = partitionFactored(graph);
     if (sortLabels) {
@@ -214,7 +221,7 @@ public final class GraphOutputWriter<T> {
           public void beginVisit() {
             super.beginVisit();
             // TODO(bazel-team): (2009) make this the default in Digraph.
-            out.printf("  node [shape=box];%s", lineTerminator);
+            write("  node [shape=box];" + lineTerminator);
           }
 
           @Override
@@ -224,7 +231,7 @@ public final class GraphOutputWriter<T> {
             String outputLabel =
                 getConditionsGraphLabel(lhs.getLabel(), rhs.getLabel(), conditionalEdges);
             if (!outputLabel.isEmpty()) {
-              out.printf("  [label=\"%s\"];%s", outputLabel, lineTerminator);
+              write("  [label=\"" + outputLabel + "\"];" + lineTerminator);
             }
           }
         },
@@ -253,30 +260,26 @@ public final class GraphOutputWriter<T> {
    */
   private ImmutableList<Set<Node<T>>> partitionFactored(Digraph<T> graph) {
     // Two nodes are equivalent iff they have the same successors and predecessors.
-    EquivalenceRelation<Node<T>> equivalenceRelation =
+    BiPredicate<Node<T>, Node<T>> equivalenceRelation =
         (x, y) -> {
           if (Objects.equals(x, y)) {
-            return 0;
+            return true;
           }
 
           if (x.numPredecessors() != y.numPredecessors()
               || x.numSuccessors() != y.numSuccessors()) {
-            return -1;
+            return false;
           }
 
           Set<Node<T>> xpred = new HashSet<>(x.getPredecessors());
           Set<Node<T>> ypred = new HashSet<>(y.getPredecessors());
           if (!xpred.equals(ypred)) {
-            return -1;
+            return false;
           }
 
           Set<Node<T>> xsucc = new HashSet<>(x.getSuccessors());
           Set<Node<T>> ysucc = new HashSet<>(y.getSuccessors());
-          if (!xsucc.equals(ysucc)) {
-            return -1;
-          }
-
-          return 0;
+          return xsucc.equals(ysucc);
         };
 
     // Keep a map of equivalence classes that each node belongs to, so that we know whether a node
@@ -307,7 +310,7 @@ public final class GraphOutputWriter<T> {
   private void processSuccessors(
       List<Node<T>> successors,
       Map<Node<T>, Set<Node<T>>> eqClasses,
-      EquivalenceRelation<Node<T>> equivalenceRelation) {
+      BiPredicate<Node<T>, Node<T>> equivalenceRelation) {
     int numSuccessors = successors.size();
 
     for (int i = 0; i < numSuccessors; i++) {
@@ -332,7 +335,7 @@ public final class GraphOutputWriter<T> {
         }
 
         // This is expensive, so we want to minimize this as much as possible.
-        if (equivalenceRelation.compare(child, sibling) == 0) {
+        if (equivalenceRelation.test(child, sibling)) {
           eqClass.add(sibling);
           eqClasses.put(sibling, eqClass);
         }

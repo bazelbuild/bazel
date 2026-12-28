@@ -31,7 +31,6 @@ import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
-import java.util.Map.Entry;
 import java.util.Optional;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.StarlarkSemantics;
@@ -114,7 +113,7 @@ public class RepositoryMappingFunction implements SkyFunction {
 
     // Now try and see if this is a repo generated from a module extension.
     Optional<ModuleExtensionId> moduleExtensionId =
-        maybeGetModuleExtensionForRepo(repositoryName, bazelDepGraphValue);
+        bazelDepGraphValue.getModuleExtensionForRepo(repositoryName);
 
     if (moduleExtensionId.isPresent()) {
       var repoMappingEntriesValue =
@@ -123,14 +122,16 @@ public class RepositoryMappingFunction implements SkyFunction {
       if (repoMappingEntriesValue == null) {
         return null;
       }
+      Module module = bazelDepGraphValue.getDepGraph().get(repoMappingEntriesValue.moduleKey());
       return RepositoryMappingValue.create(
           // Avoids repeated computation of the hash code for the same entries object.
           RepositoryMapping.createWithKnownEntriesHashCode(
               repoMappingEntriesValue.entries(),
               repoMappingEntriesValue.entriesHashCode(),
               repositoryName),
-          repoMappingEntriesValue.moduleKey().name(),
-          repoMappingEntriesValue.moduleKey().version());
+          module.getName(),
+          module.getVersion(),
+          module.getRepoName());
     }
 
     return RepositoryMappingValue.NOT_FOUND_VALUE;
@@ -155,15 +156,8 @@ public class RepositoryMappingFunction implements SkyFunction {
         RepositoryMappingValue.create(
             bazelDepGraphValue.getFullRepoMapping(moduleKey),
             module.getName(),
-            module.getVersion()));
-  }
-
-  private static Optional<ModuleExtensionId> maybeGetModuleExtensionForRepo(
-      RepositoryName repositoryName, BazelDepGraphValue bazelDepGraphValue) {
-    return bazelDepGraphValue.getExtensionUniqueNames().entrySet().stream()
-        .filter(e -> repositoryName.getName().startsWith(e.getValue() + "+"))
-        .map(Entry::getKey)
-        .findFirst();
+            module.getVersion(),
+            module.getRepoName()));
   }
 
   private static class RepositoryMappingFunctionException extends SkyFunctionException {

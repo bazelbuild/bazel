@@ -62,6 +62,7 @@ import com.google.devtools.build.lib.buildtool.buildevent.TestFilteringCompleteE
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
+import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler.FetchProgress;
 import com.google.devtools.build.lib.exec.util.FakeActionInputFileCache;
 import com.google.devtools.build.lib.pkgcache.LoadingPhaseCompleteEvent;
@@ -1874,5 +1875,26 @@ public class UiStateTrackerTest extends FoundationTestCase {
     assertThat(output).contains("Scheduled action");
     assertThat(output).contains("[Sched]");
     assertThat(output).contains("(remote-queue)");
+  }
+
+  @Test
+  public void testSkippedTestSummary_buildCompleteSuccessfully() throws Exception {
+    ManualClock clock = new ManualClock();
+    UiStateTracker stateTracker = getUiStateTracker(clock);
+    simulateExecutionPhase(stateTracker);
+    TestSummary skippedSummary = mock(TestSummary.class);
+    when(skippedSummary.getStatus()).thenReturn(BlazeTestStatus.NO_STATUS);
+
+    stateTracker.testSummary(skippedSummary);
+
+    assertThat(stateTracker.maybeShowRecentTest(null, /* shortVersion= */ false, 80)).isFalse();
+
+    BuildResult buildResult = new BuildResult(clock.currentTimeMillis());
+    buildResult.setDetailedExitCode(DetailedExitCode.success());
+    clock.advanceMillis(TimeUnit.SECONDS.toMillis(1));
+    buildResult.setStopTime(clock.currentTimeMillis());
+
+    Event completeEvent = stateTracker.buildComplete(new BuildCompleteEvent(buildResult));
+    assertThat(completeEvent.getMessage()).contains("Build completed successfully");
   }
 }

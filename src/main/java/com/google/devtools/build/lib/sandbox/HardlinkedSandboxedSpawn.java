@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.sandbox;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
+
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.flogger.GoogleLogger;
@@ -28,6 +30,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.IOException;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nullable;
@@ -38,7 +41,11 @@ import javax.annotation.Nullable;
  */
 public class HardlinkedSandboxedSpawn extends AbstractContainerizingSandboxedSpawn {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+
   private boolean sandboxDebug = false;
+  private final ImmutableList<Path> writableSandboxDirs;
+  private final Path readOnlyInputsRoot;
+  private final Set<Path> createdReadOnlyInputDirs = new HashSet<>();
   @Nullable private final ImmutableList<String> interactiveDebugArguments;
 
   public HardlinkedSandboxedSpawn(
@@ -68,6 +75,14 @@ public class HardlinkedSandboxedSpawn extends AbstractContainerizingSandboxedSpa
         statisticsPath,
         mnemonic);
     this.sandboxDebug = sandboxDebug;
+    // Ignore writable paths outside sandboxPath (e.g. /tmp, which may be an ancestor of
+    // sandboxPath) and sandboxPath itself (where readOnlyInputsRoot would also be writable).
+    this.writableSandboxDirs =
+        writableDirs.stream()
+            .filter(p -> p.startsWith(sandboxPath) && !p.equals(sandboxPath))
+            .collect(toImmutableList());
+    this.readOnlyInputsRoot = sandboxPath.getRelative("_hermetic_inputs");
+    this.createdReadOnlyInputDirs.add(sandboxPath);
     this.interactiveDebugArguments = interactiveDebugArguments;
   }
 
@@ -76,11 +91,49 @@ public class HardlinkedSandboxedSpawn extends AbstractContainerizingSandboxedSpa
     hardLinkRecursive(source, target);
   }
 
+  private boolean isInWritableSandboxDir(Path target) {
+    for (Path writableDir : writableSandboxDirs) {
+      if (target.startsWith(writableDir)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private void hardLinkOrCopy(Path source, Path target) throws IOException {
+    try {
+      source.createHardLink(target);
+    } catch (IOException e) {
+      if (sandboxDebug) {
+        logger.atInfo().log(
+            "File %s could not be hardlinked, file will be copied instead.", source);
+      }
+      FileSystemUtils.copyFile(source, target);
+    }
+  }
+
+  /**
+   * Hardlinks (or copies on fallback) {@code source} under {@link #readOnlyInputsRoot} (which
+   * remains on the read-only sandbox root mount) and exposes it at {@code target} via a relative
+   * symlink, preventing actions from modifying inputs through writable subdirectories such as
+   * {@code bazel-out}.
+   */
+  private void stageReadOnlyInput(Path source, Path target) throws IOException {
+    Path roTarget = readOnlyInputsRoot.getRelative(target.relativeTo(sandboxExecRoot));
+    SandboxHelpers.createDirectoryAndParentsInSandboxRoot(
+        roTarget.getParentDirectory(), createdReadOnlyInputDirs, sandboxPath);
+    hardLinkOrCopy(source, roTarget);
+    target.createSymbolicLink(
+        FileSystemUtils.relativePath(
+            target.getParentDirectory().asFragment(), roTarget.asFragment()));
+  }
+
   /**
    * Recursively creates hardlinks for all files in {@code source} path, in {@code target} path.
-   * Symlinks are resolved. If files is located on another disk, hardlink will fail and a copy will
-   * be made instead. Throws IllegalArgumentException if source path is a subdirectory of target
-   * path.
+   * Symlinks are resolved. Files targeting a writable directory inside the sandbox are staged into
+   * a read-only sibling tree and symlinked from {@code target}. If a file is located on another
+   * disk, hardlink will fail and a copy will be made instead. Throws IllegalArgumentException if
+   * source path is a subdirectory of target path.
    */
   private void hardLinkRecursive(Path source, Path target) throws IOException {
     FileStatus stat = source.stat(Symlinks.NOFOLLOW);
@@ -91,14 +144,10 @@ public class HardlinkedSandboxedSpawn extends AbstractContainerizingSandboxedSpa
     }
 
     if (stat.isFile()) {
-      try {
-        source.createHardLink(target);
-      } catch (IOException e) {
-        if (sandboxDebug) {
-          logger.atInfo().log(
-              "File %s could not be hardlinked, file will be copied instead.", source);
-        }
-        FileSystemUtils.copyFile(source, target);
+      if (isInWritableSandboxDir(target)) {
+        stageReadOnlyInput(source, target);
+      } else {
+        hardLinkOrCopy(source, target);
       }
     } else if (stat.isDirectory()) {
       if (source.startsWith(target)) {

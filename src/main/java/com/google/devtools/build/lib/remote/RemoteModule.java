@@ -14,6 +14,7 @@
 
 package com.google.devtools.build.lib.remote;
 
+import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
 import build.bazel.remote.execution.v2.Digest;
@@ -24,6 +25,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Ascii;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
+import com.google.common.base.Suppliers;
 import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -51,6 +53,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader
 import com.google.devtools.build.lib.buildeventstream.LocalFilesArtifactUploader;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
@@ -79,7 +82,6 @@ import com.google.devtools.build.lib.remote.util.TracingMetadataUtils;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.BlazeServerStartupOptions;
-import com.google.devtools.build.lib.runtime.BlazeService;
 import com.google.devtools.build.lib.runtime.BlockWaitingModule;
 import com.google.devtools.build.lib.runtime.BuildEventArtifactUploaderFactory;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
@@ -126,7 +128,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
-import java.util.function.Predicate;
 import javax.annotation.Nullable;
 
 /** RemoteModule provides distributed cache and remote execution for Bazel. */
@@ -203,8 +204,7 @@ public final class RemoteModule extends BlazeModule {
   }
 
   @Override
-  public void globalInit(
-      OptionsParsingResult startupOptions, Iterable<BlazeService> blazeServices) {
+  public void globalInit(OptionsParsingResult startupOptions) {
     outputBase = startupOptions.getOptions(BlazeServerStartupOptions.class).getOutputBase();
     useRemoteRepoContentsCache =
         startupOptions.getOptions(RemoteStartupOptions.class).getUseRemoteRepoContentsCache();
@@ -336,7 +336,6 @@ public final class RemoteModule extends BlazeModule {
             actionContextProvider.getRemoteExecutionClient(),
             buildRequestId,
             invocationId,
-            env.getWorkspaceName(),
             remoteOptions.getRemoteInstanceName(),
             remoteOptions.getRemoteAcceptCached(),
             remoteOptions.getRemoteUploadLocalResults(),
@@ -349,7 +348,7 @@ public final class RemoteModule extends BlazeModule {
           env.getReporter(),
           buildRequestId,
           invocationId,
-          env.getSkyframeExecutor().getEvaluator(),
+          env.getSkyframeExecutor()::getEvaluator,
           remoteOptions.getRemoteCacheTtl());
     }
   }
@@ -371,13 +370,13 @@ public final class RemoteModule extends BlazeModule {
    * --experimental_remote_cache_eviction_retries}), {@code attemptNumber} is greater than 1 and the
    * log written by the previous attempt is still at {@code path}. Truncating it would discard the
    * log of the very attempt that hit the cache eviction, which is exactly the one worth debugging.
-   * Instead, rename the existing file to {@code <path>.<previous attempt number>} so every
-   * attempt's log is preserved. See https://github.com/bazelbuild/bazel/issues/18695.
+   * Rename regular logs to {@code <path>.<previous attempt number>} to preserve each attempt. Leave
+   * special files such as named pipes in place so their readers receive every attempt.
    */
   @VisibleForTesting
   static AsynchronousMessageOutputStream<LogEntry> openRpcLogFile(Path path, int attemptNumber)
       throws IOException {
-    if (attemptNumber > 1 && path.exists()) {
+    if (attemptNumber > 1 && path.exists() && !path.isSpecialFile()) {
       path.renameTo(
           path.getParentDirectory().getChild(path.getBaseName() + "." + (attemptNumber - 1)));
     }
@@ -550,22 +549,22 @@ public final class RemoteModule extends BlazeModule {
 
     // TODO(bazel-team): Consider adding a warning or more validation if the remoteDownloadRegex is
     // used without Build without the Bytes.
-    ImmutableList.Builder<Predicate<String>> patternsToDownloadBuilder = ImmutableList.builder();
-    if (remoteOptions.getRemoteOutputsMode() != RemoteOutputsMode.ALL) {
-      for (RegexPatternOption patternOption : remoteOptions.getRemoteDownloadRegex()) {
-        patternsToDownloadBuilder.add(patternOption.matcher());
-      }
-    }
+    ImmutableList<RegexPatternOption> downloadRegexes =
+        remoteOptions.getRemoteOutputsMode() != RemoteOutputsMode.ALL
+            ? ImmutableList.copyOf(remoteOptions.getRemoteDownloadRegex())
+            : ImmutableList.of();
 
+    boolean executes = env.getCommand().buildPhase().executes();
     remoteOutputChecker =
         new RemoteOutputChecker(
             env.getCommandName(),
             remoteOptions.getRemoteOutputsMode(),
-            patternsToDownloadBuilder.build(),
-            lastRemoteOutputChecker);
-    remoteOutputChecker.maybeInvalidateSkyframeValues(env.getSkyframeExecutor().getEvaluator());
+            downloadRegexes,
+            executes ? lastRemoteOutputChecker : null);
+    if (executes) {
+      remoteOutputChecker.maybeInvalidateSkyframeValues(env.getSkyframeExecutor().getEvaluator());
+    }
 
-    env.getEventBus().register(this);
     String invocationId = env.getCommandId().toString();
     String buildRequestId = env.getBuildRequestId();
     env.getReporter().handle(Event.info(String.format("Invocation ID: %s", invocationId)));
@@ -599,7 +598,7 @@ public final class RemoteModule extends BlazeModule {
               CredentialHelperEnvironment.newBuilder()
                   .setEventReporter(env.getReporter())
                   .setWorkspacePath(env.getWorkspace())
-                  .setClientEnvironment(env::getClientEnv)
+                  .setClientEnvironment(Suppliers.ofInstance(env.getClientEnv()))
                   .setHelperExecutionTimeout(authAndTlsOptions.getCredentialHelperTimeout())
                   .build(),
               credentialModule.getCredentialCache(),
@@ -673,7 +672,7 @@ public final class RemoteModule extends BlazeModule {
           new BazelOutputService(
               env.getOutputBase(),
               env::getExecRoot,
-              () -> env.getDirectories().getOutputPath(env.getWorkspaceName()),
+              () -> env.getDirectories().getOutputPath(),
               digestUtil,
               remoteOptions.getRemoteCache(),
               remoteOptions.getRemoteInstanceName(),
@@ -755,8 +754,7 @@ public final class RemoteModule extends BlazeModule {
                   executorService,
                   remoteOptions,
                   authAndTlsOptions,
-                  TracingMetadataUtils.newExecHeadersInterceptor(
-                      remoteOptions.getRemoteHeaders(), remoteOptions.getRemoteExecHeaders()),
+                  TracingMetadataUtils.newExecHeadersInterceptor(remoteOptions),
                   loggingInterceptor,
                   downloadIdleTimeoutInterceptor,
                   remoteGrpcServiceConfig,
@@ -776,8 +774,7 @@ public final class RemoteModule extends BlazeModule {
                   executorService,
                   remoteOptions,
                   authAndTlsOptions,
-                  TracingMetadataUtils.newExecHeadersInterceptor(
-                      remoteOptions.getRemoteHeaders(), remoteOptions.getRemoteExecHeaders()),
+                  TracingMetadataUtils.newExecHeadersInterceptor(remoteOptions),
                   loggingInterceptor,
                   downloadIdleTimeoutInterceptor,
                   remoteGrpcServiceConfig,
@@ -799,8 +796,7 @@ public final class RemoteModule extends BlazeModule {
                 executorService,
                 remoteOptions,
                 authAndTlsOptions,
-                TracingMetadataUtils.newCacheHeadersInterceptor(
-                    remoteOptions.getRemoteHeaders(), remoteOptions.getRemoteCacheHeaders()),
+                TracingMetadataUtils.newCacheHeadersInterceptor(remoteOptions),
                 loggingInterceptor,
                 downloadIdleTimeoutInterceptor,
                 remoteGrpcServiceConfig,
@@ -844,8 +840,16 @@ public final class RemoteModule extends BlazeModule {
               retryScheduler,
               circuitBreaker,
               () -> rpcLogFile);
+      // Reading live output is best effort, so its failures must not trip the circuit breaker.
+      RemoteRetrier outputStreamRetrier =
+          new RemoteRetrier(
+              remoteOptions,
+              RemoteRetrier.EXPERIMENTAL_GRPC_RESULT_CLASSIFIER,
+              retryScheduler,
+              Retrier.ALLOW_ALL_CALLS);
       RemoteExecutionClient remoteExecutor =
-          new GrpcRemoteExecutor(execChannel.retain(), callCredentialsProvider, execRetrier);
+          new GrpcRemoteExecutor(
+              execChannel.retain(), callCredentialsProvider, execRetrier, outputStreamRetrier);
       execChannel.release();
       RemoteExecutionCache remoteCache =
           new RemoteExecutionCache(
@@ -944,13 +948,23 @@ public final class RemoteModule extends BlazeModule {
                 ServerCapabilitiesRequirement.NONE);
       }
 
+      // The downloader talks to a Remote Asset API server that may be unrelated to the remote
+      // cache, so its failures get their own circuit breaker: a failing downloader must not
+      // disable remote caching for the rest of the build.
+      RemoteRetrier downloaderRetrier =
+          new RemoteRetrier(
+              remoteOptions,
+              RemoteRetrier.EXPERIMENTAL_GRPC_RESULT_CLASSIFIER,
+              retryScheduler,
+              CircuitBreakerFactory.createCircuitBreaker(remoteOptions),
+              () -> rpcLogFile);
       remoteDownloader =
           new GrpcRemoteDownloader(
               buildRequestId,
               invocationId,
               downloaderChannel.retain(),
               Optional.ofNullable(callCredentials),
-              retrier,
+              downloaderRetrier,
               remoteCacheClient,
               digestUtil.getDigestFunction(),
               remoteOptions,
@@ -1092,8 +1106,27 @@ public final class RemoteModule extends BlazeModule {
   }
 
   @Override
+  public void buildComplete(BuildResult result) {
+    if (result.wasInterrupted() && actionContextProvider != null) {
+      actionContextProvider.onBuildInterrupted();
+    }
+    if (result.getSuccess() && env != null) {
+      BuildRequestOptions buildRequestOptions =
+          env.getOptions().getOptions(BuildRequestOptions.class);
+      if (buildRequestOptions != null
+          && buildRequestOptions.getPerformAnalysisPhase()
+          && buildRequestOptions.getPerformExecutionPhase()) {
+        // If build succeeded, clear knownMissingCasDigests in case there are missing digests from
+        // other targets from previous builds which are not relevant anymore.
+        knownMissingCasDigests.clear();
+      }
+    }
+  }
+
+  @Override
   public void afterCommand() {
     Preconditions.checkNotNull(blockWaitingModule, "blockWaitingModule must not be null");
+    Preconditions.checkNotNull(env, "env must not be null");
 
     // Some cleanup tasks must wait until every other BlazeModule's afterCommand() has run, as
     // otherwise we might interfere with asynchronous remote downloads that are in progress.
@@ -1114,8 +1147,13 @@ public final class RemoteModule extends BlazeModule {
                   rpcLogFileRef));
     }
 
-    lastRemoteOutputChecker = remoteOutputChecker;
-    lastBuildId = Preconditions.checkNotNull(env).getCommandId().toString();
+    if (remoteOutputChecker != null) {
+      remoteOutputChecker.clearPreviousCommand();
+    }
+    if (env.getCommand().buildPhase().executes()) {
+      lastRemoteOutputChecker = remoteOutputChecker;
+    }
+    lastBuildId = env.getCommandId().toString();
 
     buildEventArtifactUploaderFactoryDelegate.reset();
     repositoryRemoteHelpersFactoryDelegate.reset();
@@ -1192,13 +1230,14 @@ public final class RemoteModule extends BlazeModule {
       return;
     }
     actionContextProvider.registerSpawnCache(registryBuilder);
+    actionContextProvider.registerFileWriteStrategies(registryBuilder);
 
     // For skymeld, a non-toplevel target might become a toplevel after it has been executed. This
     // is the last chance to download the missing toplevel outputs in this case before sending out
     // TargetCompleteEvent. See https://github.com/bazelbuild/bazel/issues/20737.
-    if (env.withMergedAnalysisAndExecutionSourceOfTruth()
-        && actionInputFetcher != null
-        && remoteOutputChecker != null) {
+    // Source files of repos served from the remote repo contents cache have no generating action
+    // that could download them when it is finalized, so this is the only chance for them.
+    if (actionInputFetcher != null && remoteOutputChecker != null) {
       registryBuilder.register(
           ImportantOutputHandler.class,
           new RemoteImportantOutputHandler(
@@ -1247,7 +1286,6 @@ public final class RemoteModule extends BlazeModule {
       Preconditions.checkNotNull(outputService, "remoteOutputService must not be null");
       Preconditions.checkNotNull(actionInputFetcher, "actionInputFetcher must not be null");
 
-      env.getEventBus().register(actionInputFetcher);
       builder.setActionInputPrefetcher(actionInputFetcher);
       actionContextProvider.setActionInputFetcher(actionInputFetcher);
 
@@ -1298,8 +1336,15 @@ public final class RemoteModule extends BlazeModule {
         env.getEventBus().register(outputService);
       }
     }
+  }
 
-    builder.setActionExecutionSalt(computeActionExecutionSalt(remoteOptions));
+  @Override
+  @Nullable
+  public String getActionExecutionSalt(CommandEnvironment env, BuildRequest request) {
+    if (actionContextProvider == null) {
+      return null;
+    }
+    return computeActionExecutionSalt(remoteOptions);
   }
 
   @VisibleForTesting
@@ -1321,18 +1366,6 @@ public final class RemoteModule extends BlazeModule {
     // shouldn't be too bad, as we don't expect the defaults to change very often.
     fp.addStringMap(
         remoteOptions != null ? remoteOptions.getRemoteDefaultExecProperties() : ImmutableMap.of());
-
-    // When switching cache endpoints/instances across invocations, cached remote actions reference
-    // blobs stored in the previous cache instance which cannot be downloaded from the new cache
-    // instance. See https://github.com/bazelbuild/bazel/issues/23780.
-    if (remoteOptions != null) {
-      fp.addNullableString(remoteOptions.getRemoteCache());
-      fp.addNullableString(remoteOptions.getRemoteExecutor());
-      fp.addNullableString(remoteOptions.getRemoteDownloader());
-      fp.addNullableString(remoteOptions.getRemoteInstanceName());
-      fp.addNullableString(remoteOptions.getRemoteBytestreamUriPrefix());
-      fp.addNullableString(remoteOptions.getRemoteProxy());
-    }
 
     return fp.hexDigestAndReset();
   }
@@ -1441,6 +1474,16 @@ public final class RemoteModule extends BlazeModule {
   }
 
   @VisibleForTesting
+  Set<Digest> getKnownMissingCasDigests() {
+    return knownMissingCasDigests;
+  }
+
+  @VisibleForTesting
+  RemoteOutputChecker getRemoteOutputChecker() {
+    return remoteOutputChecker;
+  }
+
+  @VisibleForTesting
   ThreadPoolExecutor getExecutorService() {
     return executorService;
   }
@@ -1470,7 +1513,9 @@ public final class RemoteModule extends BlazeModule {
     try {
       if (remoteOptions.getRemoteCache() != null
           && Ascii.toLowerCase(remoteOptions.getRemoteCache()).startsWith("http://")
-          && !credentials.getRequestMetadata(new URI(remoteOptions.getRemoteCache())).isEmpty()) {
+          && !credentials
+              .getRequestMetadata(new URI(internalToUnicode(remoteOptions.getRemoteCache())))
+              .isEmpty()) {
         // TODO(yannic): Make this a error aborting the build.
         credentialHelperEnvironment
             .eventReporter()

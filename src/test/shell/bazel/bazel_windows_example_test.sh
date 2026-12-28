@@ -125,7 +125,7 @@ function test_cpp_with_msys_gcc() {
     --extra_execution_platforms=//platforms:x64_windows-msys-gcc \
     --compiler=msys-gcc
   assert_build_output \
-    ./bazel-bin/${cpp_pkg}/libhello-lib_fbaaaedd.so ${cpp_pkg}:hello-lib\
+    ./bazel-bin/${cpp_pkg}/libhello-lib_fbaaaedd.dll ${cpp_pkg}:hello-lib\
     --extra_toolchains=@local_config_cc//:cc-toolchain-x64_windows_msys \
     --extra_execution_platforms=//platforms:x64_windows-msys-gcc \
     --compiler=msys-gcc --output_groups=dynamic_library
@@ -148,7 +148,7 @@ function test_cpp_with_mingw_gcc() {
     --extra_execution_platforms=//platforms:x64_windows-mingw-gcc \
     --compiler=mingw-gcc --experimental_strict_action_env
   assert_build_output \
-    ./bazel-bin/${cpp_pkg}/libhello-lib_fbaaaedd.so ${cpp_pkg}:hello-lib\
+    ./bazel-bin/${cpp_pkg}/libhello-lib_fbaaaedd.dll ${cpp_pkg}:hello-lib\
     --extra_toolchains=@local_config_cc//:cc-toolchain-x64_windows_mingw \
     --extra_execution_platforms=//platforms:x64_windows-mingw-gcc \
     --compiler=mingw-gcc --output_groups=dynamic_library \
@@ -243,17 +243,12 @@ function test_java_test() {
 
 function test_native_python() {
   add_rules_python "MODULE.bazel"
-  # On windows, we build a python executable zip as the python binary
   assert_build //examples/py_native:bin
   # run the python package directly, clearing out runfiles variables to
   # ensure that the binary finds its own runfiles correctly
   env -u RUNFILES_DIR -u RUNFILES_MANIFEST_FILE -u RUNFILES_MANIFEST_ONLY \
     -u JAVA_RUNFILES -u PYTHON_RUNFILES \
     ./bazel-bin/examples/py_native/bin >& $TEST_log \
-    || fail "//examples/py_native:bin execution failed"
-  expect_log "Fib(5) == 8"
-  # Using python <zipfile> to run the python package
-  python ./bazel-bin/examples/py_native/bin.zip >& $TEST_log \
     || fail "//examples/py_native:bin execution failed"
   expect_log "Fib(5) == 8"
   assert_test_ok //examples/py_native:test

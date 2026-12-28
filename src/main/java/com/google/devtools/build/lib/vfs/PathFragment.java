@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.vfs;
 import static com.google.devtools.build.lib.skyframe.serialization.strings.UnsafeStringCodec.stringCodec;
 import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 
+import com.google.common.base.Ascii;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.skyframe.serialization.LeafDeserializationContext;
@@ -71,16 +72,8 @@ public abstract sealed class PathFragment
    * <p>The ordering imposed by this comparator differs from that of {@link
    * #compareTo(PathFragment)} as it sorts {@code foo/bar-baz/quz} after {@code foo/bar/quz} - it
    * has the property that the children of a path are sorted directly after their parent.
-   *
-   * <p>Note that the ordering imposed by this comparator is <em>not</em> consistent with equals if
-   * applied to paths that differ only in case on Windows. Paths of artifacts in a single build are
-   * known to not be affected by this as Bazel ensures that there is only a single artifact per
-   * equivalence class of {@link PathFragment}.
    */
-  // TODO(bazel-team): Consider making this the default comparator for PathFragment and revisit the
-  //  choice to assume case sensitivity based on the host OS. Windows case sensitivity is
-  //  configurable on a per-directory basis:
-  //  https://learn.microsoft.com/en-us/windows/wsl/case-sensitivity
+  // TODO(bazel-team): Consider making this the default comparator for PathFragment.
   public static final Comparator<PathFragment> HIERARCHICAL_COMPARATOR =
       (p1, p2) -> {
         int k = p1.getCommonPrefixLength(p2);
@@ -134,7 +127,8 @@ public abstract sealed class PathFragment
 
   private static PathFragment makePathFragment(String normalizedPath, int driveStrLength) {
     return switch (driveStrLength) {
-      case 0 -> new RelativePathFragment(normalizedPath);
+      case 0 ->
+          normalizedPath.isEmpty() ? EMPTY_FRAGMENT : new RelativePathFragment(normalizedPath);
       case 1 -> new UnixStyleAbsolutePathFragment(normalizedPath);
       case 3 -> new WindowsStyleAbsolutePathFragment(normalizedPath);
       default ->
@@ -271,6 +265,9 @@ public abstract sealed class PathFragment
     if (isEmpty() || other.isAbsolute()) {
       return other;
     }
+    if (other.isEmpty()) {
+      return this;
+    }
     // The path fragment is already normal, use cheaper normalization check.
     String otherStr = other.normalizedPath;
     return getRelative(otherStr, other.getDriveStrLength(), OS.needsToNormalizeSuffix(otherStr));
@@ -284,16 +281,16 @@ public abstract sealed class PathFragment
    */
   public PathFragment getRelative(String other) {
     Preconditions.checkNotNull(other);
-    return getRelative(other, OS.getDriveStrLength(other), OS.needsToNormalize(other));
-  }
-
-  private PathFragment getRelative(String other, int otherDriveStrLength, int normalizationLevel) {
     if (isEmpty()) {
       return create(other);
     }
     if (other.isEmpty()) {
       return this;
     }
+    return getRelative(other, OS.getDriveStrLength(other), OS.needsToNormalize(other));
+  }
+
+  private PathFragment getRelative(String other, int otherDriveStrLength, int normalizationLevel) {
     // This is an absolute path, simply return it
     if (otherDriveStrLength > 0) {
       String normalizedPath =
@@ -334,6 +331,26 @@ public abstract sealed class PathFragment
       newPath = normalizedPath + '/' + baseName;
     }
     return makePathFragment(newPath, getDriveStrLength());
+  }
+
+  /**
+   * Returns a strict descendant of this {@link PathFragment} formed by resolving {@code other}
+   * relative to this path.
+   *
+   * <p>Internal {@code ..} segments that stay within {@code other} (e.g. {@code "a/../b"}) are
+   * normalized away before joining with {@code this}, while paths that escape above {@code this}
+   * (e.g. {@code "../b/c"}) are rejected even if they would lexically re-enter {@code this}.
+   *
+   * @throws IllegalArgumentException if {@code other} is absolute, escapes above {@code this}, or
+   *     normalizes to empty (e.g. {@code ""}, {@code "."}, {@code "a/.."})
+   */
+  public PathFragment getRelativeDescendant(String other) {
+    PathFragment relative = create(Preconditions.checkNotNull(other));
+    Preconditions.checkArgument(
+        !relative.isAbsolute() && !relative.containsUplevelReferences() && !relative.isEmpty(),
+        "Path '%s' is not a relative descendant",
+        other);
+    return getRelative(relative);
   }
 
   /**
@@ -449,13 +466,23 @@ public abstract sealed class PathFragment
    */
   public boolean startsWithIgnoringCase(PathFragment other) {
     Preconditions.checkNotNull(other);
+    if (this == other) {
+      return true;
+    }
     // Drive strings are ASCII only and hence can be checked without conversion to Unicode.
-    if (getDriveStrLength() != other.getDriveStrLength()) {
+    int driveStrLength = getDriveStrLength();
+    if (driveStrLength != other.getDriveStrLength()) {
       return false;
     }
+    if (other.normalizedPath.length() == driveStrLength) {
+      return normalizedPath.regionMatches(true, 0, other.normalizedPath, 0, driveStrLength);
+    }
     // Convert to regular Unicode Java strings so that Unicode case mappings are applied correctly.
-    String normalizedPathUnicode = internalToUnicode(normalizedPath);
     String otherNormalizedPathUnicode = internalToUnicode(other.normalizedPath);
+    if (otherNormalizedPathUnicode.length() > normalizedPath.length()) {
+      return false;
+    }
+    String normalizedPathUnicode = internalToUnicode(normalizedPath);
     if (otherNormalizedPathUnicode.length() > normalizedPathUnicode.length()) {
       return false;
     }
@@ -464,7 +491,6 @@ public abstract sealed class PathFragment
       return false;
     }
     return normalizedPathUnicode.length() == otherNormalizedPathUnicode.length()
-        || other.normalizedPath.length() == getDriveStrLength()
         || normalizedPathUnicode.charAt(otherNormalizedPathUnicode.length()) == SEPARATOR_CHAR;
   }
 
@@ -518,8 +544,7 @@ public abstract sealed class PathFragment
   }
 
   /**
-   * Compares this path fragment to another path fragment as normalized strings, possibly ignoring
-   * casing based on the host OS.
+   * Compares this path fragment to another path fragment as normalized strings.
    *
    * <p>{@code dir/foo, dir/foo-bar/data.txt, dir/foo/data.txt} is sorted according to this method,
    * which is not consistent with viewing a path as a sequence of segments. See {@link
@@ -528,6 +553,36 @@ public abstract sealed class PathFragment
   @Override
   public int compareTo(PathFragment o) {
     return this.normalizedPath.compareTo(o.normalizedPath);
+  }
+
+  /**
+   * Compares the path strings of this and {@code other} in the same way as {@link
+   * String#CASE_INSENSITIVE_ORDER} compares their {@linkplain StringEncoding#internalToUnicode
+   * Unicode} representations.
+   *
+   * <p>This operation does not allocate if both path strings are ASCII.
+   */
+  public int compareToIgnoringCase(PathFragment other) {
+    byte[] b1 = StringUnsafe.getInternalStringBytes(normalizedPath);
+    byte[] b2 = StringUnsafe.getInternalStringBytes(other.normalizedPath);
+    int n = Math.min(b1.length, b2.length);
+    for (int i = 0; i < n; i++) {
+      byte c1 = b1[i];
+      byte c2 = b2[i];
+      if (c1 < 0 || c2 < 0) {
+        // Non-ASCII characters require decoding.
+        return internalToUnicode(normalizedPath)
+            .compareToIgnoreCase(internalToUnicode(other.normalizedPath));
+      }
+      if (c1 != c2) {
+        char lower1 = Ascii.toLowerCase((char) c1);
+        char lower2 = Ascii.toLowerCase((char) c2);
+        if (lower1 != lower2) {
+          return lower1 - lower2;
+        }
+      }
+    }
+    return b1.length - b2.length;
   }
 
   ////////////////////////////////////////////////////////////////////////
@@ -582,6 +637,9 @@ public abstract sealed class PathFragment
    * <p>This operation is O(N) on the length of the string.
    */
   public String getSegment(int index) {
+    if (index < 0) {
+      throw new IllegalArgumentException("Illegal segment index: " + index);
+    }
     int n = normalizedPath.length();
     int segmentCount = 0;
     int i;
@@ -601,7 +659,7 @@ public abstract sealed class PathFragment
       ++segmentCount;
     }
     int endi = i;
-    if (index < 0 || index >= segmentCount) {
+    if (index >= segmentCount) {
       throw new IllegalArgumentException("Illegal segment index: " + index);
     }
     return normalizedPath.substring(starti, endi);
@@ -680,6 +738,9 @@ public abstract sealed class PathFragment
       driveStrLength = this.getDriveStrLength();
       endi = Math.max(endi, driveStrLength);
     }
+    if (starti == 0 && endi == n) {
+      return this;
+    }
     return makePathFragment(normalizedPath.substring(starti, endi), driveStrLength);
   }
 
@@ -692,10 +753,17 @@ public abstract sealed class PathFragment
       throw new IllegalArgumentException(
           String.format("Invalid number of components (%d)", numComponents));
     }
-    if (numComponents >= this.segmentCount()) {
+    int n = normalizedPath.length();
+    int i = getDriveStrLength();
+    for (; i < n && numComponents > 0; ++i) {
+      if (normalizedPath.charAt(i) == SEPARATOR_CHAR) {
+        --numComponents;
+      }
+    }
+    if (i >= n) {
       return EMPTY_FRAGMENT;
     }
-    return this.subFragment(numComponents);
+    return new RelativePathFragment(normalizedPath.substring(i));
   }
 
   /**
@@ -988,6 +1056,11 @@ public abstract sealed class PathFragment
     @Override
     public Class<PathFragment> getEncodedClass() {
       return PathFragment.class;
+    }
+
+    @Override
+    public SerializationLayout getSerializationLayout() {
+      return SerializationLayout.AUTO_CODEC;
     }
 
     @Override

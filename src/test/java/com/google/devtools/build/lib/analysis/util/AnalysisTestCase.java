@@ -52,7 +52,6 @@ import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
-import com.google.devtools.build.lib.compress.CompressionServiceImpl;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
 import com.google.devtools.build.lib.packages.NativeAspectClass;
 import com.google.devtools.build.lib.packages.PackageFactory;
@@ -208,7 +207,6 @@ public abstract class AnalysisTestCase extends FoundationTestCase {
         .setWorkspaceStatusActionFactory(workspaceStatusActionFactory)
         .setExtraSkyFunctions(analysisMock.getSkyFunctions(directories))
         .setSyscallCache(delegatingSyscallCache)
-        .setCompressionService(new CompressionServiceImpl())
         .allowExternalRepositories(allowExternalRepositories())
         .build();
   }
@@ -230,7 +228,7 @@ public abstract class AnalysisTestCase extends FoundationTestCase {
                     .addAll(analysisMock.getPrecomputedValues())
                     .add(
                         PrecomputedValue.injected(
-                            ModuleFileFunction.REGISTRIES, ImmutableSet.of(registry.getUrl())))
+                            ModuleFileFunction.REGISTRIES, ImmutableList.of(registry.getUrl())))
                     .build())
             .build(ruleClassProvider, fileSystem);
     useConfiguration();
@@ -261,7 +259,7 @@ public abstract class AnalysisTestCase extends FoundationTestCase {
     skyframeExecutor.injectExtraPrecomputedValues(
         ImmutableList.of(
             PrecomputedValue.injected(
-                ModuleFileFunction.REGISTRIES, ImmutableSet.of(registry.getUrl()))));
+                ModuleFileFunction.REGISTRIES, ImmutableList.of(registry.getUrl()))));
   }
 
   /** Resets the SkyframeExecutor, as if a clean had been executed. */

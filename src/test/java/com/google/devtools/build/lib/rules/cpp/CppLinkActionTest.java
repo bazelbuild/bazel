@@ -20,7 +20,7 @@ import com.google.common.base.Joiner;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.CommandLineLimits;
 import com.google.devtools.build.lib.actions.CommandLines.CommandLineAndParamFileInfo;
@@ -544,13 +544,17 @@ action_configs = [action_config(
     SpawnAction linkAction = (SpawnAction) Iterables.getOnlyElement(getActions("//foo", "CppLink"));
 
     List<String> commandLine = linkAction.getArguments();
-    assertThat(commandLine).hasSize(12);
+    assertThat(commandLine).hasSize(13);
     assertThat(commandLine.get(0)).endsWith("custom/crosstool/scripts/link_dynamic_library.sh");
-    assertThat(commandLine.get(7)).isEqualTo("yes");
-    assertThat(commandLine.get(8)).endsWith("tools/cpp/build_interface_so");
-    assertThat(commandLine.get(9)).endsWith("foo.so");
-    assertThat(commandLine.get(10)).endsWith("bin/foo/libfoo.ifso");
-    assertThat(commandLine.get(11)).isEqualTo("dynamic_library_linker_tool");
+    assertThat(commandLine.get(8)).isEqualTo("yes");
+    assertThat(commandLine.get(9))
+        .endsWith(
+            getAnalysisMock().isThisBazel()
+                ? "cc/private/toolchain/build_interface_so"
+                : "tools/cpp/build_interface_so");
+    assertThat(commandLine.get(10)).endsWith("foo.so");
+    assertThat(commandLine.get(11)).endsWith("bin/foo/libfoo.ifso");
+    assertThat(commandLine.get(12)).isEqualTo("dynamic_library_linker_tool");
   }
 
   @Test
@@ -698,8 +702,8 @@ cc_binary(name = "tool")
 
     SpawnAction linkAction = (SpawnAction) Iterables.getOnlyElement(getActions("//foo", "CppLink"));
 
-    SpecialArtifact testTreeArtifact =
-        (SpecialArtifact) ActionsTestUtil.getInput(linkAction, "library_directory");
+    TreeArtifact testTreeArtifact =
+        (TreeArtifact) ActionsTestUtil.getInput(linkAction, "library_directory");
     TreeFileArtifact library0 = TreeFileArtifact.createTreeOutput(testTreeArtifact, "library0.o");
     TreeFileArtifact library1 = TreeFileArtifact.createTreeOutput(testTreeArtifact, "library1.o");
 

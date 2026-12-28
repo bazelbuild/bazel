@@ -29,7 +29,6 @@ import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.events.StoredEventHandler;
@@ -64,6 +63,7 @@ import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Filesystem;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading.Code;
+import com.google.devtools.build.lib.server.FailureDetails.StarlarkLoading;
 import com.google.devtools.build.lib.skyframe.IgnoredSubdirectoriesValue.InvalidIgnorePathException;
 import com.google.devtools.build.lib.skyframe.MacroInstanceFunction.NoSuchMacroInstanceException;
 import com.google.devtools.build.lib.skyframe.PackageFunctionWithMultipleGlobDeps.SkyframeGlobbingIOException;
@@ -73,6 +73,7 @@ import com.google.devtools.build.lib.skyframe.StarlarkBuiltinsFunction.BuiltinsF
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.vfs.DetailedIOException;
+import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -87,11 +88,13 @@ import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.ForOverride;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -105,6 +108,7 @@ import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Module;
+import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.syntax.FileOptions;
 import net.starlark.java.syntax.Location;
@@ -586,6 +590,11 @@ public abstract class PackageFunction implements SkyFunction {
       return null;
     }
 
+    StarlarkAllowlist.checkOversizedTransitiveClosureAllowlist(packageFactory, pkgBuilder, env);
+    if (env.valuesMissing()) {
+      return null;
+    }
+
     Packageoid packageoid = pkgBuilder.finishBuild();
 
     pkgBuilder.getLocalEventHandler().replayOn(env.getListener());
@@ -629,8 +638,7 @@ public abstract class PackageFunction implements SkyFunction {
     if (packageoid instanceof Package pkg) {
       return new PackageValue(pkg);
     } else if (packageoid instanceof PackagePiece.ForBuildFile pkgPiece) {
-      return new PackagePieceValue.ForBuildFile(
-          pkgPiece, starlarkBuiltinsValue.starlarkSemantics, pkgBuilder.getMainRepoMapping());
+      return new PackagePieceValue.ForBuildFile(pkgPiece, starlarkBuiltinsValue.starlarkSemantics);
     } else {
       throw new IllegalStateException("Unexpected packageoid type: " + packageoid.getClass());
     }
@@ -705,7 +713,7 @@ public abstract class PackageFunction implements SkyFunction {
       Predicate<PackageIdentifier> isUnderExperimental,
       Predicate<PackageIdentifier> isUnderPrototype,
       ActionOnFilesystemErrorCodeLoadingBzlFile actionOnFilesystemErrorCodeLoadingBzlFile)
-      throws NoSuchPackageException, InterruptedException {
+      throws PackageFunctionException, InterruptedException {
     List<BzlLoadValue> bzlLoads;
     try {
       bzlLoads =
@@ -742,10 +750,10 @@ public abstract class PackageFunction implements SkyFunction {
           filesystemCode)) {
         exceptionBuilder.setFilesystemCode(filesystemCode);
       } else {
-        exceptionBuilder.setPackageLoadingCode(PackageLoading.Code.IMPORT_STARLARK_FILE_ERROR);
+        exceptionBuilder.setPackageLoadingCode(packageLoadingCodeForBzlLoadFailure(e));
       }
       exceptionBuilder.setTransience(e.getTransience());
-      throw exceptionBuilder.buildCause();
+      throw exceptionBuilder.build();
     }
 
     // Build map of loaded modules.
@@ -763,7 +771,7 @@ public abstract class PackageFunction implements SkyFunction {
       PackageIdentifier packageId,
       Label label,
       @Nullable BzlLoadFunction bzlLoadFunctionForInlining)
-      throws NoSuchPackageException, InterruptedException {
+      throws PackageFunctionException, InterruptedException {
     List<BzlLoadValue.Key> keys = ImmutableList.of(BzlLoadValue.keyForBuildPrelude(label));
     try {
       List<BzlLoadValue> loads =
@@ -783,9 +791,21 @@ public abstract class PackageFunction implements SkyFunction {
           .setPackageIdentifier(packageId)
           .setException(rootCause instanceof IOException ? (IOException) rootCause : null)
           .setMessage(e.getMessage())
-          .setPackageLoadingCode(PackageLoading.Code.IMPORT_STARLARK_FILE_ERROR)
-          .buildCause();
+          .setPackageLoadingCode(packageLoadingCodeForBzlLoadFailure(e))
+          .setTransience(e.getTransience())
+          .build();
     }
+  }
+
+  private static PackageLoading.Code packageLoadingCodeForBzlLoadFailure(BzlLoadFailedException e) {
+    // The exception cause chain does not survive transitive loads; inspect the DetailedExitCode.
+    FailureDetail failureDetail = e.getDetailedExitCode().getFailureDetail();
+    if (failureDetail.hasPackageLoading()) {
+      return failureDetail.getPackageLoading().getCode();
+    }
+    return failureDetail.getStarlarkLoading().getCode() == StarlarkLoading.Code.IO_ERROR
+        ? PackageLoading.Code.OTHER_IO_EXCEPTION
+        : PackageLoading.Code.IMPORT_STARLARK_FILE_ERROR;
   }
 
   /**
@@ -884,8 +904,7 @@ public abstract class PackageFunction implements SkyFunction {
         continue;
       }
       List<PackageLookupValue.Key> subpackagePackageLookupKeys = new ArrayList<>();
-      String labelName = label.getName();
-      PathFragment labelAsRelativePath = PathFragment.create(labelName).getParentDirectory();
+      PathFragment labelAsRelativePath = dir.relativeTo(pkgDir);
       PathFragment subpackagePath = pkgDir;
       for (String segment : labelAsRelativePath.segments()) {
         // Please note that the order from the shallowest path to the deepest is preserved.
@@ -1004,8 +1023,6 @@ public abstract class PackageFunction implements SkyFunction {
     RepositoryMappingValue repositoryMappingValue =
         (RepositoryMappingValue)
             env.getValue(RepositoryMappingValue.key(packageId.getRepository()));
-    RepositoryMappingValue mainRepositoryMappingValue =
-        (RepositoryMappingValue) env.getValue(RepositoryMappingValue.key(RepositoryName.MAIN));
     RootedPath buildFileRootedPath = packageLookupValue.getRootedPath(packageId);
     FileValue buildFileValue = getBuildFileValue(env, buildFileRootedPath);
     RuleVisibility defaultVisibility = PrecomputedValue.DEFAULT_VISIBILITY.get(env);
@@ -1035,13 +1052,14 @@ public abstract class PackageFunction implements SkyFunction {
     }
 
     RepositoryMapping repositoryMapping = repositoryMappingValue.repositoryMapping();
-    RepositoryMapping mainRepositoryMapping = mainRepositoryMappingValue.repositoryMapping();
     Label preludeLabel = null;
 
     // Load (optional) prelude, which determines environment.
     ImmutableMap<String, Object> preludeBindings = null;
     // Can be null in tests.
-    if (packageFactory != null) {
+    if (packageFactory != null
+        && !starlarkBuiltinsValue.starlarkSemantics.getBool(
+            BuildLanguageOptions.EXPERIMENTAL_DISABLE_BUILD_PRELUDE)) {
       // Load the prelude from the same repository as the package being loaded.
       Label rawPreludeLabel = packageFactory.getRuleClassProvider().getPreludeLabel();
       if (rawPreludeLabel != null) {
@@ -1049,12 +1067,7 @@ public abstract class PackageFunction implements SkyFunction {
             PackageIdentifier.create(
                 packageId.getRepository(), rawPreludeLabel.getPackageFragment());
         preludeLabel = Label.createUnvalidated(preludePackage, rawPreludeLabel.getName());
-        Module prelude;
-        try {
-          prelude = loadPrelude(env, packageId, preludeLabel, bzlLoadFunctionForInlining);
-        } catch (NoSuchPackageException e) {
-          throw new PackageFunctionException(e, Transience.PERSISTENT);
-        }
+        Module prelude = loadPrelude(env, packageId, preludeLabel, bzlLoadFunctionForInlining);
         if (prelude == null) {
           return null; // skyframe restart
         }
@@ -1136,22 +1149,18 @@ public abstract class PackageFunction implements SkyFunction {
         } catch (LabelSyntaxException e) {
           throw new IllegalStateException("Failed to construct label representing BUILD file", e);
         }
-        try {
-          loadedModules =
-              loadBzlModules(
-                  env,
-                  packageId,
-                  "file " + buildFileLabel.getCanonicalForm(),
-                  programLoads,
-                  keys.build(),
-                  starlarkBuiltinsValue.starlarkSemantics,
-                  bzlLoadFunctionForInlining,
-                  packageFactory.getRuleClassProvider()::isPackageUnderExperimental,
-                  packageFactory.getRuleClassProvider()::isPackageUnderPrototypes,
-                  actionOnFilesystemErrorCodeLoadingBzlFile);
-        } catch (NoSuchPackageException e) {
-          throw new PackageFunctionException(e, Transience.PERSISTENT);
-        }
+        loadedModules =
+            loadBzlModules(
+                env,
+                packageId,
+                "file " + buildFileLabel.getCanonicalForm(),
+                programLoads,
+                keys.build(),
+                starlarkBuiltinsValue.starlarkSemantics,
+                bzlLoadFunctionForInlining,
+                packageFactory.getRuleClassProvider()::isPackageUnderExperimental,
+                packageFactory.getRuleClassProvider()::isPackageUnderPrototypes,
+                actionOnFilesystemErrorCodeLoadingBzlFile);
         if (loadedModules == null) {
           return null; // skyframe restart
         }
@@ -1159,7 +1168,8 @@ public abstract class PackageFunction implements SkyFunction {
 
       // From this point on, no matter whether the function returns
       // successfully or throws an exception, there will be no more
-      // Skyframe restarts.
+      // Skyframe restarts unless a label is printed before the main
+      // repo mapping is available.
       committed = true;
 
       long startTimeNanos = BlazeClock.nanoTime();
@@ -1184,7 +1194,6 @@ public abstract class PackageFunction implements SkyFunction {
                   repositoryMappingValue.associatedModuleVersion(),
                   starlarkBuiltinsValue.starlarkSemantics,
                   repositoryMapping,
-                  mainRepositoryMapping,
                   cpuBoundSemaphore.get(),
                   /* (Nullable) */ compiled.generatorMap,
                   configSettingVisibilityPolicy,
@@ -1196,39 +1205,50 @@ public abstract class PackageFunction implements SkyFunction {
                   repositoryMappingValue.associatedModuleVersion(),
                   starlarkBuiltinsValue.starlarkSemantics,
                   repositoryMapping,
-                  mainRepositoryMapping,
                   cpuBoundSemaphore.get(),
                   /* (Nullable) */ compiled.generatorMap,
                   configSettingVisibilityPolicy,
                   globber);
+      pkgBuilder.setMainRepoMappingSupplier(LazyMainRepoMapping.supplier(env));
 
       pkgBuilder.mergePackageArgsFrom(
           PackageArgs.builder().setDefaultVisibility(defaultVisibility));
       pkgBuilder.mergePackageArgsFrom(repoPackageArgsValue.getPackageArgs());
 
       if (compiled.ok()) {
-        packageFactory.executeBuildFile(
-            pkgBuilder,
-            compiled.prog,
-            compiled.globs,
-            compiled.globsWithDirs,
-            compiled.subpackages,
-            compiled.predeclared,
-            loadedModules,
-            starlarkBuiltinsValue.starlarkSemantics);
-        // TODO: b/155396641 - Validate that transitive visibility groups are correctly declared and
-        // that this package is a member of all transitive visibility groups it declares, but
-        // probably not in this part of the code.
-        if (packagePieceId == null) {
-          try {
-            ((Package.Builder) pkgBuilder)
-                .expandAllRemainingMacros(starlarkBuiltinsValue.starlarkSemantics);
-          } catch (EvalException ex) {
-            pkgBuilder
-                .getLocalEventHandler()
-                .handle(Package.error(null, ex.getMessageWithStack(), Code.STARLARK_EVAL_ERROR));
-            pkgBuilder.setContainsErrors();
+        try {
+          packageFactory.executeBuildFile(
+              pkgBuilder,
+              compiled.prog,
+              compiled.globs,
+              compiled.globsWithDirs,
+              compiled.subpackages,
+              compiled.predeclared,
+              loadedModules,
+              starlarkBuiltinsValue.starlarkSemantics);
+          // TODO: b/155396641 - Validate that transitive visibility groups are correctly declared
+          // and that this package is a member of all transitive visibility groups it declares, but
+          // probably not in this part of the code.
+          if (packagePieceId == null) {
+            try {
+              ((Package.Builder) pkgBuilder)
+                  .expandAllRemainingMacros(starlarkBuiltinsValue.starlarkSemantics);
+            } catch (EvalException ex) {
+              pkgBuilder
+                  .getLocalEventHandler()
+                  .handle(Package.error(null, ex.getMessageWithStack(), Code.STARLARK_EVAL_ERROR));
+              pkgBuilder.setContainsErrors();
+            }
           }
+        } catch (Starlark.UncheckedEvalException e) {
+          if (!LazyMainRepoMapping.isMissingDep(e)) {
+            throw e;
+          }
+          // A label was printed before the main repo mapping was available. Restart and evaluate
+          // the BUILD file again once it is, reusing the compiled BUILD file.
+          checkState(env.valuesMissing());
+          committed = false;
+          return null;
         }
       } else {
         // Execution not attempted due to static errors.
@@ -1316,8 +1336,13 @@ public abstract class PackageFunction implements SkyFunction {
                   .getFailureDetail()
                   .getFilesystem()
                   .getCode());
-        } else {
+        } else if (e instanceof FileNotFoundException) {
+          builder.setPackageLoadingCode(
+              PackageLoading.Code.TRANSIENT_INCONSISTENT_FILESYSTEM_ERROR);
+        } else if (e instanceof FileAccessException) {
           builder.setPackageLoadingCode(PackageLoading.Code.BUILD_FILE_MISSING);
+        } else {
+          builder.setPackageLoadingCode(PackageLoading.Code.OTHER_IO_EXCEPTION);
         }
         throw builder.build();
       }
@@ -1441,12 +1466,20 @@ public abstract class PackageFunction implements SkyFunction {
     ConfigSettingVisibilityPolicy configSettingVisibilityPolicy =
         PrecomputedValue.CONFIG_SETTING_VISIBILITY_POLICY.get(env);
 
+    Package.Declarations declarations = buildFilePiece.getDeclarations();
+    Set<Label> extraLoads = new LinkedHashSet<>();
+    for (PackagePiece piece : allPackagePieces.getPackagePieces().values()) {
+      extraLoads.addAll(piece.getDeclarations().getExtraLoads());
+    }
+    if (!extraLoads.isEmpty()) {
+      declarations = declarations.withExtraLoads(extraLoads);
+    }
+
     Package.Builder pkgBuilder =
         packageFactory.newPackageFromPackagePiecesBuilder(
             buildFilePiece.getMetadata(),
-            buildFilePiece.getDeclarations(),
+            declarations,
             nonFinalizerPackagePiecesValue.starlarkSemantics(),
-            nonFinalizerPackagePiecesValue.mainRepositoryMapping(),
             cpuBoundSemaphore.get(),
             /* generatorMap= */ null,
             configSettingVisibilityPolicy,

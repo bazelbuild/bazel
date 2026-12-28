@@ -21,7 +21,6 @@ import com.google.common.base.Preconditions;
 import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.actions.FileValue;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.bazel.bzlmod.NonRegistryOverride;
@@ -183,10 +182,18 @@ public final class RepositoryFetchFunction implements SkyFunction {
               env,
               "starlark-repository-" + repositoryName.getName(),
               (workerEnv) -> {
-                return computeInternal(
-                    workerEnv, repositoryName, starlarkSemantics, repoRoot, repoDefinition);
+                var value =
+                    computeInternal(
+                        workerEnv, repositoryName, starlarkSemantics, repoRoot, repoDefinition);
+                // An ongoing progress event has no matching finished event if computeInternal
+                // returns null for deps in error, or finds the repo up to date after the
+                // CancellationException retry below. A null return is final because the worker
+                // never sees Skyframe restarts.
+                workerEnv.getListener().post(RepositoryFetchProgress.finished(repositoryName));
+                return value;
               });
         } catch (ExecutionException e) {
+          env.getListener().post(RepositoryFetchProgress.finished(repositoryName));
           Throwables.throwIfInstanceOf(e.getCause(), RepositoryFunctionException.class);
           Throwables.throwIfInstanceOf(e.getCause(), InterruptedException.class);
           Throwables.throwIfUnchecked(e.getCause());
@@ -266,6 +273,15 @@ public final class RepositoryFetchFunction implements SkyFunction {
           if (digestWriter
               .areRepositoryAndMarkerFileConsistent(env, candidate.recordedInputsFile())
               .isEmpty()) {
+            // The recorded inputs file of an entry can outlive its contents directory, for example
+            // if another process deleted it. Treat such an entry as a miss instead of failing.
+            Boolean contentsDirExists = isDirectory(env, candidate.contentsDir());
+            if (contentsDirExists == null) {
+              return null;
+            }
+            if (!contentsDirExists) {
+              continue;
+            }
             if (setupOverride(candidate.contentsDir().asFragment(), env, repoRoot, repositoryName)
                 == null) {
               return null;
@@ -309,7 +325,14 @@ public final class RepositoryFetchFunction implements SkyFunction {
       // repository as valid even though it is in an inconsistent state. Clear the marker file and
       // only recreate it after fetching is done to prevent this scenario.
       DigestWriter.clearMarkerFile(directories, repositoryName);
-      FetchResult result = fetchAndHandleEvents(repoDefinition, repoRoot, env, repositoryName);
+      FetchResult result;
+      try (var span =
+          Profiler.instance()
+              .profile(
+                  ProfilerTask.REPO_CONTENTS_CACHE,
+                  () -> "Run repository rule: " + repositoryName)) {
+        result = fetchAndHandleEvents(repoDefinition, repoRoot, env, repositoryName);
+      }
       if (result == null) {
         return null;
       }
@@ -366,28 +389,13 @@ public final class RepositoryFetchFunction implements SkyFunction {
           RootedPath cachedRepoDirRootedPath =
               RootedPath.toRootedPath(
                   Root.absoluteRoot(cachedRepoDir.getFileSystem()), cachedRepoDir);
-          // Don't forget to register a FileStateValue on the cache repo dir, so that we know to
+          // Don't forget to register a FileValue on the cache repo dir, so that we know to
           // refetch if the cache entry gets GC'd from under us or the entire cache is deleted.
-          //
-          // Note that registering a FileValue dependency instead would lead to subtly incorrect
-          // behavior when the repo contents cache directory is deleted between builds:
-          // 1. We register a FileValue dependency on the cache entry.
-          // 2. Before the next build, the repo contents cache directory is deleted.
-          // 3. On the next build, FileSystemValueChecker invalidates the underlying
-          //    FileStateValue, which in turn results in the FileValue and the current
-          //    RepositoryDirectoryValue being marked as dirty.
-          // 4. Skyframe visits the dirty nodes bottom up to check for actual changes. In
-          //    particular, it reevaluates FileFunction before RepositoryFetchFunction and thus
-          //    the FileValue of the repo contents cache directory is locked in as non-existent
-          //    before RepositoryFetchFunction can recreate it.
-          // 5. Any other SkyFunction that depends on the FileValue of a file in the repo (e.g.
-          //    PackageFunction) will report that file as missing since the resolved path has a
-          //    parent that is non-existent.
-          // By using FileStateValue directly, which benefits from special logic built into
-          // DirtinessCheckerUtils that recognizes the repo contents cache directories with
-          // non-UUID names and prevents locking in their value during dirtiness checking, we
-          // avoid 4. and thus the incorrect missing file errors in 5.
-          if (env.getValue(FileStateValue.key(cachedRepoDirRootedPath)) == null) {
+          // The FileValue also depends on the parent directories of the entry, which is only safe
+          // since those in the repo contents cache are never invalidated and thus can't be locked
+          // in as non-existent before a refetch recreates them, see
+          // ExternalFilesHelper.FileType.REPO_CONTENTS_CACHE_DIRS.
+          if (env.getValue(FileValue.key(cachedRepoDirRootedPath)) == null) {
             return null;
           }
         }
@@ -634,19 +642,6 @@ public final class RepositoryFetchFunction implements SkyFunction {
       return null;
     }
 
-    @Nullable RepositoryMapping mainRepoMapping;
-    if (NonRegistryOverride.BOOTSTRAP_REPO_RULES.contains(repoDefinition.repoRule().id())) {
-      // Avoid a cycle.
-      mainRepoMapping = null;
-    } else {
-      var mainRepoMappingValue =
-          (RepositoryMappingValue) env.getValue(RepositoryMappingValue.key(RepositoryName.MAIN));
-      if (mainRepoMappingValue == null) {
-        return null;
-      }
-      mainRepoMapping = mainRepoMappingValue.repositoryMapping();
-    }
-
     IgnoredSubdirectoriesValue ignoredSubdirectories =
         (IgnoredSubdirectoriesValue) env.getValue(IgnoredSubdirectoriesValue.key());
     if (env.valuesMissing()) {
@@ -676,14 +671,31 @@ public final class RepositoryFetchFunction implements SkyFunction {
           StarlarkThread.create(
               mu,
               starlarkSemantics,
-              "repository " + repoName.getDisplayForm(mainRepoMapping),
+              "repository " + repoName.getNameWithAt(),
               SymbolGenerator.create("fetching " + repoName));
       thread.setPrintHandler(Event.makeDebugPrintHandler(env.getListener()));
       starlarkRepositoryContext.storeRepoMappingRecorderInThread(thread);
 
-      // We sort of want a starlark thread context here, but no extra info is needed. So we just
-      // use an anonymous class.
-      new StarlarkThreadContext(() -> mainRepoMapping) {}.storeInThread(thread);
+      // The thread context only serves to render labels in print() and fail() output with
+      // apparent repo names. The main repo mapping is looked up lazily; since `env` is a worker
+      // environment, the lookup blocks until the value is available instead of returning null.
+      boolean isBootstrapRepoRule =
+          NonRegistryOverride.BOOTSTRAP_REPO_RULES.contains(repoDefinition.repoRule().id());
+      new StarlarkThreadContext() {
+        @Override
+        @Nullable
+        public RepositoryMapping getMainRepoMapping() throws InterruptedException {
+          if (isBootstrapRepoRule) {
+            // The main repo mapping depends on these repos having been fetched, so looking it up
+            // would form a cycle.
+            return null;
+          }
+          var value =
+              (RepositoryMappingValue)
+                  env.getValue(RepositoryMappingValue.key(RepositoryName.MAIN));
+          return value == null ? null : value.repositoryMapping();
+        }
+      }.storeInThread(thread);
       if (starlarkRepositoryContext.isRemotable()) {
         // If a rule is declared remotable then invalidate it if remote execution gets
         // enabled or disabled.
@@ -825,6 +837,31 @@ public final class RepositoryFetchFunction implements SkyFunction {
     throw new RepositoryFunctionException(
         new AlreadyReportedRepositoryAccessException(new IOException(message)),
         Transience.PERSISTENT);
+  }
+
+  /**
+   * Returns whether {@code path} is a directory, or null if Skyframe values are missing.
+   *
+   * <p>Uses the same {@link FileValue} key as {@link #symlinkRepoRoot}, so that the repo is
+   * refetched if the directory goes away later.
+   */
+  @Nullable
+  private static Boolean isDirectory(Environment env, Path path) throws InterruptedException {
+    FileValue fileValue;
+    try {
+      fileValue =
+          (FileValue)
+              env.getValueOrThrow(
+                  FileValue.key(
+                      RootedPath.toRootedPath(Root.absoluteRoot(path.getFileSystem()), path)),
+                  IOException.class);
+    } catch (IOException e) {
+      return false;
+    }
+    if (fileValue == null) {
+      return null;
+    }
+    return fileValue.isDirectory();
   }
 
   @Nullable

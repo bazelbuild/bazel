@@ -50,7 +50,6 @@ import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.util.Collection;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Semaphore;
 import javax.annotation.Nullable;
@@ -219,11 +218,10 @@ public final class PackageFactory {
   public Package.Builder newPackageBuilder(
       PackageIdentifier packageId,
       RootedPath filename,
-      Optional<String> associatedModuleName,
-      Optional<String> associatedModuleVersion,
+      String associatedModuleName,
+      String associatedModuleVersion,
       StarlarkSemantics starlarkSemantics,
       RepositoryMapping repositoryMapping,
-      RepositoryMapping mainRepositoryMapping,
       @Nullable Semaphore cpuBoundSemaphore,
       @Nullable ImmutableMap<Location, String> generatorMap,
       @Nullable ConfigSettingVisibilityPolicy configSettingVisibilityPolicy,
@@ -232,7 +230,6 @@ public final class PackageFactory {
         packageSettings,
         packageId,
         filename,
-        ruleClassProvider.getRunfilesPrefix(),
         associatedModuleName,
         associatedModuleVersion,
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_NO_IMPLICIT_FILE_EXPORT),
@@ -240,7 +237,6 @@ public final class PackageFactory {
             BuildLanguageOptions.INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS),
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_SYMBOLIC_MACRO_STRICT_ATTRS),
         repositoryMapping,
-        mainRepositoryMapping,
         cpuBoundSemaphore,
         packageOverheadEstimator,
         generatorMap,
@@ -259,7 +255,6 @@ public final class PackageFactory {
       Package.Metadata metadata,
       Package.Declarations declarations,
       StarlarkSemantics starlarkSemantics,
-      RepositoryMapping mainRepositoryMapping,
       @Nullable Semaphore cpuBoundSemaphore,
       @Nullable ImmutableMap<Location, String> generatorMap,
       @Nullable ConfigSettingVisibilityPolicy configSettingVisibilityPolicy,
@@ -273,7 +268,6 @@ public final class PackageFactory {
         starlarkSemantics.getBool(
             BuildLanguageOptions.INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS),
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_SYMBOLIC_MACRO_STRICT_ATTRS),
-        mainRepositoryMapping,
         cpuBoundSemaphore,
         packageOverheadEstimator,
         generatorMap,
@@ -291,11 +285,10 @@ public final class PackageFactory {
   public PackagePiece.ForBuildFile.Builder newPackagePieceForBuildFileBuilder(
       PackagePieceIdentifier.ForBuildFile packagePieceId,
       RootedPath filename,
-      Optional<String> associatedModuleName,
-      Optional<String> associatedModuleVersion,
+      String associatedModuleName,
+      String associatedModuleVersion,
       StarlarkSemantics starlarkSemantics,
       RepositoryMapping repositoryMapping,
-      RepositoryMapping mainRepositoryMapping,
       @Nullable Semaphore cpuBoundSemaphore,
       @Nullable ImmutableMap<Location, String> generatorMap,
       @Nullable ConfigSettingVisibilityPolicy configSettingVisibilityPolicy,
@@ -304,7 +297,6 @@ public final class PackageFactory {
         packageSettings,
         packagePieceId,
         filename,
-        ruleClassProvider.getRunfilesPrefix(),
         associatedModuleName,
         associatedModuleVersion,
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_NO_IMPLICIT_FILE_EXPORT),
@@ -312,7 +304,6 @@ public final class PackageFactory {
             BuildLanguageOptions.INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS),
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_SYMBOLIC_MACRO_STRICT_ATTRS),
         repositoryMapping,
-        mainRepositoryMapping,
         cpuBoundSemaphore,
         packageOverheadEstimator,
         generatorMap,
@@ -333,7 +324,6 @@ public final class PackageFactory {
       MacroInstance macro,
       PackagePieceIdentifier parentIdentifier,
       StarlarkSemantics starlarkSemantics,
-      RepositoryMapping mainRepositoryMapping,
       @Nullable Semaphore cpuBoundSemaphore,
       @Nullable ImmutableMap<String, Rule> existingRulesMapForFinalizer) {
     return PackagePiece.ForMacro.newBuilder(
@@ -344,7 +334,6 @@ public final class PackageFactory {
         starlarkSemantics.getBool(
             BuildLanguageOptions.INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS),
         starlarkSemantics.getBool(BuildLanguageOptions.INCOMPATIBLE_SYMBOLIC_MACRO_STRICT_ATTRS),
-        mainRepositoryMapping,
         cpuBoundSemaphore,
         packageOverheadEstimator,
         /* enableNameConflictChecking= */ true,
@@ -684,7 +673,10 @@ public final class PackageFactory {
         new StarlarkFile.ParseProfiler() {
           @Override
           public long start() {
-            return Profiler.instance().nanoTimeMaybe();
+            Profiler profiler = Profiler.instance();
+            return profiler.isProfiling(ProfilerTask.STARLARK_PARSER)
+                ? profiler.nanoTimeMaybe()
+                : -1L;
           }
 
           @Override
@@ -699,7 +691,12 @@ public final class PackageFactory {
         new StarlarkThread.CallProfiler() {
           @Override
           public long start() {
-            return Profiler.instance().nanoTimeMaybe();
+            Profiler profiler = Profiler.instance();
+            return profiler.isProfiling(ProfilerTask.STARLARK_USER_FN)
+                    || profiler.isProfiling(ProfilerTask.STARLARK_BUILTIN_FN)
+                    || profiler.isProfiling(ProfilerTask.STARLARK_THREAD_CONTEXT)
+                ? profiler.nanoTimeMaybe()
+                : -1L;
           }
 
           @Override

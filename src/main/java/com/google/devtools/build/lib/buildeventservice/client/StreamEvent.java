@@ -14,24 +14,37 @@
 
 package com.google.devtools.build.lib.buildeventservice.client;
 
-import com.google.devtools.build.lib.skybridge.SkybridgeInterface;
+import static com.google.common.base.Preconditions.checkNotNull;
+
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import java.time.Instant;
 
-/** An event sent over a {@link StreamContext}. */
-@SkybridgeInterface
-public interface StreamEvent {
+/** An event sent over a {@link BuildEventServiceClient.StreamContext}. */
+public sealed interface StreamEvent {
   /** The time at which the event occurred. */
   Instant eventTime();
 
   /** The sequence number of the event. */
   long sequenceNumber();
 
-  /** An event containing a {@link BuildEventStreamProtos.BuildEvent}. */
-  interface BazelEvent extends StreamEvent {
-    /** The {@link BuildEventStreamProtos.BuildEvent} in wire format. */
-    byte[] payload();
+  /**
+   * An event containing a {@link BuildEventStreamProtos.BuildEvent}.
+   *
+   * @param payload the {@link BuildEventStreamProtos.BuildEvent}
+   */
+  record BazelEvent(
+      Instant eventTime, long sequenceNumber, BuildEventStreamProtos.BuildEvent payload)
+      implements StreamEvent {
+    public BazelEvent {
+      checkNotNull(eventTime, "eventTime");
+      checkNotNull(payload, "payload");
+    }
   }
 
   /** An event signalling the end of the stream. */
-  interface StreamFinished extends StreamEvent {}
+  record StreamFinished(Instant eventTime, long sequenceNumber) implements StreamEvent {
+    public StreamFinished {
+      checkNotNull(eventTime, "eventTime");
+    }
+  }
 }

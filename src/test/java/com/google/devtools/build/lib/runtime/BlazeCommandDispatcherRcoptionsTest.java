@@ -14,7 +14,6 @@
 package com.google.devtools.build.lib.runtime;
 
 import static com.google.common.truth.Truth.assertWithMessage;
-import static com.google.devtools.build.lib.bazel.BazelServices.BAZEL_SERVICES;
 
 import com.google.common.collect.Collections2;
 import com.google.common.collect.ImmutableList;
@@ -115,9 +114,6 @@ public class BlazeCommandDispatcherRcoptionsTest {
     String productName = TestConstants.PRODUCT_NAME;
     OptionsParsingResult startupOptionsProvider =
         OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build();
-    for (var service : BAZEL_SERVICES) {
-      service.globalInit(startupOptionsProvider, BAZEL_SERVICES);
-    }
     ServerDirectories serverDirectories =
         new ServerDirectories(
             scratch.dir("install_base"),
@@ -141,9 +137,6 @@ public class BlazeCommandDispatcherRcoptionsTest {
                     builder.setToolsRepository(TestConstants.TOOLS_REPOSITORY);
                   }
                 });
-    for (var service : BAZEL_SERVICES) {
-      runtimeBuilder.addBlazeService(service);
-    }
     this.runtime = runtimeBuilder.build();
     BlazeDirectories directories =
         new BlazeDirectories(serverDirectories, scratch.dir("pkg"), productName);

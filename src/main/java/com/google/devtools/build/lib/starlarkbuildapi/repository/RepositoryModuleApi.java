@@ -82,8 +82,15 @@ public interface RepositoryModuleApi {
             name = "local",
             defaultValue = "False",
             doc =
-                "Indicate that this rule fetches everything from the local system and should be "
-                    + "reevaluated at every fetch.",
+                """
+                Indicate that this rule fetches everything from the local system. In addition \
+                to the usual triggers for refetching a repo (for example, a change to the repo \
+                rule's definition, its attributes, or a file it reads), a local repo is \
+                refetched after every Bazel server restart, because its contents are never \
+                reused from a previous server or from the repo contents cache. It is \
+                <em>not</em> refetched on every build. Local repos are also excluded from \
+                <code>bazel vendor</code> by default.
+                """,
             named = true,
             positional = false),
         @Param(
@@ -197,13 +204,25 @@ public interface RepositoryModuleApi {
         @Param(
             name = "os_dependent",
             defaultValue = "False",
-            doc = "Indicates whether this extension is OS-dependent or not",
+            doc =
+                """
+                If true, Bazel includes the current host operating system in this extension's \
+                lockfile key. This prevents Bazel from reusing a lockfile entry created on a \
+                different operating system, and causes the extension to be evaluated separately \
+                for each operating system on which it is used.
+                """,
             named = true,
             positional = false),
         @Param(
             name = "arch_dependent",
             defaultValue = "False",
-            doc = "Indicates whether this extension is architecture-dependent or not",
+            doc =
+                """
+                If true, Bazel includes the current host CPU architecture in this extension's \
+                lockfile key. This prevents Bazel from reusing a lockfile entry created on a \
+                different architecture, and causes the extension to be evaluated separately for \
+                each architecture on which it is used.
+                """,
             named = true,
             positional = false),
         @Param(

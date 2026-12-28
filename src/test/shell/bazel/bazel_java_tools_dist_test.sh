@@ -69,7 +69,6 @@ function test_java_tools_has_desugar_deps() {
 
 function test_java_tools_has_singlejar() {
   expect_path_in_java_tools "src/java_tools/singlejar"
-  expect_path_in_java_tools "src/java_tools/singlejar/java/com/google/devtools/build/singlejar"
   expect_path_in_java_tools "src/java_tools/singlejar/java/com/google/devtools/build/zip"
 }
 
@@ -116,6 +115,12 @@ function test_java_tools_has_proguard() {
   expect_path_in_java_tools "third_party/java/proguard/proguard6.2.2/buildscripts"
   expect_path_in_java_tools "third_party/java/proguard/proguard6.2.2/src"
   expect_path_in_java_tools "third_party/java/proguard/proguard6.2.2/src/proguard"
+}
+
+function test_java_tools_has_proguard_allowlister() {
+  expect_path_in_java_tools "tools/jdk/proguard_allowlister.cc"
+  expect_path_in_java_tools "tools/jdk/proguard_allowlister_lib.cc"
+  expect_path_in_java_tools "tools/jdk/proguard_allowlister_lib.h"
 }
 
 run_suite "Java tools archive tests"

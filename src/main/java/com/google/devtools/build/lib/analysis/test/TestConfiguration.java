@@ -99,7 +99,8 @@ public class TestConfiguration extends Fragment {
             environment. Variables can be either specified by `name`, in which
             case its value will be read from the Bazel client environment, or by the
             `name=value` pair.
-            Previously set variables can be unset via `=name`.
+            Variables can be unset via `=name`, which removes both previously set variables
+            and variables that Bazel sets by default, such as `HOME`.
             This option can be used multiple times to specify several variables.
             Used only by the 'bazel test' command.
             """)
@@ -356,6 +357,18 @@ public class TestConfiguration extends Fragment {
     public abstract boolean getIncompatibleExclusiveTestSandboxed();
 
     @Option(
+        name = "incompatible_separate_test_spawn_mnemonics",
+        defaultValue = FlagConstants.DEFAULT_INCOMPATIBLE_SEPARATE_TEST_SPAWN_MNEMONICS,
+        documentationCategory = OptionDocumentationCategory.EXECUTION_STRATEGY,
+        effectTags = {OptionEffectTag.EXECUTION},
+        metadataTags = {OptionMetadataTag.INCOMPATIBLE_CHANGE},
+        help =
+            "If true, Bazel gives test.xml generation and coverage postprocessing spawns "
+                + "mnemonics distinct from TestRunner. Use "
+                + "--noincompatible_separate_test_spawn_mnemonics to retain the legacy mnemonic.")
+    public abstract boolean getIncompatibleSeparateTestSpawnMnemonics();
+
+    @Option(
         name = "experimental_split_coverage_postprocessing",
         defaultValue = FlagConstants.DEFAULT_EXPERIMENTAL_SPLIT_COVERAGE_POSTPROCESSING,
         documentationCategory = OptionDocumentationCategory.EXECUTION_STRATEGY,
@@ -481,6 +494,10 @@ public class TestConfiguration extends Fragment {
 
   public boolean incompatibleExclusiveTestSandboxed() {
     return options.getIncompatibleExclusiveTestSandboxed();
+  }
+
+  public boolean incompatibleSeparateTestSpawnMnemonics() {
+    return options.getIncompatibleSeparateTestSpawnMnemonics();
   }
 
   public boolean splitCoveragePostProcessing() {

@@ -54,7 +54,6 @@ import com.google.devtools.build.lib.io.InconsistentFilesystemException;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.rules.repository.RepositoryDirectoryValue;
 import com.google.devtools.build.lib.skyframe.ExternalFilesHelper.ExternalFileAction;
-import com.google.devtools.build.lib.skyframe.PackageLookupFunction.CrossRepositoryLabelViolationStrategy;
 import com.google.devtools.build.lib.skyframe.serialization.testutils.FsUtils;
 import com.google.devtools.build.lib.skyframe.serialization.testutils.SerializationTester;
 import com.google.devtools.build.lib.testutil.ManualClock;
@@ -62,6 +61,7 @@ import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.DigestUtils;
 import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileStateKey;
 import com.google.devtools.build.lib.vfs.FileStatus;
@@ -100,6 +100,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.StarlarkSemantics;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -119,6 +120,7 @@ public class FileFunctionTest {
   private Root pkgRoot;
   private Path outputBase;
   private Root outputBaseRoot;
+  @Nullable private Path repoContentsCachePath;
   private PathPackageLocator pkgLocator;
   private boolean fastDigest;
   private ManualClock manualClock;
@@ -129,6 +131,16 @@ public class FileFunctionTest {
     fastDigest = true;
     manualClock = new ManualClock();
     createFsAndRoot(new CustomInMemoryFs(manualClock));
+  }
+
+  @Before
+  public final void enableDigestCache() {
+    DigestUtils.configureCache(/* maximumSize= */ 100);
+  }
+
+  @After
+  public final void disableDigestCache() {
+    DigestUtils.configureCache(/* maximumSize= */ 0);
   }
 
   private void createFsAndRoot(CustomInMemoryFs fs) throws IOException {
@@ -156,7 +168,8 @@ public class FileFunctionTest {
             pkgRoot.asPath(),
             TestConstants.PRODUCT_NAME);
     ExternalFilesHelper externalFilesHelper =
-        ExternalFilesHelper.createForTesting(pkgLocatorRef, externalFileAction, directories);
+        ExternalFilesHelper.createForTesting(
+            pkgLocatorRef, externalFileAction, directories, () -> repoContentsCachePath);
     differencer = new SequencedRecordingDifferencer();
     MemoizingEvaluator evaluator =
         new InMemoryMemoizingEvaluator(
@@ -180,9 +193,7 @@ public class FileFunctionTest {
                     SkyFunctions.PACKAGE_LOOKUP,
                     new PackageLookupFunction(
                         new AtomicReference<>(ImmutableSet.of()),
-                        CrossRepositoryLabelViolationStrategy.ERROR,
                         BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY))
-                .put(SkyFunctions.LOCAL_REPOSITORY_LOOKUP, new LocalRepositoryLookupFunction())
                 .put(
                     SkyFunctions.REPOSITORY_DIRECTORY,
                     new RepositoryFetchFunction(
@@ -439,6 +450,35 @@ public class FileFunctionTest {
   }
 
   @Test
+  public void testRepoLinkedIntoRepoContentsCache() throws Exception {
+    repoContentsCachePath = fs.getPath("/repo_contents_cache");
+    Path firstEntry = repoContentsCachePath.getRelative("hash/uuid1");
+    Path secondEntry = repoContentsCachePath.getRelative("hash/uuid2");
+    file(firstEntry.getRelative("dir/file").getPathString(), "contents");
+    file(secondEntry.getRelative("dir/file").getPathString(), "contents");
+    Path repoLink = symlink("/output_base/external/repo", firstEntry.getPathString());
+    RootedPath repo = rootedPath("/output_base/external/repo");
+    RootedPath dir = rootedPath("/output_base/external/repo/dir");
+    RootedPath file = rootedPath("/output_base/external/repo/dir/file");
+
+    MemoizingEvaluator evaluator = makeEvaluator();
+    FileValue fileValue = valueForRootedPathHelper(file, evaluator);
+    assertThat(fileValue.isFile()).isTrue();
+    assertThat(fileValue.realRootedPath(file)).isEqualTo(file);
+    assertThat(valueForRootedPathHelper(repo, evaluator).isSymlink()).isFalse();
+    assertThat(filesSeen(evaluator))
+        .containsExactly(
+            rootedPath("/output_base"), rootedPath("/output_base/external"), repo, dir, file);
+
+    repoLink.delete();
+    repoLink.createSymbolicLink(secondEntry.asFragment());
+    differencer.invalidate(
+        ImmutableList.of(
+            FileStateValue.key(repo), FileStateValue.key(dir), FileStateValue.key(file)));
+    assertThat(valueForRootedPathHelper(file, evaluator)).isEqualTo(fileValue);
+  }
+
+  @Test
   public void testSymlinkAsAncestor() throws Exception {
     file("a/b/c/d");
     symlink("f", "a/b/c");
@@ -540,9 +580,9 @@ public class FileFunctionTest {
           }
         });
     Path p = file("file");
-    p.setLastModifiedTime(0L);
+    p.setLastModifiedTimeNanos(0L);
     FileValue a = valueForPath(p);
-    p.setLastModifiedTime(1L);
+    p.setLastModifiedTimeNanos(1L);
     assertThat(valueForPath(p)).isEqualTo(a);
     FileSystemUtils.writeContentAsLatin1(p, "content");
     // Same digest, but now non-empty.
@@ -553,17 +593,73 @@ public class FileFunctionTest {
   public void testUnreadableFileWithNoFastDigest() throws Exception {
     Path p = file("unreadable");
     p.chmod(0);
-    p.setLastModifiedTime(0L);
+    p.setLastModifiedTimeNanos(0L);
 
     FileValue value = valueForPath(p);
     assertThat(value.exists()).isTrue();
     assertThat(value.getDigest()).isNull();
 
-    p.setLastModifiedTime(10L);
+    p.setLastModifiedTimeNanos(10L);
     assertThat(valueForPath(p)).isNotEqualTo(value);
 
-    p.setLastModifiedTime(0L);
+    p.setLastModifiedTimeNanos(0L);
     assertThat(valueForPath(p)).isEqualTo(value);
+  }
+
+  @Test
+  public void testLoadingPhaseFilesWithNoFastDigestHaveDigest() throws Exception {
+    fastDigest = false;
+    for (String name : ImmutableList.of("BUILD", "BUILD.bazel", "defs.bzl", "defs.scl")) {
+      Path p = file("pkg/" + name, "some contents");
+      FileValue value = valueForPath(p);
+      assertWithMessage(name).that(value.getDigest()).isEqualTo(p.getDigest());
+
+      // Touching the file changes its ctime, but not its value.
+      manualClock.advanceMillis(1);
+      p.setLastModifiedTimeNanos(42);
+      assertWithMessage(name).that(valueForPath(p)).isEqualTo(value);
+
+      // Changing the contents while keeping the size changes the value.
+      manualClock.advanceMillis(1);
+      FileSystemUtils.writeContentAsLatin1(p, "SOME CONTENTS");
+      assertWithMessage(name).that(valueForPath(p)).isNotEqualTo(value);
+    }
+  }
+
+  @Test
+  public void testOtherFilesWithNoFastDigestHaveNoDigest() throws Exception {
+    fastDigest = false;
+    Path p = file("pkg/BUILD.txt", "some contents");
+    FileValue value = valueForPath(p);
+    assertThat(value.getDigest()).isNull();
+
+    manualClock.advanceMillis(1);
+    p.setLastModifiedTimeNanos(42);
+    assertThat(valueForPath(p)).isNotEqualTo(value);
+  }
+
+  @Test
+  public void testUnreadableBuildFileWithNoFastDigest() throws Exception {
+    fastDigest = false;
+    Path p = file("pkg/BUILD", "some contents");
+    p.chmod(0);
+
+    FileValue value = valueForPath(p);
+    assertThat(value.exists()).isTrue();
+    assertThat(value.getDigest()).isNull();
+
+    manualClock.advanceMillis(1);
+    p.setLastModifiedTimeNanos(42);
+    assertThat(valueForPath(p)).isNotEqualTo(value);
+  }
+
+  @Test
+  public void testBuildFileWithNoFastDigestAndNoDigestCacheHasNoDigest() throws Exception {
+    DigestUtils.configureCache(/* maximumSize= */ 0);
+    fastDigest = false;
+    Path p = file("pkg/BUILD", "some contents");
+
+    assertThat(valueForPath(p).getDigest()).isNull();
   }
 
   @Test

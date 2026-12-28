@@ -44,7 +44,7 @@ import net.starlark.java.spelling.SpellChecker;
 import net.starlark.java.syntax.Location;
 
 /** Context object for a Starlark thread evaluating the MODULE.bazel file and files it includes. */
-public class ModuleThreadContext extends StarlarkThreadContext {
+public class ModuleThreadContext implements StarlarkThreadContext {
   private boolean moduleCalled = false;
   private boolean hadNonModuleCall = false;
   private PathFragment currentModuleFilePath = LabelConstants.MODULE_DOT_BAZEL_FILE_NAME;
@@ -79,7 +79,6 @@ public class ModuleThreadContext extends StarlarkThreadContext {
       ModuleKey key,
       boolean ignoreDevDeps,
       @Nullable ImmutableMap<String, CompiledModuleFile> includeLabelToCompiledModuleFile) {
-    super(/* mainRepoMappingSupplier= */ null);
     module = InterimModule.builder().setKey(key);
     this.ignoreDevDeps = ignoreDevDeps;
     this.builtinModules = builtinModules;
@@ -190,6 +189,7 @@ public class ModuleThreadContext extends StarlarkThreadContext {
     private final boolean isolate;
     private final ArrayList<ModuleExtensionUsage.Proxy.Builder> proxyBuilders;
     private final HashBiMap<String, String> imports;
+    private final Map<String, String> importTemplates = new HashMap<>();
     private final Map<String, RepoOverride> repoOverrides;
     private final ImmutableList.Builder<Tag> tags;
 
@@ -225,6 +225,7 @@ public class ModuleThreadContext extends StarlarkThreadContext {
     void addImport(
         String localRepoName,
         String exportedName,
+        String template,
         String byWhat,
         ImmutableList<StarlarkThread.CallStackEntry> stack)
         throws EvalException {
@@ -238,6 +239,9 @@ public class ModuleThreadContext extends StarlarkThreadContext {
             exportedName, extensionName, context.repoNameUsages.get(collisionRepoName).location());
       }
       imports.put(localRepoName, exportedName);
+      if (!template.equals(exportedName)) {
+        importTemplates.put(exportedName, template);
+      }
     }
 
     public void addRepoOverride(
@@ -272,7 +276,8 @@ public class ModuleThreadContext extends StarlarkThreadContext {
               .setExtensionBzlFile(extensionBzlFile)
               .setExtensionName(extensionName)
               .setProxies(proxies)
-              .setTags(tags.build());
+              .setTags(tags.build())
+              .setImportTemplates(ImmutableMap.copyOf(importTemplates));
       if (isolate) {
         ModuleExtensionUsage.Proxy onlyProxy = Iterables.getOnlyElement(proxies);
         if (onlyProxy.getProxyName().isEmpty()) {
@@ -307,6 +312,16 @@ public class ModuleThreadContext extends StarlarkThreadContext {
             throw Starlark.errorf(
                     "Cannot import repo '%s' that has been injected into module extension '%s' at"
                         + " %s. Please refer to @%s directly.",
+                    overriddenRepoName,
+                    extensionName,
+                    override.getValue().location(),
+                    overridingRepoName)
+                .withCallStack(context.repoNameUsages.get(importedAs).stack);
+          }
+          if (overridingRepoName.equals(context.module.getRepoNameOrName())) {
+            throw Starlark.errorf(
+                    "Cannot import repo '%s' from module extension '%s' because it is overridden"
+                        + " with the root module at %s. Please refer to @%s directly.",
                     overriddenRepoName,
                     extensionName,
                     override.getValue().location(),
@@ -368,10 +383,32 @@ public class ModuleThreadContext extends StarlarkThreadContext {
     return currentModuleFilePath;
   }
 
+  /**
+   * Whether a {@code bazel_dep} on the given module has been added, under any repo name. Nodep deps
+   * are not included.
+   */
+  public boolean hasDepOnModule(String moduleName) {
+    return deps.values().stream().anyMatch(dep -> dep.name().equals(moduleName));
+  }
+
+  /** Whether an override for the given module has been added. */
+  public boolean hasOverride(String moduleName) {
+    return overrides.containsKey(moduleName);
+  }
+
   public void addOverride(String moduleName, ModuleOverride override) throws EvalException {
     if (shouldIgnoreDevDeps()) {
       return;
     }
+    addCommandLineOverride(moduleName, override);
+  }
+
+  /**
+   * Like {@link #addOverride}, but the override is added even if dev dependencies are ignored, as
+   * overrides from command-line flags are explicitly requested by the user.
+   */
+  public void addCommandLineOverride(String moduleName, ModuleOverride override)
+      throws EvalException {
     ModuleOverride existingOverride = overrides.putIfAbsent(moduleName, override);
     if (existingOverride != null) {
       throw Starlark.errorf("multiple overrides for dep %s found", moduleName);
@@ -426,7 +463,7 @@ public class ModuleThreadContext extends StarlarkThreadContext {
     }
 
     return module
-        .setRegistry(registry)
+        .setRegistryUrl(registry != null ? registry.getUrl() : null)
         .setDeps(ImmutableMap.copyOf(deps))
         .setOriginalDeps(ImmutableMap.copyOf(deps))
         .setExtensionUsages(extensionUsages.build())

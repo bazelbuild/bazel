@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.buildtool;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Preconditions;
 import com.google.common.base.Predicate;
 import com.google.common.base.Stopwatch;
 import com.google.common.base.Throwables;
@@ -84,6 +85,7 @@ import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.runtime.InstrumentationOutput;
 import com.google.devtools.build.lib.runtime.InstrumentationOutputFactory.DestinationRelativeTo;
+import com.google.devtools.build.lib.runtime.ThreadDumpModule;
 import com.google.devtools.build.lib.runtime.UiOptions;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.Execution;
@@ -112,11 +114,13 @@ import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /**
@@ -151,11 +155,12 @@ public class ExecutionTool {
   private boolean informedOutputServiceToStartTheBuild = false;
   private IncrementalPackageRoots incrementalPackageRoots;
 
-  ExecutionTool(CommandEnvironment env, BuildRequest request)
+  ExecutionTool(CommandEnvironment env, BuildRequest request, String actionExecutionSalt)
       throws AbruptExitException, InterruptedException {
     this.env = env;
     this.runtime = env.getRuntime();
     this.request = request;
+    this.actionExecutionSalt = Preconditions.checkNotNull(actionExecutionSalt);
 
     try {
       env.getExecRoot().createDirectoryAndParents();
@@ -186,8 +191,7 @@ public class ExecutionTool {
       }
     }
     actionContextRegistryBuilder.register(
-        SymlinkTreeActionContext.class,
-        new SymlinkTreeStrategy(env.getOutputService(), env.getWorkspaceName()));
+        SymlinkTreeActionContext.class, new SymlinkTreeStrategy(env.getOutputService()));
     // TODO(philwo) - the ExecutionTool should not add arbitrary dependencies on its own, instead
     // these dependencies should be added to the ActionContextConsumer of the module that actually
     // depends on them.
@@ -197,7 +201,6 @@ public class ExecutionTool {
 
     this.prefetcher = executorBuilder.getActionInputPrefetcher();
     this.executorLifecycleListeners = executorBuilder.getExecutorLifecycleListeners();
-    this.actionExecutionSalt = executorBuilder.getActionExecutionSalt();
 
     // There are many different SpawnActions, and we want to control the action context they use
     // independently from each other, for example, to run genrules locally and Java compile action
@@ -253,6 +256,10 @@ public class ExecutionTool {
     return actionContextRegistry.getContext(TestActionContext.class);
   }
 
+  SpawnStrategyRegistry getSpawnStrategyRegistry() {
+    return spawnStrategyRegistry;
+  }
+
   /**
    * Sets up for execution.
    *
@@ -280,6 +287,7 @@ public class ExecutionTool {
               env.getDirectories().getProductName() + "-",
               skyframeExecutor.getIgnoredPaths(),
               runtime.getWorkspace().doesAllowExternalRepositories(),
+              shouldCreateOutputPath(),
               skyframeExecutor::getRootForDonePackage);
       incrementalPackageRoots.eagerlyPlantSymlinksToSingleSourceRoot();
 
@@ -301,7 +309,7 @@ public class ExecutionTool {
     ActionCache actionCache = null;
     if (buildRequestOptions.getUseActionCache()) {
       try (SilentCloseable c = Profiler.instance().profile("load/reset action cache")) {
-        actionCache = getOrLoadActionCache();
+        actionCache = getOrLoadActionCache(env);
         actionCache.resetStatistics();
       }
     }
@@ -331,7 +339,6 @@ public class ExecutionTool {
           actionExecutionSalt,
           env.getOptions().getOptions(UiOptions.class).getMaxStdoutErrBytes());
     }
-    skyframeExecutor.setSaltAndDeleteActionsIfChanged(actionExecutionSalt);
     try (SilentCloseable c =
         Profiler.instance().profile("prepareSkyframeActionExecutorForExecution")) {
       skyframeExecutor.prepareSkyframeActionExecutorForExecution(
@@ -342,6 +349,7 @@ public class ExecutionTool {
           skyframeBuilder.getActionOutputDirectoryHelper());
     }
 
+    env.getBuildResultListener().setExecutionTimer(executionTimer);
     env.getEventBus()
         .register(
             new ExecutionProgressReceiverSetup(
@@ -404,7 +412,7 @@ public class ExecutionTool {
       BuildRequestOptions options = request.getBuildOptions();
       ActionCache actionCache = null;
       if (options.getUseActionCache()) {
-        actionCache = getOrLoadActionCache();
+        actionCache = getOrLoadActionCache(env);
         actionCache.resetStatistics();
       }
       SkyframeExecutor skyframeExecutor = env.getSkyframeExecutor();
@@ -439,23 +447,6 @@ public class ExecutionTool {
             request.getViewOptions().getDiscardAnalysisCache()
                 || !skyframeExecutor.tracksStateForIncrementality();
         if (shouldDiscardAnalysisCache) {
-          if (skyframeExecutor
-              .getRemoteAnalysisCacheReaderDepsProvider()
-              .mode()
-              .isRetrievalEnabled()) {
-            // When remote analysis value retrieval is enabled, it is possible for analysis to occur
-            // during the logical execution phase. Discarding the analysis cache fully can lead to
-            // crashes.
-            //
-            // TODO: b/466388360 - consider alternatives
-            getReporter()
-                .handle(
-                    Event.warn(
-                        "Remote analysis caching is enabled. Performing only a partial analysis"
-                            + " cache discard."));
-          }
-        }
-        if (shouldDiscardAnalysisCache) {
           // Free memory by removing cache entries that aren't going to be needed.
           try (SilentCloseable c = Profiler.instance().profile("clearAnalysisCache")) {
             env.getSkyframeBuildView()
@@ -470,8 +461,7 @@ public class ExecutionTool {
             executorLifecycleListener.executionPhaseStarting(
                 actionGraph,
                 // If this supplier is ever consumed by more than one ActionContextProvider, it can
-                // be
-                // pulled out of the loop and made a memoizing supplier.
+                // be pulled out of the loop and made a memoizing supplier.
                 () -> TopLevelArtifactHelper.findAllTopLevelArtifacts(analysisResult),
                 skyframeExecutor.getEphemeralCheckIfOutputConsumed());
           }
@@ -529,10 +519,7 @@ public class ExecutionTool {
     try (SilentCloseable c = Profiler.instance().profile("outputService.startBuild")) {
       modifiedOutputFiles =
           outputService.startBuild(
-              buildId,
-              env.getWorkspaceName(),
-              env.getReporter(),
-              request.getBuildOptions().getFinalizeActions());
+              buildId, env.getReporter(), request.getBuildOptions().getFinalizeActions());
       informedOutputServiceToStartTheBuild = true;
     }
     if (!request.getPackageOptions().getCheckOutputFiles()) {
@@ -661,7 +648,10 @@ public class ExecutionTool {
     try (SilentCloseable c = Profiler.instance().profile("plantSymlinkForest")) {
       SymlinkForest symlinkForest =
           new SymlinkForest(
-              packageRoots.getPackageRootsMap(), getExecRoot(), runtime.getProductName());
+              packageRoots.getPackageRootsMap(),
+              getExecRoot(),
+              runtime.getProductName(),
+              shouldCreateOutputPath());
       symlinkForest.plantSymlinkForest();
     } catch (IOException e) {
       String message = String.format("Source forest creation failed: %s", e.getMessage());
@@ -675,6 +665,15 @@ public class ExecutionTool {
                   .build()),
           e);
     }
+  }
+
+  /**
+   * Returns whether the output path should be created on disk before the symlink forest is planted.
+   * Output services that don't prepare the file system eagerly for every action create output
+   * directories only as needed, if at all, and rely on the output path not being created up front.
+   */
+  private boolean shouldCreateOutputPath() {
+    return env.getOutputService().actionFileSystemType().shouldDoEagerActionPrep();
   }
 
   private static void logDeleteTreeFailure(
@@ -821,9 +820,7 @@ public class ExecutionTool {
     try (SilentCloseable c =
         Profiler.instance().profile("OutputDirectoryLinksUtils.createOutputDirectoryLinks")) {
       return OutputDirectoryLinksUtils.createOutputDirectoryLinks(
-          runtime.getRuleClassProvider().getSymlinkDefinitions(),
           buildRequestOptions,
-          env.getWorkspaceName(),
           env.getWorkspace(),
           env.getDirectories(),
           getReporter(),
@@ -883,7 +880,7 @@ public class ExecutionTool {
    * An ErrorEventListener implementation that records DEPCHECKER events into a log file, iff the
    * --explain flag is specified during a build.
    */
-  private static class ExplanationHandler implements EventHandler, AutoCloseable {
+  static class ExplanationHandler implements EventHandler, AutoCloseable {
     private final PrintWriter log;
 
     private ExplanationHandler(OutputStream log, String optionsDescription) {
@@ -930,9 +927,9 @@ public class ExecutionTool {
   }
 
   /** Get action cache if present or reload it from the on-disk cache. */
-  private ActionCache getOrLoadActionCache() throws AbruptExitException {
+  static ActionCache getOrLoadActionCache(CommandEnvironment env) throws AbruptExitException {
     try {
-      return env.getBlazeWorkspace().getOrLoadPersistentActionCache(getReporter());
+      return env.getBlazeWorkspace().getOrLoadPersistentActionCache(env.getReporter());
     } catch (IOException e) {
       String message =
           String.format(
@@ -976,14 +973,23 @@ public class ExecutionTool {
                 .setEnabled(options.getUseActionCache())
                 .setStoreOutputMetadata(
                     outputService.shouldStoreRemoteOutputMetadataInActionCache())
-                .setBustActionCachesTarget(options.getBustActionCachesTarget())
+                .setReconstructOutputMetadata(
+                    !outputService.actionFileSystemType().shouldDoEagerActionPrep())
+                .setBustActionCachesTargets(options.getBustActionCachesTargets())
                 .build()),
         actionExecutionSalt,
         modifiedOutputFiles,
         env.getFileCache(),
         prefetcher,
         env.getOutputDirectoryHelper(),
-        env.getRuntime().getBugReporter());
+        env.getRuntime().getBugReporter(),
+        createActionExecutionInactivityCallback(runtime));
+  }
+
+  @Nullable
+  private static Consumer<Instant> createActionExecutionInactivityCallback(BlazeRuntime runtime) {
+    ThreadDumpModule threadDumpModule = runtime.getBlazeModule(ThreadDumpModule.class);
+    return threadDumpModule != null ? threadDumpModule::onActionExecutionInactivity : null;
   }
 
   @VisibleForTesting
@@ -1105,7 +1111,9 @@ public class ExecutionTool {
             new ActionExecutionInactivityWatchdog(
                 executionProgressReceiver.createInactivityMonitor(statusReporter),
                 executionProgressReceiver.createInactivityReporter(
-                    statusReporter, skyframeExecutor.getIsBuildingExclusiveArtifacts()),
+                    statusReporter,
+                    skyframeExecutor.getIsBuildingExclusiveArtifacts(),
+                    createActionExecutionInactivityCallback(env.getRuntime())),
                 progressReportInterval));
       }
       // no lock necessary since this method is thread-safe.

@@ -15,15 +15,11 @@ package com.google.devtools.build.lib.analysis;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
-import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.BuiltinProvider;
 import com.google.devtools.build.lib.packages.Info;
 import com.google.devtools.build.lib.packages.RuleClass.ConfiguredTargetFactory.RuleErrorException;
 import com.google.devtools.build.lib.packages.StarlarkProviderWrapper;
-import com.google.devtools.build.lib.packages.TriState;
-import com.google.devtools.build.lib.packages.Type;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.List;
 
@@ -34,43 +30,6 @@ public final class AnalysisUtils {
 
   private AnalysisUtils() {
     throw new IllegalStateException(); // utility class
-  }
-
-  /**
-   * Returns whether link stamping is enabled for a TriState stamp attribute.
-   *
-   * <p>This returns false for unstampable rule classes and for rules used to build tools. Otherwise
-   * it returns the value of the stamp attribute, or of the stamp option if the attribute value is
-   * AUTO.
-   */
-  public static boolean isStampingEnabled(TriState stamp, BuildConfigurationValue config) {
-    if (config.isToolConfiguration()) {
-      return false;
-    }
-    return stamp.equals(TriState.YES) || (stamp.equals(TriState.AUTO) && config.stampBinaries());
-  }
-
-  /**
-   * Returns whether link stamping is enabled for a rule.
-   *
-   * <p>This returns false for unstampable rule classes and for rules used to build tools. Otherwise
-   * it returns the value of the stamp attribute, or of the stamp option if the attribute value is
-   * -1.
-   */
-  public static boolean isStampingEnabled(RuleContext ruleContext, BuildConfigurationValue config) {
-    if (ruleContext.attributes().has("stamp", BuildType.TRISTATE)) {
-      TriState stamp = ruleContext.attributes().get("stamp", BuildType.TRISTATE);
-      return isStampingEnabled(stamp, config);
-    }
-    if (ruleContext.attributes().has("stamp", Type.INTEGER)) {
-      int stamp = ruleContext.attributes().get("stamp", Type.INTEGER).toIntUnchecked();
-      return isStampingEnabled(TriState.fromInt(stamp), config);
-    }
-    return false;
-  }
-
-  public static boolean isStampingEnabled(RuleContext ruleContext) {
-    return isStampingEnabled(ruleContext, ruleContext.getConfiguration());
   }
 
   // TODO(bazel-team): These need Iterable<? extends TransitiveInfoCollection> because they need to

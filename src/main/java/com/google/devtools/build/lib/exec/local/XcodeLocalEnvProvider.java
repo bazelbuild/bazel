@@ -13,6 +13,8 @@
 // limitations under the License.
 package com.google.devtools.build.lib.exec.local;
 
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
+
 import com.google.common.base.Ascii;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
@@ -27,10 +29,8 @@ import com.google.devtools.build.lib.shell.Command;
 import com.google.devtools.build.lib.shell.CommandException;
 import com.google.devtools.build.lib.shell.CommandResult;
 import com.google.devtools.build.lib.shell.TerminationStatus;
-import com.google.devtools.build.lib.vfs.Path;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -139,7 +139,15 @@ public final class XcodeLocalEnvProvider implements LocalEnvProvider {
                   clientEnv)
               .execute();
 
-      return new String(xcrunResult.getStdout(), StandardCharsets.UTF_8).trim();
+      String sdkRoot = new String(xcrunResult.getStdout(), ISO_8859_1).trim();
+      if (sdkRoot.isEmpty()) {
+        throw new IOException(
+            String.format(
+                "xcrun returned an empty SDK path for platform [%s] (DEVELOPER_DIR=%s).\n"
+                    + "stderr: %s",
+                appleSdkPlatform, developerDir, new String(xcrunResult.getStderr(), ISO_8859_1)));
+      }
+      return sdkRoot;
     } catch (AbnormalTerminationException e) {
       TerminationStatus terminationStatus = e.getResult().terminationStatus();
 
@@ -155,15 +163,15 @@ public final class XcodeLocalEnvProvider implements LocalEnvProvider {
                 terminationStatus.getExitCode(),
                 appleSdkPlatform,
                 terminationStatus,
-                new String(e.getResult().getStdout(), StandardCharsets.UTF_8),
-                new String(e.getResult().getStderr(), StandardCharsets.UTF_8)));
+                new String(e.getResult().getStdout(), ISO_8859_1),
+                new String(e.getResult().getStderr(), ISO_8859_1)));
       }
       String message =
           String.format(
               "xcrun failed.\n" + "%s\n" + "stdout: %s\n" + "stderr: %s",
               e.getResult().terminationStatus(),
-              new String(e.getResult().getStdout(), StandardCharsets.UTF_8),
-              new String(e.getResult().getStderr(), StandardCharsets.UTF_8));
+              new String(e.getResult().getStdout(), ISO_8859_1),
+              new String(e.getResult().getStderr(), ISO_8859_1));
       throw new IOException(message, e);
     } catch (CommandException e) {
       throw new IOException(e);
@@ -222,7 +230,7 @@ public final class XcodeLocalEnvProvider implements LocalEnvProvider {
    * version.
    *
    * <p>This spawns a subprocess to run the {@code xcode-locator} binary. As this is a costly
-   * operation, always call {@link #getDeveloperDir(Path, DottedVersion)} instead, which does
+   * operation, always call {@link #getDeveloperDir(BinTools, DottedVersion)} instead, which does
    * caching.
    *
    * @param binTools the {@link BinTools}, used to locate the cache file
@@ -239,7 +247,14 @@ public final class XcodeLocalEnvProvider implements LocalEnvProvider {
       CommandResult xcodeLocatorResult =
           new Command(ImmutableList.of(xcodeLocatorPath, version.toString()), clientEnv).execute();
 
-      return new String(xcodeLocatorResult.getStdout(), StandardCharsets.UTF_8).trim();
+      String developerDir = new String(xcodeLocatorResult.getStdout(), ISO_8859_1).trim();
+      if (developerDir.isEmpty()) {
+        throw new IOException(
+            String.format(
+                "Running '%s %s' returned an empty developer dir.\nstderr: %s",
+                xcodeLocatorPath, version, new String(xcodeLocatorResult.getStderr(), ISO_8859_1)));
+      }
+      return developerDir;
     } catch (AbnormalTerminationException e) {
       TerminationStatus terminationStatus = e.getResult().terminationStatus();
 
@@ -257,9 +272,9 @@ public final class XcodeLocalEnvProvider implements LocalEnvProvider {
                 version,
                 terminationStatus.getExitCode(),
                 version,
-                terminationStatus.toString(),
-                new String(e.getResult().getStdout(), StandardCharsets.UTF_8),
-                new String(e.getResult().getStderr(), StandardCharsets.UTF_8));
+                terminationStatus,
+                new String(e.getResult().getStdout(), ISO_8859_1),
+                new String(e.getResult().getStderr(), ISO_8859_1));
       } else {
         message =
             String.format(
@@ -267,8 +282,8 @@ public final class XcodeLocalEnvProvider implements LocalEnvProvider {
                 xcodeLocatorPath,
                 version,
                 e.getResult().terminationStatus(),
-                new String(e.getResult().getStdout(), StandardCharsets.UTF_8),
-                new String(e.getResult().getStderr(), StandardCharsets.UTF_8));
+                new String(e.getResult().getStdout(), ISO_8859_1),
+                new String(e.getResult().getStderr(), ISO_8859_1));
       }
       throw new IOException(message, e);
     } catch (CommandException e) {
@@ -280,8 +295,8 @@ public final class XcodeLocalEnvProvider implements LocalEnvProvider {
    * Returns the absolute root path of the Xcode developer directory on the host system for the
    * given Xcode version.
    *
-   * <p>This may delegate to {@link #queryDeveloperDir(Path, DottedVersion)} to obtain the path from
-   * external sources in the system. Values are cached in-memory throughout the lifetime of the
+   * <p>This may delegate to {@link #queryDeveloperDir(BinTools, DottedVersion)} to obtain the path
+   * from external sources in the system. Values are cached in-memory throughout the lifetime of the
    * Bazel server.
    *
    * @param binTools the {@link BinTools} path, used to locate the cache file

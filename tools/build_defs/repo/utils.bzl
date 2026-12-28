@@ -56,7 +56,7 @@ def workspace_and_buildfile(ctx):
         ctx.fail("Only one of build_file and build_file_content can be provided.")
 
     if ctx.attr.build_file:
-        ctx.file("BUILD.bazel", ctx.read(ctx.attr.build_file))
+        ctx.copy(ctx.attr.build_file, "BUILD.bazel")
     elif ctx.attr.build_file_content:
         ctx.file("BUILD.bazel", ctx.attr.build_file_content)
 
@@ -70,14 +70,21 @@ def _use_native_patch(patch_args):
             return False
     return True
 
+def _expand_workspace(ctx, urls):
+    # URLs of files in a registry at file://%workspace%/... keep %workspace% so
+    # that the repo definition doesn't depend on the location of the workspace.
+    workspace_root = str(ctx.workspace_root)
+    return [url.replace("%workspace%", workspace_root) for url in urls]
+
 def _download_patch(ctx, patch_url, integrity, auth = None):
     name = patch_url.split("/")[-1]
     patch_path = ctx.path(_REMOTE_PATCH_DIR).get_child(name)
+    urls = _expand_workspace(ctx, [patch_url])
     download_info = ctx.download(
-        patch_url,
+        urls,
         patch_path,
         canonical_id = ctx.attr.canonical_id,
-        auth = get_auth(ctx, [patch_url]) if auth == None else auth,
+        auth = get_auth(ctx, urls) if auth == None else auth,
         integrity = integrity,
     )
     return patch_path, download_info
@@ -99,46 +106,22 @@ def download_remote_files(ctx, auth = None):
     Returns:
         dict mapping file paths to a download info.
     """
-    pending = {
-        path: ctx.download(
-            remote_file_urls,
+    pending = {}
+    for path, remote_file_urls in ctx.attr.remote_file_urls.items():
+        urls = _expand_workspace(ctx, remote_file_urls)
+        pending[path] = ctx.download(
+            urls,
             path,
             canonical_id = ctx.attr.canonical_id,
-            auth = get_auth(ctx, remote_file_urls) if auth == None else auth,
+            auth = get_auth(ctx, urls) if auth == None else auth,
             integrity = ctx.attr.remote_file_integrity.get(path, ""),
             block = False,
             # Overlaid files may be shell scripts.
             executable = True,
         )
-        for path, remote_file_urls in ctx.attr.remote_file_urls.items()
-    }
 
     # Wait until the requests are done
     return {path: token.wait() for path, token in pending.items()}
-
-def symlink_files(ctx):
-    # type: (repository_ctx) -> None
-    """Utility function for symlinking local files.
-
-    This is intended to be used in the implementation function of a repository rule. It assumes the
-    parameter `files` is present in `ctx.attr`.
-
-    Existing files will be overwritten.
-
-    Args:
-      ctx: The repository context of the repository rule calling this utility
-        function.
-    """
-    for path, label in ctx.attr.files.items():
-        src_path = ctx.path(label)
-
-        # On Windows `ctx.symlink` may be implemented as a copy, so the file MUST be watched
-        ctx.watch(src_path)
-        if not src_path.exists:
-            fail("Input %s does not exist" % label)
-        if ctx.path(path).exists:
-            ctx.delete(path)
-        ctx.symlink(src_path, path)
 
 def patch(ctx, patches = None, patch_cmds = None, patch_cmds_win = None, patch_tool = None, patch_args = None, auth = None, patch_directory = None):
     """Implementation of patching an already extracted repository.
@@ -240,10 +223,11 @@ def patch(ctx, patches = None, patch_cmds = None, patch_cmds_win = None, patch_t
         if not ctx.attr.remote_module_file_integrity:
             fail("remote_module_file_integrity must be set when remote_module_file_urls is set")
         ctx.delete("MODULE.bazel")
+        remote_module_file_urls = _expand_workspace(ctx, remote_module_file_urls)
         ctx.download(
             remote_module_file_urls,
             "MODULE.bazel",
-            auth = get_auth(ctx, ctx.attr.remote_module_file_urls),
+            auth = get_auth(ctx, remote_module_file_urls),
             integrity = ctx.attr.remote_module_file_integrity,
         )
 
@@ -257,6 +241,8 @@ def patch(ctx, patches = None, patch_cmds = None, patch_cmds_win = None, patch_t
             ctx.patch(patchfile, strip, directory = patch_directory or "")
     else:
         for patchfile in patches:
+            # Auto-watching also permits patches generated inside this repository.
+            ctx.read(patchfile, watch = "auto")
             command = "{patchtool} {patch_args} < {patchfile}".format(
                 patchtool = patch_tool,
                 patchfile = ctx.path(patchfile),
@@ -430,8 +416,68 @@ def parse_netrc(contents, filename = "a .netrc file"):
         netrc[currentmachinename] = currentmachine
     return netrc
 
+# The characters that use_netrc accepts in the port, the host name and the IPv6
+# address of a URL. RFC 3986 allows more of them in a host, e.g.,
+# percent-encoded ones, but URLs with such a host are ignored.
+_DIGITS = "0123456789"
+_HOST_NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" + _DIGITS + "-._"
+_IPV6_ADDRESS_CHARS = "abcdefABCDEF" + _DIGITS + ":."
+
+def _consists_of(s, chars):
+    for c in s.elems():
+        if c not in chars:
+            return False
+    return True
+
+def _get_netrc_host(url):
+    """Returns the host of an http(s) URL, for looking it up in a netrc dict.
+
+    The URL is parsed as specified by RFC 3986, section 3.2, so that the result
+    is the host that a request for the URL is sent to.
+
+    Args:
+      url: the URL.
+
+    Returns:
+      the host, including the brackets of an IPv6 address, or None if the URL
+      is not an http(s) URL or if its authority is anything but a host name or
+      an IPv6 address with an optional port, e.g., if it contains user
+      information.
+    """
+    scheme, separator, rest = url.partition("://")
+    if not separator or scheme.lower() not in ["http", "https"]:
+        # For other protocols, bazel currently does not support
+        # authentication. So ignore them.
+        return None
+
+    # The authority ends at the first "/", "?" or "#".
+    authority = rest
+    for delimiter in ["/", "?", "#"]:
+        authority = authority.partition(delimiter)[0]
+
+    # Split off the optional port. A ":" within an IPv6 address doesn't start it.
+    host, colon, port = authority.rpartition(":")
+    if not colon or "]" in port:
+        host, port = authority, ""
+    if not _consists_of(port, _DIGITS):
+        return None
+
+    if host.startswith("[") and host.endswith("]"):
+        # An IPv6 address, which has at least two colons. Keep the brackets, as
+        # java.net.URI.getHost() does.
+        valid = host.count(":") >= 2 and _consists_of(host[1:-1], _IPV6_ADDRESS_CHARS)
+    else:
+        valid = host != "" and _consists_of(host, _HOST_NAME_CHARS)
+    return host if valid else None
+
 def use_netrc(netrc, urls, patterns):
     """Compute an auth dict from a parsed netrc file and a list of URLs.
+
+    The host of each URL is determined as specified by RFC 3986 and compared
+    case-insensitively with the machine names in `netrc` and the keys of
+    `patterns`. If several of them differ only in case, an exact match takes
+    precedence, otherwise the last one is used. URLs with user information or a
+    malformed authority are ignored.
 
     Args:
       netrc: a netrc file already parsed to a dict, e.g., as obtained from
@@ -446,26 +492,28 @@ def use_netrc(netrc, urls, patterns):
       as well as the mapping of "type" to "basic" or "pattern".
     """
     auth = {}
+    patterns = patterns or {}
+    netrc_lower = {machine.lower(): info for machine, info in netrc.items()}
+    patterns_lower = {host.lower(): pattern for host, pattern in patterns.items()}
     for url in urls:
-        schemerest = url.split("://", 1)
-        if len(schemerest) < 2:
+        host = _get_netrc_host(url)
+        if not host:
             continue
-        if not (schemerest[0] in ["http", "https"]):
-            # For other protocols, bazel currently does not support
-            # authentication. So ignore them.
-            continue
-        host = schemerest[1].split("/")[0].split(":")[0]
+        host_lower = host.lower()
         if host in netrc:
             authforhost = netrc[host]
+        elif host_lower in netrc_lower:
+            authforhost = netrc_lower[host_lower]
         elif "" in netrc:
             authforhost = netrc[""]
         else:
             continue
 
-        if host in patterns:
+        pattern = patterns.get(host, patterns_lower.get(host_lower))
+        if pattern != None:
             auth_dict = {
                 "type": "pattern",
-                "pattern": patterns[host],
+                "pattern": pattern,
             }
 
             if "login" in authforhost:

@@ -23,7 +23,6 @@ import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.eventbus.Subscribe;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
@@ -35,7 +34,6 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
-import com.google.devtools.build.lib.runtime.commands.events.CleanStartingEvent;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Sandbox;
 import com.google.devtools.build.lib.util.AbruptExitException;
@@ -55,6 +53,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nullable;
 
@@ -79,7 +79,7 @@ public final class SandboxModule extends BlazeModule {
   @Nullable private CommandEnvironment env;
 
   /** Path to the location of the sandboxes. */
-  @Nullable private Path sandboxBase;
+  @Nullable Path sandboxBase;
 
   /**
    * Collection of spawn runner instantiated during the executor setup.
@@ -98,7 +98,8 @@ public final class SandboxModule extends BlazeModule {
    * Therefore, there is no need for their deletion (which can be very expensive) to happen in the
    * critical path -- so if the user so wishes, we process those deletions asynchronously.
    */
-  @Nullable private TreeDeleter treeDeleter;
+  // Package-private for testing
+  @Nullable TreeDeleter treeDeleter;
 
   /**
    * Whether to remove the sandbox worker directories after a build or not. Useful for debugging to
@@ -140,10 +141,13 @@ public final class SandboxModule extends BlazeModule {
     // We can't assert that env is null because the Blaze runtime does not guarantee that
     // afterCommand() will be called if the command fails due to, e.g. a syntax error.
     this.env = env;
-    env.getEventBus().register(this);
 
     // Don't attempt cleanup unless the executor is initialized.
     shouldCleanupSandboxBase = false;
+
+    if (Objects.equals(env.getCommandName(), "clean") && sandboxBase != null) {
+      SandboxStash.clean(treeDeleter, sandboxBase);
+    }
   }
 
   @Override
@@ -228,7 +232,7 @@ public final class SandboxModule extends BlazeModule {
       asyncTreeDeleter.setThreads(1);
     }
     try (SilentCloseable c = Profiler.instance().profile("SandboxStash.initialize")) {
-      SandboxStash.initialize(env.getWorkspaceName(), sandboxBase, options, treeDeleter);
+      SandboxStash.initialize(sandboxBase, options, treeDeleter);
     }
 
     // SpawnExecutionPolicy#getId returns unique base directories for each sandboxed action during
@@ -236,67 +240,7 @@ public final class SandboxModule extends BlazeModule {
     // previous builds. However, on the very first build of an instance of the server, we must
     // wipe old contents to avoid reusing stale directories.
     if (firstBuild && sandboxBase.exists()) {
-      int idleThreads = options.getAsyncTreeDeleteIdleThreads();
-      AsynchronousTreeDeleter asyncDeleter =
-          treeDeleter instanceof AsynchronousTreeDeleter atd ? atd : null;
-      if (idleThreads > 0 && asyncDeleter != null) {
-        asyncDeleter.setThreads(idleThreads);
-      }
-      try (SilentCloseable c = Profiler.instance().profile("clean sandbox on first build")) {
-        if (trashBase.exists()) {
-          // Delete stale trash from a previous server instance.
-          Path staleTrash = getStaleTrashDir(trashBase);
-          trashBase.renameTo(staleTrash);
-          trashBase.createDirectory();
-          for (Dirent dirent : staleTrash.readdir(Symlinks.NOFOLLOW)) {
-            Path childPath = staleTrash.getChild(dirent.getName());
-            if (dirent.getType() == Dirent.Type.DIRECTORY) {
-              treeDeleter.deleteTree(childPath);
-            } else {
-              childPath.delete();
-            }
-          }
-          staleTrash.delete();
-        } else {
-          trashBase.createDirectory();
-        }
-        // We can delete other dirs asynchronously (if the flag is on).
-        for (Dirent dirent : sandboxBase.readdir(Symlinks.NOFOLLOW)) {
-          Path childPath = sandboxBase.getChild(dirent.getName());
-          if (childPath.getBaseName().equals(AsynchronousTreeDeleter.MOVED_TRASH_DIR)) {
-            continue;
-          }
-          if (childPath.getBaseName().equals(SandboxHelpers.INACCESSIBLE_HELPER_DIR)) {
-            childPath.deleteTree();
-          } else if (dirent.getType() == Dirent.Type.DIRECTORY) {
-            treeDeleter.deleteTree(childPath);
-          } else {
-            childPath.delete();
-          }
-        }
-      } catch (IOException e) {
-        // We have observed asynchronous deletion failing when running Bazel under Docker, see
-        // #21719. Different RUN commands with `bazel build` will write to different layers in the
-        // docker image. The overlay filesystem is different and the renaming of the directories
-        // that we need to do for asynchronous deletion will fail. When that happens we fall back to
-        // synchronous deletion here.
-        logger.atWarning().withCause(e).log(
-            "Asynchronous sandbox deletion failed (likely due to overlayfs/container filesystem"
-                + " layers, see https://github.com/bazelbuild/bazel/issues/21719); falling back to"
-                + " synchronous deletion of %s",
-            sandboxBase);
-        if (treeDeleter != null) {
-          treeDeleter.shutdown();
-          if (options.getAsyncTreeDeleteIdleThreads() > 0) {
-            treeDeleter = new AsynchronousTreeDeleter(trashBase);
-          }
-        }
-        sandboxBase.deleteTree();
-      } finally {
-        if (idleThreads > 0 && asyncDeleter != null) {
-          asyncDeleter.setThreads(1);
-        }
-      }
+      cleanSandboxBaseOnFirstBuild(sandboxBase, trashBase, options.getAsyncTreeDeleteIdleThreads());
     }
     firstBuild = false;
     sandboxBase.createDirectoryAndParents();
@@ -317,7 +261,21 @@ public final class SandboxModule extends BlazeModule {
             .getLocalSigkillGraceSecondsDuration();
 
     boolean processWrapperSupported = ProcessWrapperSandboxedSpawnRunner.isSupported(cmdEnv);
-    boolean linuxSandboxSupported = LinuxSandboxedSpawnRunner.isSupported(cmdEnv);
+    Optional<String> linuxSandboxUnsupportedReason =
+        LinuxSandboxedSpawnRunner.getUnsupportedReason(cmdEnv);
+    boolean linuxSandboxSupported = linuxSandboxUnsupportedReason.isEmpty();
+    // Without linux-sandbox, the "sandboxed" strategy falls back to processwrapper-sandbox, which
+    // exposes the whole host filesystem, so fail rather than silently dropping hermeticity.
+    if (OS.getCurrent() == OS.LINUX
+        && options.getUseHermetic()
+        && linuxSandboxUnsupportedReason.isPresent()) {
+      throw new IOException(
+          "--experimental_use_hermetic_linux_sandbox requires linux-sandbox, which is not"
+              + " supported on this machine ("
+              + linuxSandboxUnsupportedReason.get()
+              + "). Enable user and mount namespaces or pass"
+              + " --noexperimental_use_hermetic_linux_sandbox.");
+    }
     boolean darwinSandboxSupported = DarwinSandboxedSpawnRunner.isSupported(cmdEnv);
 
     ExecutionOptions executionOptions =
@@ -428,10 +386,66 @@ public final class SandboxModule extends BlazeModule {
     return null;
   }
 
-  @Subscribe
-  public void cleanStarting(@SuppressWarnings("unused") CleanStartingEvent event) {
-    if (sandboxBase != null) {
-      SandboxStash.clean(treeDeleter, sandboxBase);
+  // Package-private for testing
+  void cleanSandboxBaseOnFirstBuild(Path sandboxBase, Path trashBase, int idleThreads)
+      throws IOException {
+    if (idleThreads > 0 && treeDeleter instanceof AsynchronousTreeDeleter asyncDeleter) {
+      asyncDeleter.setThreads(idleThreads);
+    }
+    try (SilentCloseable c = Profiler.instance().profile("clean sandbox on first build")) {
+      if (trashBase.exists()) {
+        // Delete stale trash from a previous server instance.
+        Path staleTrash = getStaleTrashDir(trashBase);
+        trashBase.renameTo(staleTrash);
+        trashBase.createDirectory();
+        for (Dirent dirent : staleTrash.readdir(Symlinks.NOFOLLOW)) {
+          Path childPath = staleTrash.getChild(dirent.getName());
+          if (dirent.getType() == Dirent.Type.DIRECTORY) {
+            treeDeleter.deleteTree(childPath);
+          } else {
+            childPath.delete();
+          }
+        }
+        staleTrash.delete();
+      } else {
+        trashBase.createDirectory();
+      }
+      // We can delete other dirs asynchronously (if the flag is on).
+      for (Dirent dirent : sandboxBase.readdir(Symlinks.NOFOLLOW)) {
+        Path childPath = sandboxBase.getChild(dirent.getName());
+        if (childPath.getBaseName().equals(AsynchronousTreeDeleter.MOVED_TRASH_DIR)) {
+          continue;
+        }
+        if (childPath.getBaseName().equals(SandboxHelpers.INACCESSIBLE_HELPER_DIR)) {
+          childPath.deleteTree();
+        } else if (dirent.getType() == Dirent.Type.DIRECTORY) {
+          treeDeleter.deleteTree(childPath);
+        } else {
+          childPath.delete();
+        }
+      }
+    } catch (IOException e) {
+      // We have observed asynchronous deletion failing when running Bazel under Docker, see
+      // #21719. Different RUN commands with `bazel build` will write to different layers in the
+      // docker image. The overlay filesystem is different and the renaming of the directories
+      // that we need to do for asynchronous deletion will fail. When that happens we fall back to
+      // synchronous deletion here.
+      logger.atWarning().withCause(e).log(
+          "Asynchronous sandbox deletion failed (likely due to overlayfs/container filesystem"
+              + " layers, see https://github.com/bazelbuild/bazel/issues/21719); falling back to"
+              + " synchronous deletion of %s",
+          sandboxBase);
+      if (treeDeleter != null) {
+        treeDeleter.shutdown();
+        if (idleThreads > 0) {
+          treeDeleter = new AsynchronousTreeDeleter(trashBase);
+        }
+      }
+      sandboxBase.deleteTree();
+    } finally {
+      if (idleThreads > 0 && treeDeleter instanceof AsynchronousTreeDeleter asyncDeleter) {
+        asyncDeleter.setThreads(1);
+      }
     }
   }
 
@@ -556,7 +570,6 @@ public final class SandboxModule extends BlazeModule {
 
     spawnRunners.clear();
 
-    env.getEventBus().unregister(this);
     env = null;
   }
 
@@ -575,8 +588,6 @@ public final class SandboxModule extends BlazeModule {
         treeDeleter = null; // Avoid potential reexecution if we crash.
       }
     }
-
-    SandboxStash.shutdown();
   }
 
   @Override
@@ -591,9 +602,7 @@ public final class SandboxModule extends BlazeModule {
 
   private Path getStaleTrashDir(Path trashBase) throws IOException {
     int i = 0;
-    while (trashBase.getParentDirectory().getChild("stale-trash-" + i++).exists()) {
-      ;
-    }
+    while (trashBase.getParentDirectory().getChild("stale-trash-" + i++).exists()) {}
     return trashBase.getParentDirectory().getChild("stale-trash-" + --i);
   }
 }

@@ -252,8 +252,19 @@ public class LegacyIncludeScanner implements IncludeScanner {
         // Construct the full framework path path/to/foo.framework.
         PathFragment fullFrameworkPath = includePath.getRelative(frameworkName);
 
-        if (onlyCheckGenerated && !isOutputFile(fullFrameworkPath)) {
-          return LocateOnPathResult.createNotFound(viewedIllegalOutput);
+        boolean isOutputDirectory = isOutputFile(fullFrameworkPath);
+        if (onlyCheckGenerated && !isOutputDirectory) {
+          continue;
+        }
+        // Mirror the directoryExists() optimization in isFile(): because isFile() is called below
+        // with relHeaderPath rather than the full framework-qualified include path, its loop only
+        // checks subdirectories within relHeaderPath and not fullFrameworkPath itself. Checking
+        // fullFrameworkPath once upfront avoids probing both Headers/ and PrivateHeaders/ when the
+        // source .framework directory does not exist under this search path.
+        if (!isOutputDirectory
+            && !fullFrameworkPath.isAbsolute()
+            && !pathCache.directoryExists(fullFrameworkPath)) {
+          continue;
         }
 
         // Look for header in path/to/foo.framework/Headers/
@@ -263,8 +274,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
 
         viewedIllegalOutput =
             viewedIllegalOutput || isIllegalOutputFile(fullHeaderPath, headerData);
-        boolean isOutputDirectory = fullHeaderPath.startsWith(outputPathFragment);
-        if (isFile(fullHeaderPath, relHeaderPath, isOutputDirectory, headerData)) {
+        if (isFile(fullHeaderPath, relHeaderPath, !isOutputDirectory, headerData)) {
           foundHeaderPath = fullHeaderPath;
         } else {
           // Look for header in path/to/foo.framework/PrivateHeaders/
@@ -272,7 +282,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
               fullFrameworkPath.getRelative("PrivateHeaders").getRelative(relHeaderPath);
           viewedIllegalOutput =
               viewedIllegalOutput || isIllegalOutputFile(fullHeaderPath, headerData);
-          if (isFile(fullHeaderPath, relHeaderPath, isOutputDirectory, headerData)) {
+          if (isFile(fullHeaderPath, relHeaderPath, !isOutputDirectory, headerData)) {
             foundHeaderPath = fullHeaderPath;
           } else {
             continue;
@@ -707,7 +717,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
           sync();
         }
 
-        processBulkAsync(sources, includes);
+        processBulkAsync(sources, includes, /* checkLegalHeader= */ false);
         sync();
 
         // Process include hints
@@ -715,7 +725,7 @@ public class LegacyIncludeScanner implements IncludeScanner {
         Hints hints = parser.getHints();
         if (hints != null) {
           // Follow "path" hints.
-          processBulkAsync(pathHints, includes);
+          processBulkAsync(pathHints, includes, /* checkLegalHeader= */ true);
           // Follow "file" hints for the primary sources.
           for (Artifact source : sources) {
             processFileLevelHintsAsync(hints, source, includes);
@@ -917,9 +927,13 @@ public class LegacyIncludeScanner implements IncludeScanner {
      * @param sources the files to process and add to the set
      * @param visited the set to receive the files that are transitively included by {@code sources}
      */
-    private void processBulkAsync(Collection<Artifact> sources, final Set<Artifact> visited)
+    private void processBulkAsync(
+        Collection<Artifact> sources, final Set<Artifact> visited, boolean checkLegalHeader)
         throws IOException, ExecException, InterruptedException {
       for (final Artifact source : sources) {
+        if (checkLegalHeader && !headerData.isLegalHeader(source)) {
+          continue;
+        }
         // TODO(djasper): This looks suspicious. We should only stop based on visitedInclusions.
         if (!visited.add(source)) {
           continue;
@@ -936,19 +950,17 @@ public class LegacyIncludeScanner implements IncludeScanner {
       if (sources.isEmpty()) {
         return;
       }
-      super.execute(
-          () -> {
-            try (SilentCloseable ignored =
-                actionExecutionContext.getThreadStateReceiverForMetrics().started()) {
-              processBulkAsync(sources, alsoVisited);
-            } catch (IOException e) {
-              throw new UncheckedIOException(e);
-            } catch (ExecException e) {
-              throw new ExecRuntimeException(e);
-            } catch (InterruptedException e) {
-              throw new InterruptedRuntimeException(e);
-            }
-          });
+      super.execute(() -> {
+        try (var _ = actionExecutionContext.getThreadStateReceiverForMetrics().started()) {
+          processBulkAsync(sources, alsoVisited, /* checkLegalHeader= */ true);
+        } catch (IOException e) {
+          throw new UncheckedIOException(e);
+        } catch (ExecException e) {
+          throw new ExecRuntimeException(e);
+        } catch (InterruptedException e) {
+          throw new InterruptedRuntimeException(e);
+        }
+      });
     }
   }
 

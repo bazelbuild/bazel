@@ -24,6 +24,7 @@ import com.google.devtools.common.options.OptionEffectTag;
 import com.google.devtools.common.options.OptionMetadataTag;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsClass;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -237,7 +238,33 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
               + " Linux and macOS only.")
   public abstract boolean getShutdownOnLowSysMem();
 
-  @Deprecated
+  @Option(
+      name = "delete_output_base_on_shutdown",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {OptionEffectTag.LOSES_INCREMENTAL_STATE, OptionEffectTag.BAZEL_MONITORING},
+      help =
+          "If true, the server will delete its output base directory upon shutting down (whether"
+              + " via explicit shutdown, idle timeout, low memory, or batch mode completion). Only"
+              + " supported on local filesystems; network filesystems (such as NFS) are not"
+              + " supported.")
+  public abstract boolean getDeleteOutputBaseOnShutdown();
+
+  @Option(
+      name = "redact_client_env",
+      allowMultiple = true,
+      defaultValue = "null",
+      valueHelp = "<pattern>",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {OptionEffectTag.BAZEL_MONITORING},
+      help =
+          "Hides the value of a client environment variable in the server log. The value is a"
+              + " case-insensitive pattern for the variable name. '*' matches any characters and"
+              + " may appear anywhere in the pattern, more than once if needed. 'FOO' hides only"
+              + " 'FOO'; 'FOO*' also hides 'FOOBAR'; '*_SIGNER' hides 'MY_SIGNER'. May be"
+              + " repeated. Adds to Bazel's built-in heuristic for credential-like names.")
+  public abstract List<String> getRedactClientEnv();
+
   @Option(
       name = "batch",
       defaultValue = "false",
@@ -246,12 +273,14 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
         OptionEffectTag.LOSES_INCREMENTAL_STATE,
         OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION
       },
-      metadataTags = {OptionMetadataTag.DEPRECATED},
       help =
-          "If set, Bazel will be run as just a client process without a server, instead of in "
-              + "the standard client/server mode. This is deprecated and will be removed, please "
-              + "prefer shutting down the server explicitly if you wish to avoid lingering "
-              + "servers.")
+          "If set, Bazel runs as a single-command process rather than starting or reusing a"
+              + " persistent background server, and shuts down any running server in the same"
+              + " output base first. Useful for single-shot invocations where no background"
+              + " process may outlive the command (such as ephemeral containers). Substantially"
+              + " slower across repeated commands because JVM warmup and in-memory caches are"
+              + " discarded; prefer --nokeep_state_after_build for state isolation or"
+              + " --max_idle_secs for multi-command scripts.")
   public abstract boolean getBatch();
 
   @Option(
@@ -330,6 +359,7 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
       defaultValue = "",
       documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
       effectTags = {OptionEffectTag.CHANGES_INPUTS},
+      metadataTags = {OptionMetadataTag.FULLY_REDACTED_IN_LOGS},
       help =
           "A base64-encoded-binary-serialized or text-formatted "
               + "invocation_policy.InvocationPolicy proto. Unlike other options, it is an error to "
@@ -478,10 +508,22 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
       documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
       effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
       help =
-          "If true, real symbolic links will be created on Windows instead of file copying. "
+          "If true, real symbolic links will be created for files on Windows instead of copying"
+              + " them. Directory symlinks also require --windows_enable_directory_symlinks. "
               + "Requires Windows developer mode to be enabled and Windows 10 version 1703 or "
               + "greater.")
   public abstract boolean getEnableWindowsSymlinks();
+
+  @Option(
+      name = "windows_enable_directory_symlinks",
+      defaultValue = "false",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      help =
+          "If true, and --windows_enable_symlinks is also enabled, create directory symlinks on"
+              + " Windows instead of junctions. Existing links may be reused. Directory symlinks"
+              + " and junctions resolve nested relative symlinks differently.")
+  public abstract boolean getEnableWindowsDirectorySymlinks();
 
   @Option(
       name = "unix_digest_hash_attribute_name",
@@ -549,6 +591,20 @@ public abstract class BlazeServerStartupOptions extends OptionsBase {
           "If true, the Bazel server will be run with systemd-run, and the user will own the"
               + " cgroup. This flag only takes effect on Linux.")
   public abstract boolean getRunInUserCgroup();
+
+  @Option(
+      name = "allow_server_subprocesses",
+      defaultValue = "true",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {
+        OptionEffectTag.EXECUTION,
+      },
+      help =
+          "If false, the C++ launcher installs a Linux seccomp-bpf filter preventing the Bazel"
+              + " server from spawning child processes (returning EPERM) or executing other"
+              + " binaries. This flag only works on Linux. If set to false on other operating"
+              + " systems, it signals an error.")
+  public abstract boolean getAllowServerSubprocesses();
 
   /**
    * Note: This option is only used by the C++ client, never by the Java server. It is included here

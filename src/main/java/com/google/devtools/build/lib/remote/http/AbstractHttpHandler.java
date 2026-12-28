@@ -23,6 +23,9 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandler;
 import io.netty.channel.ChannelPromise;
 import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.handler.codec.DecoderException;
+import io.netty.handler.codec.PrematureChannelClosureException;
+import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpObject;
 import io.netty.handler.codec.http.HttpRequest;
@@ -60,10 +63,34 @@ abstract class AbstractHttpHandler<T extends HttpObject> extends SimpleChannelIn
     userPromise = null;
   }
 
+  @SuppressWarnings("FutureReturnValueIgnored")
+  protected void failAndClose(Throwable t, ChannelHandlerContext ctx) {
+    // All resets must happen *before* completing the user promise. Otherwise there is a race
+    // condition, where this handler can be reused even though it is closed. Detach userPromise
+    // before closing so channelInactive() does not clobber t with a bare ClosedChannelException.
+    ChannelPromise promise = userPromise;
+    userPromise = null;
+    try {
+      ctx.close();
+    } finally {
+      if (promise != null && !promise.isDone()) {
+        promise.setFailure(t);
+      }
+    }
+  }
+
+  protected static IOException failedDecodeException(HttpObject msg) {
+    Throwable cause = msg.decoderResult().cause();
+    if (cause instanceof PrematureChannelClosureException) {
+      return closedChannelException(cause);
+    }
+    return new IOException("Failed to parse the HTTP response.", cause);
+  }
+
   protected void addCredentialHeaders(HttpRequest request, URI uri) throws IOException {
     String userInfo = uri.getUserInfo();
     if (userInfo != null) {
-      String value = BaseEncoding.base64Url().encode(userInfo.getBytes(UTF_8));
+      String value = BaseEncoding.base64().encode(userInfo.getBytes(UTF_8));
       request.headers().set(HttpHeaderNames.AUTHORIZATION, "Basic " + value);
       return;
     }
@@ -119,7 +146,14 @@ abstract class AbstractHttpHandler<T extends HttpObject> extends SimpleChannelIn
 
   @Override
   public void exceptionCaught(ChannelHandlerContext ctx, Throwable t) {
-    failAndResetUserPromise(t);
+    if (t instanceof PrematureChannelClosureException) {
+      t = closedChannelException(t);
+    } else if (t instanceof TooLongFrameException) {
+      t = new IOException("HTTP response too large", t);
+    } else if (t instanceof DecoderException) {
+      t = new IOException("Failed to decode the HTTP response.", t);
+    }
+    failAndClose(t, ctx);
     ctx.fireExceptionCaught(t);
   }
 
@@ -187,5 +221,11 @@ abstract class AbstractHttpHandler<T extends HttpObject> extends SimpleChannelIn
   public void channelUnregistered(ChannelHandlerContext ctx) {
     failAndResetUserPromise(new ClosedChannelException());
     ctx.fireChannelUnregistered();
+  }
+
+  private static ClosedChannelException closedChannelException(Throwable cause) {
+    ClosedChannelException closed = new ClosedChannelException();
+    closed.initCause(cause);
+    return closed;
   }
 }

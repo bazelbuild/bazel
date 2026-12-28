@@ -17,6 +17,10 @@ bazel mod <subcommand> [<options>] [<arg> [<arg>...]]
 
 The available subcommands and their respective required arguments are:
 
+*   `tidy`: Formats `MODULE.bazel` and its included module files and updates
+    `use_repo` calls for supported module extensions. Also evaluates all
+    extensions in the dependency graph to update `MODULE.bazel.lock`.
+
 *   `graph`: Displays the full dependency graph of the project, starting from
     the root module. If one or more modules are specified in `--from`, these
     modules are shown directly under the root, and the graph is only expanded
@@ -55,6 +59,23 @@ The available subcommands and their respective required arguments are:
     that import them using `use_repo`, and a list of the usages of that
     extension in each of the modules where it is used, containing the specified
     tags and the `use_repo` calls (see [example](#mod-example8)).
+
+*   `show_toolchains [<arg>...]`: Displays the toolchains that the specified
+    modules register, or those of all modules that register any. For each
+    target pattern passed to `register_toolchains`, it lists the toolchains the
+    pattern expands to, their toolchain types and the modules that own these
+    types. A module owns the types in its own repo and in the repos generated
+    by the module extensions it defines. With
+    [`--incompatible_restrict_non_root_registrations`](/reference/command-line-reference#flag--incompatible_restrict_non_root_registrations),
+    the toolchains that the flag makes toolchain resolution ignore are marked
+    as ignored. Use `--output=json` to get one JSON object per module in
+    [NDJSON](https://github.com/ndjson/ndjson-spec) format.
+
+*   `show_execution_platforms [<arg>...]`: Displays the execution platforms
+    that the specified modules register, or those of all modules that register
+    any. With `--incompatible_restrict_non_root_registrations`, the execution
+    platforms that the flag makes Bazel ignore are marked as ignored. Use
+    `--output=json` to get one JSON object per module in NDJSON format.
 
 `<arg>` refers to one or more modules or repos. It can be one of:
 
@@ -98,8 +119,8 @@ The following options only affect the subcommands that print graphs (`graph`,
     modules which were originally present in the dependency graph, but became
     unused after module resolution.
 
-*   `--extension_info <var>mode</var>`: Include information about the module extension
-    usages as part of the output graph (see [example](#mod-example7)). `<var>mode</var>`
+*   `--extension_info mode`: Include information about the module extension
+    usages as part of the output graph (see [example](#mod-example7)). `mode`
     can be one of:
 
     *   `hidden` *(default)*: Don't show anything about extensions.
@@ -139,8 +160,8 @@ The following options only affect the subcommands that print graphs (`graph`,
     Therefore, the `"ascii"` charset is present to also support the usage on
     legacy platforms which cannot use Unicode.
 
-*   `--output <var>mode</var>`: Include information about the module extension usages as
-    part of the output graph. `<var>mode</var>' can be one of:
+*   `--output mode`: Include information about the module extension usages as
+    part of the output graph. `mode` can be one of:
 
     *   `text` *(default)*: A human-readable representation of the output graph
         (flattened as a tree).
@@ -159,8 +180,8 @@ The following options only affect the subcommands that print graphs (`graph`,
 
     ### show_repo options
 `show_repo` supports a different set of output formats:
-*   `--output <var>mode</var>`: Change how repository definitions are displayed.
-    `<var>mode</var>` can be one of:
+*   `--output mode`: Change how repository definitions are displayed.
+    `mode` can be one of:
     *   `text` *(default)*: Display repo definitions in Starlark.
     *   `streamed_proto`: Prints a
         [length-delimited](https://protobuf.dev/programming-guides/encoding/#size-limit)
@@ -182,6 +203,10 @@ Other options include:
 
 *   `--extension_usages <arg>[,<arg>[,...]]`: Filters `show_extension` to only
     display extension usages from the specified modules.
+
+*   `--toolchain_type <label>`: Filters `show_toolchains` to only display
+    toolchains of the given toolchain type, which is interpreted relative to
+    the `--base_module`. Can be specified multiple times.
 
 ## Examples {#examples}
 

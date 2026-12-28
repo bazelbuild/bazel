@@ -189,11 +189,11 @@ public abstract class Type<T> {
   public abstract T getDefaultValue();
 
   /**
-   * Function accepting a (potentially null) {@link Label} and a (potentially null) {@link
-   * Attribute} provided as context. Used by {@link #visitLabels}.
+   * Function accepting a non-null {@link Label} and a (potentially null) {@link Attribute} provided
+   * as context. Used by {@link #visitLabels}.
    */
   public interface LabelVisitor {
-    void visit(@Nullable Label label, @Nullable Attribute context);
+    void visit(Label label, @Nullable Attribute context);
   }
 
   /**
@@ -243,6 +243,11 @@ public abstract class Type<T> {
    */
   public T concat(Iterable<T> elements) {
     return null;
+  }
+
+  /** Returns {@code true} if {@link #toTagSet} is supported for this type. */
+  public boolean supportsTagConversion() {
+    return false;
   }
 
   /**
@@ -427,6 +432,11 @@ public abstract class Type<T> {
       throw new ConversionException("one of [False, True, 0, 1]", x, what);
     }
 
+    @Override
+    public boolean supportsTagConversion() {
+      return true;
+    }
+
     /** Booleans attributes are converted to tags based on their names. */
     @Override
     public Set<String> toTagSet(Object value, String name) {
@@ -476,6 +486,11 @@ public abstract class Type<T> {
     @Override
     public String concat(Iterable<String> elements) {
       return Joiner.on("").join(elements);
+    }
+
+    @Override
+    public boolean supportsTagConversion() {
+      return true;
     }
 
     /** A String is representable as a set containing its value. */
@@ -641,6 +656,11 @@ public abstract class Type<T> {
     @Override
     public T getDefaultValue() {
       return empty;
+    }
+
+    @Override
+    public boolean supportsTagConversion() {
+      return true;
     }
 
     /**

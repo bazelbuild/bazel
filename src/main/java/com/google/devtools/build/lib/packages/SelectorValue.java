@@ -151,7 +151,7 @@ public final class SelectorValue implements StarlarkValue, HasBinary {
                           case StarlarkList<?> list when list.isEmpty() -> Types.list(Types.NEVER);
                           case Dict<?, ?> dict when dict.isEmpty() ->
                               Types.dict(Types.NEVER, Types.NEVER);
-                          default -> Starlark.getStarlarkType(v, semantics);
+                          default -> Starlark.getStarlarkTypePropagatingStackOverflow(v, semantics);
                         })
                 .collect(toImmutableSet())));
   }
@@ -165,7 +165,7 @@ public final class SelectorValue implements StarlarkValue, HasBinary {
       // them as rvalues. This, in particular, allows us to make the (dynamic) type of
       // `select({"//foo": [], "//bar": ["something"]})}) assignable to a `select[list[str]]`,
       // rather than only to a `select[list[Any]|list[str]]`.
-      return new AutoValue_SelectorValue_Type(valueType.toRvalue());
+      return Types.intern(new AutoValue_SelectorValue_Type(valueType.toRvalue()));
     }
 
     public abstract StarlarkType getValueType();
@@ -189,7 +189,7 @@ public final class SelectorValue implements StarlarkValue, HasBinary {
     @Override
     @Nullable
     public StarlarkType inferBinaryOperator(
-        TokenKind operator, StarlarkType that, boolean thisLeft) {
+        TokenKind operator, StarlarkType that, boolean thisLeft, TypeContext context) {
       // The inferred type is a select of the type of the operator applied to the value types of the
       // operands (if selector types) or the operand types themselves (otherwise). The main
       // complication is that we need to unfold unions ourselves, replicating part of the logic of
@@ -217,7 +217,7 @@ public final class SelectorValue implements StarlarkValue, HasBinary {
           StarlarkType lhsValueType = thisLeft ? thisValueType : thatValueType;
           StarlarkType rhsValueType = thisLeft ? thatValueType : thisValueType;
           StarlarkType result =
-              StarlarkType.inferBinaryOperator(lhsValueType, operator, rhsValueType);
+              StarlarkType.inferBinaryOperator(lhsValueType, operator, rhsValueType, context);
           if (result != null) {
             resultTypes.add(result);
           } else {

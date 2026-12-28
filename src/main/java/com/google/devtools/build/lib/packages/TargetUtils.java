@@ -43,6 +43,12 @@ public final class TargetUtils {
   // *_test / test_suite attribute that used to specify constraint keywords.
   private static final String CONSTRAINTS_ATTR = "tags";
 
+  /**
+   * Tag that allows a rule target to exceed the soft transitive analysis node and action limits if
+   * the target is also listed in the oversized transitive closure allowlist.
+   */
+  public static final String OVERSIZED_TRANSITIVE_CLOSURE_TAG = "oversized_transitive_closure";
+
   // We don't want to pollute the execution info with random things, and we also need to reserve
   // some internal tags that we don't allow to be set on targets. We also don't want to
   // exhaustively enumerate all the legal values here. Right now, only a ~small set of tags is
@@ -99,6 +105,15 @@ public final class TargetUtils {
   }
 
   /**
+   * Returns true if {@code rule} has {@link #OVERSIZED_TRANSITIVE_CLOSURE_TAG} in its {@code tags}
+   * attribute.
+   */
+  public static boolean hasOversizedTransitiveClosureTag(Rule rule) {
+    return rule.isAttrDefined(CONSTRAINTS_ATTR, Types.STRING_LIST)
+        && hasConstraint(rule, OVERSIZED_TRANSITIVE_CLOSURE_TAG);
+  }
+
+  /**
    * Returns true if test marked as "exclusive" by the appropriate keyword in the tags attribute.
    *
    * <p>Method assumes that passed target is a test rule, so usually it should be used only after
@@ -117,6 +132,23 @@ public final class TargetUtils {
    */
   public static boolean isExclusiveIfLocalTestRule(Rule rule) {
     return hasConstraint(rule, "exclusive-if-local");
+  }
+
+  /**
+   * Returns true if the test is pinned to local execution by its tags, i.e. it can never run
+   * remotely.
+   *
+   * <p>This mirrors the {@code no-remote} / {@code no-remote-exec} portion of {@link
+   * com.google.devtools.build.lib.actions.Spawns#mayBeExecutedRemotely}. It is used to keep an
+   * "exclusive-if-local" test serialized even when remote execution is configured, because such a
+   * test will still run locally. The {@code local} tag is handled separately by {@link
+   * #isLocalTestRule}.
+   *
+   * <p>Method assumes that passed target is a test rule, so usually it should be used only after
+   * isTestRule() or isTestOrTestSuiteRule(). Behavior is undefined otherwise.
+   */
+  public static boolean isNoRemoteExecTestRule(Rule rule) {
+    return hasConstraint(rule, "no-remote-exec") || hasConstraint(rule, "no-remote");
   }
 
   /**

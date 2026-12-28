@@ -19,9 +19,11 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.auto.value.AutoValue;
 import java.lang.reflect.Method;
+import net.starlark.java.annot.ParamType;
 import net.starlark.java.annot.StarlarkAnnotations;
 import net.starlark.java.annot.StarlarkBuiltin;
 import net.starlark.java.annot.StarlarkMethod;
+import net.starlark.java.annot.StarlarkOperator;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -340,5 +342,121 @@ public class StarlarkAnnotationsTest {
     StarlarkMethod methodAnnot = StarlarkAnnotations.getStarlarkMethod(method);
     assertThat(methodAnnot).isNotNull();
     assertThat(methodAnnot.name()).isEqualTo("abstract_method");
+  }
+
+  // Classes/interfaces tested by testGetStarlarkOperator_diamondAndAmbiguity below.
+  //
+  // Notation: arrows point from supertype to subtype; a type's own @StarlarkOperator's
+  // allowedKeyTypes on getIndex() is shown in [brackets].
+  //
+  //              ┌──> DiamondBranchA ──────────────────┐
+  //              │                                     v
+  //              ├──> DiamondBranchB ──────────┬──> DiamondShared
+  //              │                             │
+  // OperatorTop ─┤                             └───────┐
+  //   [String]   │                                     v
+  //              ├──> DiamondOverrideBranchA ─────> DiamondOverride
+  //              │      [StarlarkInt]
+  //              │
+  //              ├──> AmbiguousOperators <─────────────────────┐
+  //              │                                             │
+  //              └──> DisambiguatedOperators [StarlarkFloat] <─┼── UnrelatedInterface [Boolean]
+  //                                                            │
+  // UnrelatedClass [String] ──> AmbiguousClassAndInterface <───┘
+
+  @StarlarkBuiltin(name = "OperatorTop", documented = false)
+  private interface OperatorTop extends StarlarkIndexable {
+    @Override
+    @StarlarkOperator(allowedKeyTypes = {@ParamType(type = String.class)})
+    Object getIndex(StarlarkSemantics semantics, Object key);
+  }
+
+  private interface DiamondBranchA extends OperatorTop {}
+
+  private interface DiamondBranchB extends OperatorTop {}
+
+  @StarlarkBuiltin(name = "DiamondOverrideBranchA", documented = false)
+  private interface DiamondOverrideBranchA extends OperatorTop {
+    @Override
+    @StarlarkOperator(allowedKeyTypes = {@ParamType(type = StarlarkInt.class)})
+    Object getIndex(StarlarkSemantics semantics, Object key);
+  }
+
+  private interface DiamondShared extends DiamondBranchA, DiamondBranchB {}
+
+  // List the unannotated branch first to ensure order independence.
+  private interface DiamondOverride extends DiamondBranchB, DiamondOverrideBranchA {}
+
+  @StarlarkBuiltin(name = "UnrelatedInterface", documented = false)
+  private interface UnrelatedInterface extends StarlarkIndexable {
+    @Override
+    @StarlarkOperator(allowedKeyTypes = {@ParamType(type = Boolean.class)})
+    Object getIndex(StarlarkSemantics semantics, Object key);
+  }
+
+  @StarlarkBuiltin(name = "AmbiguousOperators", documented = false)
+  private interface AmbiguousOperators extends OperatorTop, UnrelatedInterface {}
+
+  @StarlarkBuiltin(name = "DisambiguatedOperators", documented = false)
+  private interface DisambiguatedOperators extends OperatorTop, UnrelatedInterface {
+    @Override
+    @StarlarkOperator(allowedKeyTypes = {@ParamType(type = StarlarkFloat.class)})
+    Object getIndex(StarlarkSemantics semantics, Object key);
+  }
+
+  @StarlarkBuiltin(name = "UnrelatedClass", documented = false)
+  private static class UnrelatedClass implements StarlarkIndexable {
+    @Override
+    @StarlarkOperator(allowedKeyTypes = {@ParamType(type = String.class)})
+    public Object getIndex(StarlarkSemantics semantics, Object key) {
+      return Starlark.NONE;
+    }
+
+    @Override
+    public boolean containsKey(StarlarkSemantics semantics, Object key) {
+      return false;
+    }
+  }
+
+  @StarlarkBuiltin(name = "AmbiguousClassAndInterface", documented = false)
+  private static final class AmbiguousClassAndInterface extends UnrelatedClass
+      implements UnrelatedInterface {}
+
+  @Test
+  public void testGetStarlarkOperator_diamondAndAmbiguity() throws Exception {
+    Method getIndex =
+        StarlarkIndexable.class.getMethod("getIndex", StarlarkSemantics.class, Object.class);
+
+    // Diamond inheritance of the same ancestor annotation via two paths is unambiguous.
+    StarlarkOperator shared =
+        StarlarkAnnotations.getStarlarkOperator(DiamondShared.class, getIndex);
+    assertThat(shared).isNotNull();
+    assertThat(shared.allowedKeyTypes()[0].type()).isEqualTo(String.class);
+
+    // The annotation from a subtype override (DiamondOverrideBranchA) wins over the shared
+    // ancestor's annotation regardless of interface listing order (DiamondOverride lists the
+    // unannotated DiamondBranchB first).
+    StarlarkOperator overridden =
+        StarlarkAnnotations.getStarlarkOperator(DiamondOverride.class, getIndex);
+    assertThat(overridden).isNotNull();
+    assertThat(overridden.allowedKeyTypes()[0].type()).isEqualTo(StarlarkInt.class);
+
+    // Inheriting unrelated annotations from two superinterfaces is ambiguous.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> StarlarkAnnotations.getStarlarkOperator(AmbiguousOperators.class, getIndex));
+
+    // Inheriting unrelated annotations from a superclass and an implemented interface is also
+    // ambiguous (neither takes precedence over the other).
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> StarlarkAnnotations.getStarlarkOperator(AmbiguousClassAndInterface.class, getIndex));
+
+    // A @StarlarkOperator annotation declared in a subtype disambiguates unrelated superinterface
+    // annotations.
+    StarlarkOperator disambiguated =
+        StarlarkAnnotations.getStarlarkOperator(DisambiguatedOperators.class, getIndex);
+    assertThat(disambiguated).isNotNull();
+    assertThat(disambiguated.allowedKeyTypes()[0].type()).isEqualTo(StarlarkFloat.class);
   }
 }

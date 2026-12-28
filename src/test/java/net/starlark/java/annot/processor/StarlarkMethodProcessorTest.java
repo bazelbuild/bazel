@@ -363,4 +363,135 @@ public final class StarlarkMethodProcessorTest {
             "@StarlarkMethod must appear in a class or interface directly annotated with"
                 + " @StarlarkBuiltin or @StarlarkLibrary.");
   }
+
+  @Test
+  public void testStarlarkOperatorValid() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorValid.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .compilesWithoutError();
+  }
+
+  @Test
+  public void testStarlarkOperatorWithoutBuiltin() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorWithoutBuiltin.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .failsToCompile()
+        .withErrorContaining(
+            "@StarlarkOperator must appear in a class or interface directly annotated with"
+                + " @StarlarkBuiltin.");
+  }
+
+  @Test
+  public void testStarlarkOperatorOnLibrary() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorOnLibrary.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .failsToCompile()
+        .withErrorContaining(
+            "@StarlarkOperator must appear in a class or interface directly annotated with"
+                + " @StarlarkBuiltin.");
+  }
+
+  @Test
+  public void testStarlarkOperatorPrivate() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorPrivate.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .failsToCompile()
+        .withErrorContaining("StarlarkOperator-annotated methods must be public.");
+  }
+
+  @Test
+  public void testStarlarkOperatorStatic() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorStatic.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .failsToCompile()
+        .withErrorContaining("StarlarkOperator-annotated methods cannot be static.");
+  }
+
+  @Test
+  public void testStarlarkOperatorCombinedWithStarlarkMethod() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorCombinedWithStarlarkMethod.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .failsToCompile()
+        .withErrorContaining("@StarlarkOperator cannot be combined with @StarlarkMethod.");
+  }
+
+  @Test
+  public void testStarlarkOperatorInvalidMethodName() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorInvalidMethodName.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .failsToCompile()
+        .withErrorContaining(
+            "@StarlarkOperator may only be applied to getIndex or containsKey methods.");
+  }
+
+  @Test
+  public void testStarlarkOperatorInvalidSignature() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorInvalidSignature.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .failsToCompile()
+        .withErrorContaining(
+            "@StarlarkOperator-annotated method getIndex must have parameter types"
+                + " (StarlarkSemantics, Object) or (StarlarkThread, StarlarkSemantics, Object).");
+  }
+
+  @Test
+  public void testStarlarkOperatorMissingInterface() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorMissingInterface.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .failsToCompile()
+        .withErrorContaining(
+            "@StarlarkOperator on getIndex requires the enclosing class or interface to implement"
+                + " net.starlark.java.eval.StarlarkIndexable.");
+  }
+
+  @Test
+  public void testStarlarkOperatorMissingThreadedInterface() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorMissingThreadedInterface.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .failsToCompile()
+        .withErrorContaining(
+            "@StarlarkOperator on containsKey requires the enclosing class or interface to"
+                + " implement net.starlark.java.eval.StarlarkIndexable.Threaded.");
+  }
+
+  @Test
+  public void testStarlarkOperatorReturnTypesOnContainsKey() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorReturnTypesOnContainsKey.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .failsToCompile()
+        .withErrorContaining("@StarlarkOperator.returnTypes cannot be specified on containsKey");
+  }
+
+  @Test
+  public void testStarlarkOperatorIncompatibleReturnType() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorIncompatibleReturnType.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .failsToCompile()
+        .withErrorContaining(
+            "annotated returnTypes entry net.starlark.java.eval.StarlarkInt is not"
+                + " assignable to return type java.lang.String");
+  }
+
+  @Test
+  public void testStarlarkOperatorIncompatibleKeyType() {
+    assertAbout(javaSource())
+        .that(getFile("StarlarkOperatorIncompatibleKeyType.java"))
+        .processedWith(new StarlarkMethodProcessor())
+        .failsToCompile()
+        .withErrorContaining(
+            "annotated allowedKeyTypes entry void is not assignable to parameter of type"
+                + " java.lang.Object");
+  }
 }

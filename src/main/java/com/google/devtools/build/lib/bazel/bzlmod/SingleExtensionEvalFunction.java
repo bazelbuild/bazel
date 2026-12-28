@@ -16,9 +16,11 @@
 package com.google.devtools.build.lib.bazel.bzlmod;
 
 import static com.google.common.collect.ImmutableBiMap.toImmutableBiMap;
+import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static java.util.Objects.requireNonNull;
 import static java.util.stream.Collectors.joining;
 
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
@@ -28,7 +30,6 @@ import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.Lockfile
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RequireRepoExtensionMetadataMode;
 import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager;
 import com.google.devtools.build.lib.bazel.repository.starlark.NeedsSkyframeRestartException;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
@@ -38,14 +39,17 @@ import com.google.devtools.build.lib.runtime.ProcessWrapper;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor;
 import com.google.devtools.build.lib.server.FailureDetails.ExternalDeps.Code;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
-import com.google.devtools.build.lib.skyframe.RepositoryMappingValue;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
+import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import com.google.devtools.build.skyframe.WorkerSkyKeyComputeState;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
@@ -60,6 +64,7 @@ import net.starlark.java.eval.StarlarkSemantics;
  */
 public class SingleExtensionEvalFunction implements SkyFunction {
   private final BlazeDirectories directories;
+  private final HiddenLockfileCache hiddenLockfileCache;
   private final Supplier<ImmutableMap<String, String>> repoEnvSupplier;
   private final Supplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier;
 
@@ -70,9 +75,11 @@ public class SingleExtensionEvalFunction implements SkyFunction {
 
   public SingleExtensionEvalFunction(
       BlazeDirectories directories,
+      HiddenLockfileCache hiddenLockfileCache,
       Supplier<ImmutableMap<String, String>> repoEnvSupplier,
       Supplier<ImmutableMap<String, String>> nonstrictRepoEnvSupplier) {
     this.directories = directories;
+    this.hiddenLockfileCache = hiddenLockfileCache;
     this.repoEnvSupplier = repoEnvSupplier;
     this.nonstrictRepoEnvSupplier = nonstrictRepoEnvSupplier;
   }
@@ -97,19 +104,45 @@ public class SingleExtensionEvalFunction implements SkyFunction {
   @Override
   public SkyValue compute(SkyKey skyKey, Environment env)
       throws SingleExtensionEvalFunctionException, InterruptedException {
+    ModuleExtensionId extensionId = (ModuleExtensionId) skyKey.argument();
+    // Both checking the lockfile entry and running the extension happen in a worker thread so that
+    // neither has to start over after a Skyframe restart.
+    // See below (the `catch CancellationException` clause) for why there's a `while` loop here.
+    while (true) {
+      var state = env.getState(WorkerSkyKeyComputeState<SingleExtensionValue>::new);
+      try {
+        return state.startOrContinueWork(
+            env,
+            "module-extension-" + extensionId,
+            (workerEnv) -> computeInternal(workerEnv, extensionId));
+      } catch (ExecutionException e) {
+        Throwables.throwIfInstanceOf(e.getCause(), SingleExtensionEvalFunctionException.class);
+        Throwables.throwIfInstanceOf(e.getCause(), InterruptedException.class);
+        Throwables.throwIfUnchecked(e.getCause());
+        throw new IllegalStateException(
+            "unexpected exception type: " + e.getCause().getClass(), e.getCause());
+      } catch (CancellationException e) {
+        // This can only happen if the state object was invalidated due to memory pressure, in
+        // which case we can simply reattempt eval.
+      }
+    }
+  }
+
+  /**
+   * The actual SkyFunction logic, run in a worker thread. Note that, although the worker thread
+   * never sees Skyframe restarts, {@code env.valuesMissing()} can still be true due to deps in
+   * error. So this function still needs to return {@code null} when appropriate. See Javadoc of
+   * {@link com.google.devtools.build.skyframe.WorkerSkyFunctionEnvironment} for more information.
+   */
+  @Nullable
+  private SingleExtensionValue computeInternal(Environment env, ModuleExtensionId extensionId)
+      throws SingleExtensionEvalFunctionException, InterruptedException {
     StarlarkSemantics starlarkSemantics = PrecomputedValue.STARLARK_SEMANTICS.get(env);
     if (starlarkSemantics == null) {
       return null;
     }
     RequireRepoExtensionMetadataMode requireRepoExtensionMetadataMode =
         requireNonNull(RepoMetadataRequirements.REQUIRE_REPO_EXTENSION_METADATA.get(env));
-    RepositoryMappingValue mainRepoMappingValue =
-        (RepositoryMappingValue) env.getValue(RepositoryMappingValue.key(RepositoryName.MAIN));
-    if (mainRepoMappingValue == null) {
-      return null;
-    }
-
-    ModuleExtensionId extensionId = (ModuleExtensionId) skyKey.argument();
     SingleExtensionUsagesValue usagesValue =
         (SingleExtensionUsagesValue) env.getValue(SingleExtensionUsagesValue.key(extensionId));
     if (usagesValue == null) {
@@ -148,16 +181,12 @@ public class SingleExtensionEvalFunction implements SkyFunction {
     // Store workspace lockfile facts separately for validation in ERROR mode
     Facts workspaceLockfileFacts = Facts.EMPTY;
     if (!lockfileMode.equals(LockfileMode.OFF)) {
-      var lockfiles =
-          env.getValuesAndExceptions(
-              ImmutableList.of(BazelLockFileValue.KEY, BazelLockFileValue.HIDDEN_KEY));
       BazelLockFileValue workspaceLockfile =
-          (BazelLockFileValue) lockfiles.get(BazelLockFileValue.KEY);
-      BazelLockFileValue hiddenLockfile =
-          (BazelLockFileValue) lockfiles.get(BazelLockFileValue.HIDDEN_KEY);
-      if (workspaceLockfile == null || hiddenLockfile == null) {
+          (BazelLockFileValue) env.getValue(BazelLockFileValue.KEY);
+      if (workspaceLockfile == null) {
         return null;
       }
+      BazelLockFileValue hiddenLockfile = hiddenLockfileCache.get();
       // The facts recorded by the most recent actual evaluation of the extension, if there is
       // such a record at the current facts_version. Unlike the workspace lockfile, the hidden
       // lockfile is not subject to manual edits or merges, so this can be compared against the
@@ -221,9 +250,19 @@ public class SingleExtensionEvalFunction implements SkyFunction {
               usagesValue,
               starlarkSemantics,
               extensionId,
-              mainRepoMappingValue.repositoryMapping(),
               lockfileFacts,
               requireRepoExtensionMetadataMode);
+    } catch (EvalException e) {
+      var error =
+          ExternalDepsException.withMessage(
+              Code.EXTENSION_EVAL_ERROR, "error evaluating module extension %s", extensionId);
+      if (e.getCause() instanceof ExternalDepsException) {
+        // The dependency error has already been reported.
+        throw new SingleExtensionEvalFunctionException(error);
+      }
+      env.getListener().handle(Event.error(e.getInnermostLocation(), e.getMessageWithStack()));
+      // The extension may have failed before it could record all its inputs.
+      throw new SingleExtensionEvalFunctionException(error, Transience.TRANSIENT);
     } catch (ExternalDepsException e) {
       throw new SingleExtensionEvalFunctionException(e);
     }
@@ -467,14 +506,22 @@ public class SingleExtensionEvalFunction implements SkyFunction {
     if (moduleExtensionMetadata.isPresent()
         && usagesValue.getExtensionUsages().containsKey(ModuleKey.ROOT)) {
       try {
-        // TODO: ModuleExtensionMetadata#generateFixup should throw ExternalDepsException instead of
-        // EvalException.
+        // Abridged modules are in BFS order, and we know the root uses this extension.
+        var rootModule = usagesValue.getAbridgedModules().getFirst();
+        // TODO: LockfileModuleExtensionMetadata#generateFixup should throw ExternalDepsException
+        // instead of EvalException.
         fixup =
             moduleExtensionMetadata
                 .get()
                 .generateFixup(
                     usagesValue.getExtensionUsages().get(ModuleKey.ROOT),
-                    generatedRepoSpecs.keySet());
+                    rootModule.getName(),
+                    rootModule.getVersion().normalized(),
+                    generatedRepoSpecs.keySet(),
+                    usagesValue.getRepoOverrides().entrySet().stream()
+                        .filter(e -> e.getValue().isMain())
+                        .map(e -> e.getKey())
+                        .collect(toImmutableSet()));
       } catch (EvalException e) {
         env.getListener().handle(Event.error(e.getInnermostLocation(), e.getMessageWithStack()));
         throw new SingleExtensionEvalFunctionException(
@@ -513,7 +560,11 @@ public class SingleExtensionEvalFunction implements SkyFunction {
 
   private static final class SingleExtensionEvalFunctionException extends SkyFunctionException {
     SingleExtensionEvalFunctionException(ExternalDepsException cause) {
-      super(cause, Transience.PERSISTENT);
+      this(cause, Transience.PERSISTENT);
+    }
+
+    SingleExtensionEvalFunctionException(ExternalDepsException cause, Transience transience) {
+      super(cause, transience);
     }
   }
 }

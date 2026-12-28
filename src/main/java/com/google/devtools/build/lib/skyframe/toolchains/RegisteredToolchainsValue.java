@@ -17,8 +17,10 @@ package com.google.devtools.build.lib.skyframe.toolchains;
 import static java.util.Objects.requireNonNull;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSetMultimap;
 import com.google.common.collect.ImmutableTable;
 import com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo;
+import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
@@ -37,19 +39,30 @@ import javax.annotation.Nullable;
  *     are the toolchain type labels, column keys are toolchain target (not implementation) labels,
  *     and cells are the reason. Only non-null if {@link RegisteredToolchainsValue.Key#debug} is
  *     {@code true}.
+ * @param toolchainResolutionFlags Maps each toolchain type label to the Starlark flags read by the
+ *     {@code target_settings} of every registered toolchain of that type, including rejected ones.
+ *     Toolchain resolution for the type depends on these flags.
  */
 @AutoCodec
 public record RegisteredToolchainsValue(
     ImmutableList<DeclaredToolchainInfo> registeredToolchains,
-    @Nullable ImmutableTable<Label, Label, String> rejectedToolchains)
+    @Nullable ImmutableTable<Label, Label, String> rejectedToolchains,
+    ImmutableSetMultimap<Label, Label> toolchainResolutionFlags)
     implements SkyValue {
   public RegisteredToolchainsValue {
     requireNonNull(registeredToolchains, "registeredToolchains");
+    requireNonNull(toolchainResolutionFlags, "toolchainResolutionFlags");
   }
 
-  /** Returns the {@link SkyKey} for {@link RegisteredToolchainsValue}s. */
-  public static Key key(BuildConfigurationKey configurationKey, boolean debug) {
-    return Key.of(configurationKey, debug);
+  /**
+   * Returns the {@link SkyKey} for {@link RegisteredToolchainsValue}s.
+   *
+   * @param restrictToModule if not null, the value excludes toolchains registered by modules other
+   *     than this one, the root module and modules added with {@code --inject_module}
+   */
+  public static Key key(
+      BuildConfigurationKey configurationKey, boolean debug, @Nullable ModuleKey restrictToModule) {
+    return Key.of(configurationKey, debug, restrictToModule);
   }
 
   /** A {@link SkyKey} for {@code RegisteredToolchainsValue}. */
@@ -59,14 +72,22 @@ public record RegisteredToolchainsValue(
 
     private final BuildConfigurationKey configurationKey;
     private final boolean debug;
+    @Nullable private final ModuleKey restrictToModule;
 
-    private Key(BuildConfigurationKey configurationKey, boolean debug) {
+    private Key(
+        BuildConfigurationKey configurationKey,
+        boolean debug,
+        @Nullable ModuleKey restrictToModule) {
       this.configurationKey = configurationKey;
       this.debug = debug;
+      this.restrictToModule = restrictToModule;
     }
 
-    private static Key of(BuildConfigurationKey configurationKey, boolean debug) {
-      return interner.intern(new Key(configurationKey, debug));
+    private static Key of(
+        BuildConfigurationKey configurationKey,
+        boolean debug,
+        @Nullable ModuleKey restrictToModule) {
+      return interner.intern(new Key(configurationKey, debug, restrictToModule));
     }
 
     @VisibleForSerialization
@@ -88,6 +109,11 @@ public record RegisteredToolchainsValue(
       return debug;
     }
 
+    @Nullable
+    ModuleKey restrictToModule() {
+      return restrictToModule;
+    }
+
     @Override
     public String toString() {
       return "RegisteredToolchainsValue.Key{"
@@ -95,6 +121,8 @@ public record RegisteredToolchainsValue(
           + configurationKey
           + ", debug: "
           + debug
+          + ", restrictToModule: "
+          + restrictToModule
           + "}";
     }
 
@@ -104,12 +132,13 @@ public record RegisteredToolchainsValue(
         return false;
       }
       return Objects.equals(this.configurationKey, that.configurationKey)
-          && this.debug == that.debug;
+          && this.debug == that.debug
+          && Objects.equals(this.restrictToModule, that.restrictToModule);
     }
 
     @Override
     public int hashCode() {
-      return Objects.hash(configurationKey, debug);
+      return Objects.hash(configurationKey, debug, restrictToModule);
     }
 
     @Override
@@ -121,7 +150,15 @@ public record RegisteredToolchainsValue(
   public static RegisteredToolchainsValue create(
       ImmutableList<DeclaredToolchainInfo> registeredToolchains,
       @Nullable ImmutableTable<Label, Label, String> rejectedToolchains) {
-    return new RegisteredToolchainsValue(registeredToolchains, rejectedToolchains);
+    return create(registeredToolchains, rejectedToolchains, ImmutableSetMultimap.of());
+  }
+
+  public static RegisteredToolchainsValue create(
+      ImmutableList<DeclaredToolchainInfo> registeredToolchains,
+      @Nullable ImmutableTable<Label, Label, String> rejectedToolchains,
+      ImmutableSetMultimap<Label, Label> toolchainResolutionFlags) {
+    return new RegisteredToolchainsValue(
+        registeredToolchains, rejectedToolchains, toolchainResolutionFlags);
   }
 
 }

@@ -15,18 +15,18 @@
 
 package com.google.devtools.build.lib.bazel;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
-import static com.google.common.collect.ImmutableSet.toImmutableSet;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.CharMatcher;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Supplier;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
-import com.google.common.collect.Sets;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
@@ -43,6 +43,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModTidyFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleInspectorFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleResolutionFunction;
+import com.google.devtools.build.lib.bazel.bzlmod.HiddenLockfileCache;
 import com.google.devtools.build.lib.bazel.bzlmod.LocalPathRepoSpecs;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleExtensionRepoMappingEntriesFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleFileFunction;
@@ -58,6 +59,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.VendorFileFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.VendorManager;
 import com.google.devtools.build.lib.bazel.bzlmod.YankedVersionsFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.YankedVersionsUtil;
+import com.google.devtools.build.lib.bazel.bzlmod.modcommand.BazelModRegistrationsFunction;
 import com.google.devtools.build.lib.bazel.commands.FetchCommand;
 import com.google.devtools.build.lib.bazel.commands.ModCommand;
 import com.google.devtools.build.lib.bazel.commands.VendorCommand;
@@ -105,6 +107,7 @@ import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.starlarkbuildapi.repository.RepositoryBootstrap;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.InterruptedFailureDetails;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -114,6 +117,7 @@ import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsParsingResult;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.net.URISyntaxException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -129,9 +133,9 @@ public class BazelRepositoryModule extends BlazeModule {
   public static final String DEFAULT_CACHE_LOCATION = "cache/repos/v1";
 
   // Default list of registries.
-  public static final ImmutableSet<String> DEFAULT_REGISTRIES =
-      ImmutableSet.of("https://bcr.bazel.build/");
-  public static final ImmutableMap<String, ImmutableSet<String>> DEFAULT_MODULE_MIRRORS =
+  public static final ImmutableList<String> DEFAULT_REGISTRIES =
+      ImmutableList.of("https://bcr.bazel.build");
+  public static final ImmutableMap<String, ImmutableList<String>> DEFAULT_MODULE_MIRRORS =
       ImmutableMap.of();
 
   private final RepositoryCache repositoryCache = new RepositoryCache();
@@ -143,9 +147,11 @@ public class BazelRepositoryModule extends BlazeModule {
   private ImmutableMap<String, PathFragment> overrides = ImmutableMap.of();
   private ImmutableMap<String, PathFragment> injections = ImmutableMap.of();
   private ImmutableMap<String, ModuleOverride> moduleOverrides = ImmutableMap.of();
+  private ImmutableMap<String, PathFragment> moduleInjections = ImmutableMap.of();
   private FileSystem filesystem;
-  private ImmutableSet<String> registries;
-  private ImmutableMap<String, ImmutableSet<String>> moduleMirrors;
+  private ImmutableList<String> registries;
+  private ImmutableMap<String, ImmutableList<String>> moduleMirrors;
+  private ImmutableSet<String> watchedRegistries;
   private final AtomicBoolean ignoreDevDeps = new AtomicBoolean(false);
   private CheckDirectDepsMode checkDirectDepsMode = CheckDirectDepsMode.WARNING;
   private BazelCompatibilityMode bazelCompatibilityMode = BazelCompatibilityMode.ERROR;
@@ -158,14 +164,13 @@ public class BazelRepositoryModule extends BlazeModule {
   private Optional<Path> vendorDirectory = Optional.empty();
   private List<String> allowedYankedVersions = ImmutableList.of();
   private RepositoryFetchFunction repositoryFetchFunction;
+  private HiddenLockfileCache hiddenLockfileCache;
   private SingleExtensionEvalFunction singleExtensionEvalFunction;
   private ModuleFileFunction moduleFileFunction;
   private RepoSpecFunction repoSpecFunction;
   private YankedVersionsFunction yankedVersionsFunction;
 
   private final VendorCommand vendorCommand = new VendorCommand(nonstrictRepoEnvSupplier);
-  private final RegistryFactoryImpl registryFactory =
-      new RegistryFactoryImpl(nonstrictRepoEnvSupplier);
 
   @Nullable private CredentialModule credentialModule;
 
@@ -222,8 +227,10 @@ public class BazelRepositoryModule extends BlazeModule {
             nonstrictRepoEnvSupplier,
             directories,
             repositoryCache.getRepoContentsCache());
+    hiddenLockfileCache = new HiddenLockfileCache(directories.getOutputBase());
     singleExtensionEvalFunction =
-        new SingleExtensionEvalFunction(directories, repoEnvSupplier, nonstrictRepoEnvSupplier);
+        new SingleExtensionEvalFunction(
+            directories, hiddenLockfileCache, repoEnvSupplier, nonstrictRepoEnvSupplier);
 
     if (builtinModules == null) {
       builtinModules = ModuleFileFunction.getBuiltinModules();
@@ -242,10 +249,10 @@ public class BazelRepositoryModule extends BlazeModule {
         .addSkyFunction(SkyFunctions.MODULE_FILE, moduleFileFunction)
         .addSkyFunction(SkyFunctions.BAZEL_DEP_GRAPH, new BazelDepGraphFunction())
         .addSkyFunction(
-            SkyFunctions.BAZEL_LOCK_FILE,
-            new BazelLockFileFunction(directories.getWorkspace(), directories.getOutputBase()))
+            SkyFunctions.BAZEL_LOCK_FILE, new BazelLockFileFunction(directories.getWorkspace()))
         .addSkyFunction(SkyFunctions.BAZEL_FETCH_ALL, new BazelFetchAllFunction())
         .addSkyFunction(SkyFunctions.BAZEL_MOD_TIDY, new BazelModTidyFunction())
+        .addSkyFunction(SkyFunctions.BAZEL_MOD_REGISTRATIONS, new BazelModRegistrationsFunction())
         .addSkyFunction(SkyFunctions.BAZEL_MODULE_INSPECTION, new BazelModuleInspectorFunction())
         .addSkyFunction(SkyFunctions.BAZEL_MODULE_RESOLUTION, new BazelModuleResolutionFunction())
         .addSkyFunction(SkyFunctions.SINGLE_EXTENSION, new SingleExtensionFunction())
@@ -253,7 +260,9 @@ public class BazelRepositoryModule extends BlazeModule {
         .addSkyFunction(SkyFunctions.SINGLE_EXTENSION_USAGES, new SingleExtensionUsagesFunction())
         .addSkyFunction(
             SkyFunctions.REGISTRY,
-            new RegistryFunction(registryFactory, directories.getWorkspace()))
+            new RegistryFunction(
+                new RegistryFactoryImpl(nonstrictRepoEnvSupplier, directories.getWorkspace()),
+                directories.getWorkspace()))
         .addSkyFunction(SkyFunctions.REPO_SPEC, repoSpecFunction)
         .addSkyFunction(SkyFunctions.YANKED_VERSIONS, yankedVersionsFunction)
         .addSkyFunction(
@@ -265,6 +274,10 @@ public class BazelRepositoryModule extends BlazeModule {
     filesystem = runtime.getFileSystem();
 
     credentialModule = Preconditions.checkNotNull(runtime.getBlazeModule(CredentialModule.class));
+  }
+
+  public HiddenLockfileCache getHiddenLockfileCache() {
+    return hiddenLockfileCache;
   }
 
   @Override
@@ -407,11 +420,20 @@ public class BazelRepositoryModule extends BlazeModule {
             Profiler.instance()
                 .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
           repositoryCache.getRepoContentsCache().acquireSharedLock();
-        } catch (IOException | InterruptedException e) {
+        } catch (IOException e) {
           throw new AbruptExitException(
               detailedExitCode(
-                  "could not acquire lock on repo contents cache", Code.BAD_REPO_CONTENTS_CACHE),
+                  """
+                  Could not acquire lock on the repo contents cache [%s]: %s. Disable the repo \
+                  contents cache with `--repo_contents_cache=`, or specify \
+                  `--repo_contents_cache=<path on a filesystem that supports file locks>`.
+                  """
+                      .formatted(repoContentsCachePath, e.getMessage()),
+                  Code.BAD_REPO_CONTENTS_CACHE),
               e);
+        } catch (InterruptedException e) {
+          throw InterruptedFailureDetails.abruptExitException(
+              "interrupted while waiting for the lock on the repo contents cache", e);
         }
         env.addIdleTask(
             repositoryCache
@@ -456,7 +478,7 @@ public class BazelRepositoryModule extends BlazeModule {
             CredentialHelperEnvironment.newBuilder()
                 .setEventReporter(env.getReporter())
                 .setWorkspacePath(env.getWorkspace())
-                .setClientEnvironment(env::getClientEnv)
+                .setClientEnvironment(Suppliers.ofInstance(env.getClientEnv()))
                 .setHelperExecutionTimeout(authAndTlsOptions.getCredentialHelperTimeout())
                 .build();
         CredentialHelperProvider credentialHelperProvider =
@@ -508,8 +530,7 @@ public class BazelRepositoryModule extends BlazeModule {
             overrideMap.remove(override.repositoryName());
             continue;
           }
-          String repoPath = getAbsolutePath(override.path(), env);
-          overrideMap.put(override.repositoryName(), PathFragment.create(repoPath));
+          overrideMap.put(override.repositoryName(), getAbsolutePath(override.path(), env));
         }
         ImmutableMap<String, PathFragment> newOverrides = ImmutableMap.copyOf(overrideMap);
         if (!Maps.difference(overrides, newOverrides).areEqual()) {
@@ -527,8 +548,7 @@ public class BazelRepositoryModule extends BlazeModule {
             injectionMap.remove(injection.apparentName());
             continue;
           }
-          String repoPath = getAbsolutePath(injection.path(), env);
-          injectionMap.put(injection.apparentName(), PathFragment.create(repoPath));
+          injectionMap.put(injection.apparentName(), getAbsolutePath(injection.path(), env));
         }
         ImmutableMap<String, PathFragment> newInjections = ImmutableMap.copyOf(injectionMap);
         if (!Maps.difference(injections, newInjections).areEqual()) {
@@ -540,15 +560,15 @@ public class BazelRepositoryModule extends BlazeModule {
 
       if (repoOptions.getModuleOverrides() != null) {
         Map<String, ModuleOverride> moduleOverrideMap = new LinkedHashMap<>();
-        for (RepositoryOptions.ModuleOverride override : repoOptions.getModuleOverrides()) {
+        for (RepositoryOptions.ModuleNameAndPath override : repoOptions.getModuleOverrides()) {
           if (override.path().isEmpty()) {
             moduleOverrideMap.remove(override.moduleName());
             continue;
           }
-          String modulePath = getAbsolutePath(override.path(), env);
+          PathFragment modulePath = getAbsolutePath(override.path(), env);
           moduleOverrideMap.put(
               override.moduleName(),
-              new NonRegistryOverride(LocalPathRepoSpecs.create(modulePath)));
+              new NonRegistryOverride(LocalPathRepoSpecs.create(modulePath.getPathString())));
         }
         ImmutableMap<String, ModuleOverride> newModOverrides =
             ImmutableMap.copyOf(moduleOverrideMap);
@@ -557,6 +577,24 @@ public class BazelRepositoryModule extends BlazeModule {
         }
       } else {
         moduleOverrides = ImmutableMap.of();
+      }
+
+      if (repoOptions.getModuleInjections() != null) {
+        Map<String, PathFragment> moduleInjectionMap = new LinkedHashMap<>();
+        for (RepositoryOptions.ModuleNameAndPath injection : repoOptions.getModuleInjections()) {
+          if (injection.path().isEmpty()) {
+            moduleInjectionMap.remove(injection.moduleName());
+            continue;
+          }
+          moduleInjectionMap.put(injection.moduleName(), getAbsolutePath(injection.path(), env));
+        }
+        ImmutableMap<String, PathFragment> newModuleInjections =
+            ImmutableMap.copyOf(moduleInjectionMap);
+        if (!Maps.difference(moduleInjections, newModuleInjections).areEqual()) {
+          moduleInjections = newModuleInjections;
+        }
+      } else {
+        moduleInjections = ImmutableMap.of();
       }
 
       ignoreDevDeps.set(repoOptions.getIgnoreDevDependency());
@@ -597,13 +635,16 @@ public class BazelRepositoryModule extends BlazeModule {
                 vendorDirectory.get().getRelative(VendorManager.EXTERNAL_ROOT_SYMLINK_NAME),
                 externalRoot);
             if (OS.getCurrent() == OS.WINDOWS) {
-              // On Windows, symlinks are resolved differently.
+              // Windows junctions preserve the logical parent when resolving relative symlinks.
               // Given <external>/repo_foo/link,
               // where <external>/repo_foo points to <vendor dir>/repo_foo in vendor mode
               // and repo_foo/link points to a relative path ../bazel-external/repo_bar/data.
-              // Windows won't resolve `repo_foo` before resolving `link`, which causes
+              // If repo_foo is a junction, Windows won't resolve it before resolving link, causing
               // <external>/repo_foo/link to be resolved to <external>/bazel-external/repo_bar/data
               // To work around this, we create a symlink <external>/bazel-external -> <external>.
+              // Directory symlinks resolve through <vendor dir>/bazel-external instead. Keep this
+              // workaround even with directory symlinks enabled: ensureSymbolicLink can reuse a
+              // junction created by an older Bazel or with directory symlinks disabled.
               FileSystemUtils.ensureSymbolicLink(
                   externalRoot.getRelative(VendorManager.EXTERNAL_ROOT_SYMLINK_NAME), externalRoot);
             }
@@ -626,6 +667,9 @@ public class BazelRepositoryModule extends BlazeModule {
       } else {
         registries = DEFAULT_REGISTRIES;
       }
+      watchedRegistries =
+          parseWatchedRegistries(
+              repoOptions.getWatchedRegistries(), registries, env.getWorkspace());
       if (repoOptions.getModuleMirrors() != null && !repoOptions.getModuleMirrors().isEmpty()) {
         var registryToMirrors =
             repoOptions.getModuleMirrors().stream()
@@ -637,8 +681,10 @@ public class BazelRepositoryModule extends BlazeModule {
                         (a, b) -> b));
         // The key "" returned by the option conversion defines mirrors for all registries that
         // don't have their own explicitly defined.
-        var knownRegistries = Sets.union(registries, ImmutableSet.of(""));
-        var unknownRegistries = Sets.difference(registryToMirrors.keySet(), knownRegistries);
+        var unknownRegistries =
+            registryToMirrors.keySet().stream()
+                .filter(registry -> !registry.isEmpty() && !registries.contains(registry))
+                .collect(toImmutableList());
         if (!unknownRegistries.isEmpty()) {
           throw new AbruptExitException(
               detailedExitCode(
@@ -646,8 +692,8 @@ public class BazelRepositoryModule extends BlazeModule {
                       + String.join(", ", unknownRegistries),
                   Code.UNKNOWN_REGISTRY));
         }
-        var moduleMirrorsBuilder = ImmutableMap.<String, ImmutableSet<String>>builder();
-        var defaultMirrors = registryToMirrors.getOrDefault("", ImmutableSet.of());
+        var moduleMirrorsBuilder = ImmutableMap.<String, ImmutableList<String>>builder();
+        var defaultMirrors = registryToMirrors.getOrDefault("", ImmutableList.of());
         for (String registry : registries) {
           moduleMirrorsBuilder.put(
               registry, registryToMirrors.getOrDefault(registry, defaultMirrors));
@@ -686,31 +732,69 @@ public class BazelRepositoryModule extends BlazeModule {
     }
   }
 
+  /**
+   * Returns the normalized URLs of the {@code --watch_registry} registries with {@code %workspace%}
+   * expanded, as {@link RegistryFunction} sees them.
+   */
+  private static ImmutableSet<String> parseWatchedRegistries(
+      @Nullable List<String> watchedRegistryOptions,
+      ImmutableList<String> registries,
+      @Nullable Path workspace)
+      throws AbruptExitException {
+    if (watchedRegistryOptions == null) {
+      return ImmutableSet.of();
+    }
+    var watched = ImmutableSet.<String>builder();
+    for (String registry : watchedRegistryOptions) {
+      String url = normalizeBaseUrl(registry);
+      if (!registries.contains(url)) {
+        throw invalidWatchedRegistry(
+            registry, "it must also be passed with --registry", Code.UNKNOWN_REGISTRY);
+      }
+      if (workspace != null) {
+        url = url.replace("%workspace%", workspace.getPathString());
+      }
+      try {
+        RegistryFunction.getWatchedRegistryPath(url);
+      } catch (URISyntaxException e) {
+        throw invalidWatchedRegistry(registry, e.getMessage(), Code.INVALID_REGISTRY_URL);
+      }
+      watched.add(url);
+    }
+    return watched.build();
+  }
+
+  private static AbruptExitException invalidWatchedRegistry(
+      String registry, String reason, Code code) {
+    return new AbruptExitException(
+        detailedExitCode("Invalid --watch_registry=%s: %s".formatted(registry, reason), code));
+  }
+
   private static String normalizeBaseUrl(String baseUrl) {
     // Ensure that base URLs aren't duplicated even after /-delimited segments are appended to
     // them.
     return CharMatcher.is('/').trimTrailingFrom(baseUrl);
   }
 
-  private static ImmutableSet<String> normalizeBaseUrls(List<String> baseUrls) {
-    return baseUrls.stream().map(BazelRepositoryModule::normalizeBaseUrl).collect(toImmutableSet());
+  private static ImmutableList<String> normalizeBaseUrls(List<String> baseUrls) {
+    return baseUrls.stream()
+        .map(BazelRepositoryModule::normalizeBaseUrl)
+        .distinct()
+        .collect(toImmutableList());
   }
+
+  private static final PathFragment WORKSPACE_PREFIX = PathFragment.create("%workspace%");
 
   /**
    * If the given path is absolute path, leave it as it is. If the given path is a relative path, it
-   * is relative to the current working directory. If the given path starts with '%workspace%, it is
-   * relative to the workspace root, which is the output of `bazel info workspace`.
-   *
-   * @return Absolute Path
+   * is relative to the current working directory. If the given path starts with '%workspace%', it
+   * is relative to the workspace root, which is the output of `bazel info workspace`.
    */
-  private String getAbsolutePath(String path, CommandEnvironment env) {
-    if (env.getWorkspace() != null) {
-      path = path.replace("%workspace%", env.getWorkspace().getPathString());
+  private PathFragment getAbsolutePath(PathFragment path, CommandEnvironment env) {
+    if (env.getWorkspace() != null && path.startsWith(WORKSPACE_PREFIX)) {
+      return env.getWorkspace().asFragment().getRelative(path.relativeTo(WORKSPACE_PREFIX));
     }
-    if (!PathFragment.isAbsolute(path)) {
-      path = env.getWorkingDirectory().getRelative(path).getPathString();
-    }
-    return path;
+    return env.getWorkingDirectory().asFragment().getRelative(path);
   }
 
   /**
@@ -735,7 +819,8 @@ public class BazelRepositoryModule extends BlazeModule {
 
   @Override
   public void afterCommand() throws AbruptExitException {
-    if (repositoryCache.getRepoContentsCache().isEnabled()) {
+    // The lock isn't held if beforeCommand rejected the repo contents cache path.
+    if (repositoryCache.getRepoContentsCache().holdsSharedLock()) {
       try {
         repositoryCache.getRepoContentsCache().releaseSharedLock();
       } catch (IOException e) {
@@ -757,6 +842,7 @@ public class BazelRepositoryModule extends BlazeModule {
         PrecomputedValue.injected(RepoDefinitionFunction.REPOSITORY_OVERRIDES, overrides),
         PrecomputedValue.injected(ModuleFileFunction.INJECTED_REPOSITORIES, injections),
         PrecomputedValue.injected(ModuleFileFunction.MODULE_OVERRIDES, moduleOverrides),
+        PrecomputedValue.injected(ModuleFileFunction.INJECTED_MODULES, moduleInjections),
         PrecomputedValue.injected(RepositoryDirectoryValue.FETCH_DISABLED, fetchDisabled),
         // That key will be reinjected by the sync command with a universally unique identifier.
         // Nevertheless, we need to provide a default value for other commands.
@@ -767,6 +853,7 @@ public class BazelRepositoryModule extends BlazeModule {
             RepositoryDirectoryValue.FORCE_FETCH_DISABLED),
         PrecomputedValue.injected(ModuleFileFunction.REGISTRIES, registries),
         PrecomputedValue.injected(RegistryFunction.MODULE_MIRRORS, moduleMirrors),
+        PrecomputedValue.injected(RegistryFunction.WATCHED_REGISTRIES, watchedRegistries),
         PrecomputedValue.injected(ModuleFileFunction.IGNORE_DEV_DEPS, ignoreDevDeps.get()),
         PrecomputedValue.injected(
             BazelModuleResolutionFunction.CHECK_DIRECT_DEPENDENCIES, checkDirectDepsMode),

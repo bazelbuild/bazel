@@ -32,19 +32,16 @@ import org.junit.runner.Description;
 import org.junit.runner.JUnitCore;
 import org.junit.runner.Request;
 import org.junit.runner.Result;
-import org.junit.runner.RunWith;
 import org.junit.runner.Runner;
 import org.junit.runner.notification.Failure;
 import org.junit.runner.notification.RunNotifier;
 import org.junit.runner.notification.StoppedByUserException;
-import org.junit.runners.JUnit4;
 import org.junit.runners.Suite;
 import org.junit.runners.model.InitializationError;
 
 /**
  * Tests for {@link CancellableRequestFactory}.
  */
-@RunWith(JUnit4.class)
 public class CancellableRequestFactoryTest {
 
   private final CancellableRequestFactory cancellableRequestFactory =

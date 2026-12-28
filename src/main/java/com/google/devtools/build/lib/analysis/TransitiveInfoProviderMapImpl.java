@@ -126,8 +126,7 @@ public class TransitiveInfoProviderMapImpl extends ImmutableSharedKeyMap<Object,
     public void serialize(
         SerializationContext context, TransitiveInfoProviderMapImpl obj, CodedOutputStream codedOut)
         throws SerializationException, IOException {
-      context.putSharedValue(
-          obj.getKeys(), /* distinguisher= */ null, DeferredKeysCodec.INSTANCE, codedOut);
+      context.putSharedValue(obj.getKeys(), DeferredKeysCodec.INSTANCE, codedOut);
       context.serialize(obj.getValuesAsArray(), codedOut);
     }
 
@@ -137,11 +136,7 @@ public class TransitiveInfoProviderMapImpl extends ImmutableSharedKeyMap<Object,
         throws SerializationException, IOException {
       var builder = new DeserializationBuilder();
       context.getSharedValue(
-          codedIn,
-          /* distinguisher= */ null,
-          DeferredKeysCodec.INSTANCE,
-          builder,
-          DeserializationBuilder::setKeys);
+          codedIn, DeferredKeysCodec.INSTANCE, builder, DeserializationBuilder::setKeys);
       context.deserialize(codedIn, builder, DeserializationBuilder::setValues);
       return builder;
     }
@@ -176,23 +171,9 @@ public class TransitiveInfoProviderMapImpl extends ImmutableSharedKeyMap<Object,
         int length = codedIn.readInt32();
         Object[] values = new Object[length];
         for (int i = 0; i < length; i++) {
-          context.deserialize(codedIn, values, new ArrayFieldSetter(i));
+          context.deserializeArrayElement(codedIn, values, i);
         }
         return () -> values;
-      }
-
-      private static final class ArrayFieldSetter
-          implements AsyncDeserializationContext.FieldSetter<Object[]> {
-        private final int index;
-
-        private ArrayFieldSetter(int index) {
-          this.index = index;
-        }
-
-        @Override
-        public void set(Object[] array, Object value) {
-          array[index] = value;
-        }
       }
     }
   }

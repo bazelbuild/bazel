@@ -16,7 +16,6 @@ package com.google.devtools.build.lib.analysis.test;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
-import com.google.common.eventbus.EventBus;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionConflictException;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
@@ -34,6 +33,9 @@ import javax.annotation.Nullable;
 
 /** A factory class to create coverage report actions. */
 public interface CoverageReportActionFactory {
+  /** The primary output artifacts of the coverage report actions. */
+  record CoverageReportArtifacts(Artifact baselineReport, Artifact coverageReport) {}
+
   /**
    * Wraps the necessary actions to get a coverage report as well as the final output artifacts. The
    * lcovWriteAction creates a file containing a set of lcov files. This file is used as an input
@@ -94,13 +96,11 @@ public interface CoverageReportActionFactory {
   @Nullable
   CoverageReportActionsWrapper createCoverageReportActionsWrapper(
       EventHandler eventHandler,
-      EventBus eventBus,
       BlazeDirectories directories,
       Collection<ConfiguredTarget> configuredTargets,
       Collection<ConfiguredTarget> targetsToTest,
       ArtifactFactory artifactFactory,
       ActionKeyContext actionKeyContext,
-      ActionLookupKey actionLookupKey,
-      String workspaceName)
+      ActionLookupKey actionLookupKey)
       throws InterruptedException;
 }

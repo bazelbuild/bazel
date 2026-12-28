@@ -75,7 +75,7 @@ public final class HighWaterMarkLimiterTest {
             .setTenuredSpaceUsedBytes(89L)
             .setDuration(Duration.ofMillis(42L))
             .build();
-    underTest.handle(belowThreshold);
+    underTest.handleMemoryPressure(belowThreshold);
 
     verify(skyframeExecutor, never()).dropUnnecessaryTemporarySkyframeState();
     verify(syscallCache, never()).clear();
@@ -96,22 +96,22 @@ public final class HighWaterMarkLimiterTest {
     verify(skyframeExecutor, never()).dropUnnecessaryTemporarySkyframeState();
     verify(syscallCache, never()).clear();
 
-    underTest.handle(MINOR);
+    underTest.handleMemoryPressure(MINOR);
 
     verify(skyframeExecutor, times(1)).dropUnnecessaryTemporarySkyframeState();
     verify(syscallCache, times(1)).clear();
 
-    underTest.handle(MINOR);
+    underTest.handleMemoryPressure(MINOR);
 
     verify(skyframeExecutor, times(1)).dropUnnecessaryTemporarySkyframeState();
     verify(syscallCache, times(1)).clear();
 
-    underTest.handle(FULL);
+    underTest.handleMemoryPressure(FULL);
 
     verify(skyframeExecutor, times(2)).dropUnnecessaryTemporarySkyframeState();
     verify(syscallCache, times(2)).clear();
 
-    underTest.handle(FULL);
+    underTest.handleMemoryPressure(FULL);
 
     verify(skyframeExecutor, times(3)).dropUnnecessaryTemporarySkyframeState();
     verify(syscallCache, times(3)).clear();
@@ -133,27 +133,53 @@ public final class HighWaterMarkLimiterTest {
     verify(skyframeExecutor, never()).dropUnnecessaryTemporarySkyframeState();
     verify(syscallCache, never()).clear();
 
-    underTest.handle(MINOR);
+    underTest.handleMemoryPressure(MINOR);
 
     verify(skyframeExecutor, times(1)).dropUnnecessaryTemporarySkyframeState();
     verify(syscallCache, times(1)).clear();
 
-    underTest.handle(MINOR);
+    underTest.handleMemoryPressure(MINOR);
 
     verify(skyframeExecutor, times(2)).dropUnnecessaryTemporarySkyframeState();
     verify(syscallCache, times(2)).clear();
 
-    underTest.handle(FULL);
+    underTest.handleMemoryPressure(FULL);
 
     verify(skyframeExecutor, times(3)).dropUnnecessaryTemporarySkyframeState();
     verify(syscallCache, times(3)).clear();
 
-    underTest.handle(FULL);
+    underTest.handleMemoryPressure(FULL);
 
     verify(skyframeExecutor, times(3)).dropUnnecessaryTemporarySkyframeState();
     verify(syscallCache, times(3)).clear();
 
     assertStats(underTest, MemoryPressureStats.newBuilder().setMinorGcDrops(2).setFullGcDrops(1));
+  }
+
+  @Test
+  public void testHandle_manualGcIgnored() {
+    HighWaterMarkLimiter underTest =
+        new HighWaterMarkLimiter(
+            skyframeExecutor,
+            syscallCache,
+            createOptions(
+                /* threshold= */ 90,
+                /* minorGcDropLimit= */ Integer.MAX_VALUE,
+                /* fullGcDropLimit= */ Integer.MAX_VALUE));
+
+    MemoryPressureEvent manualGc =
+        MemoryPressureEvent.newBuilder()
+            .setWasManualGc(true)
+            .setWasFullGc(true)
+            .setTenuredSpaceMaxBytes(100L)
+            .setTenuredSpaceUsedBytes(95L)
+            .setDuration(Duration.ofSeconds(42L))
+            .build();
+    underTest.handleMemoryPressure(manualGc);
+
+    verify(skyframeExecutor, never()).dropUnnecessaryTemporarySkyframeState();
+    verify(syscallCache, never()).clear();
+    assertStats(underTest, MemoryPressureStats.newBuilder().setMinorGcDrops(0).setFullGcDrops(0));
   }
 
   private static MemoryPressureOptions createOptions(

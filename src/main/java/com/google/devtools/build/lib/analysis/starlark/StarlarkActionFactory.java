@@ -24,7 +24,7 @@ import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionEnvironment;
 import com.google.devtools.build.lib.actions.Artifact;
-import com.google.devtools.build.lib.actions.Artifact.SpecialArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.actions.ExecException;
@@ -32,6 +32,7 @@ import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.ParamFileInfo;
 import com.google.devtools.build.lib.actions.ResourceSet;
 import com.google.devtools.build.lib.actions.ResourceSetOrBuilder;
+import com.google.devtools.build.lib.actions.Spawns;
 import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.actions.extra.ExtraActionInfo;
 import com.google.devtools.build.lib.actions.extra.SpawnInfo;
@@ -52,7 +53,6 @@ import com.google.devtools.build.lib.analysis.actions.StarlarkAction;
 import com.google.devtools.build.lib.analysis.actions.Substitution;
 import com.google.devtools.build.lib.analysis.actions.SymlinkAction;
 import com.google.devtools.build.lib.analysis.actions.TemplateExpansionAction;
-import com.google.devtools.build.lib.analysis.config.ToolchainTypeRequirement;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
@@ -138,25 +138,36 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
     }
   }
 
-  @Override
-  public Artifact declareFile(String filename, Object sibling) throws EvalException {
-    context.checkMutable("actions.declare_file");
-    RuleContext ruleContext = getRuleContext();
-
+  private static PathFragment getOutputPath(
+      RuleContext ruleContext, String filename, Object sibling, String outputKind)
+      throws EvalException {
     PathFragment fragment;
     if (Starlark.NONE.equals(sibling)) {
-      fragment = ruleContext.getPackageDirectory().getRelative(PathFragment.create(filename));
+      fragment = ruleContext.getPackageDirectory().getRelative(filename);
     } else {
       PathFragment original = ((Artifact) sibling).getOutputDirRelativePath();
       fragment = original.replaceName(filename);
+      if (fragment == null) {
+        throw Starlark.errorf(
+            "cannot declare output %s '%s' as a sibling of '%s', which has no parent directory",
+            outputKind, filename, original);
+      }
     }
 
     if (fragment.containsUplevelReferences()
         || !fragment.startsWith(ruleContext.getPackageDirectory())) {
       throw Starlark.errorf(
-          "the output artifact '%s' is not under package directory '%s' for target '%s'",
-          fragment, ruleContext.getPackageDirectory(), ruleContext.getLabel());
+          "the output %s '%s' is not under package directory '%s' for target '%s'",
+          outputKind, fragment, ruleContext.getPackageDirectory(), ruleContext.getLabel());
     }
+    return fragment;
+  }
+
+  @Override
+  public Artifact declareFile(String filename, Object sibling) throws EvalException {
+    context.checkMutable("actions.declare_file");
+    RuleContext ruleContext = getRuleContext();
+    PathFragment fragment = getOutputPath(ruleContext, filename, sibling, "artifact");
     return ruleContext.getDerivedArtifact(fragment, newFileRoot());
   }
 
@@ -164,21 +175,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
   public Artifact declareDirectory(String filename, Object sibling) throws EvalException {
     context.checkMutable("actions.declare_directory");
     RuleContext ruleContext = getRuleContext();
-    PathFragment fragment;
-
-    if (Starlark.NONE.equals(sibling)) {
-      fragment = ruleContext.getPackageDirectory().getRelative(PathFragment.create(filename));
-    } else {
-      PathFragment original = ((Artifact) sibling).getOutputDirRelativePath();
-      fragment = original.replaceName(filename);
-    }
-
-    if (fragment.containsUplevelReferences()
-        || !fragment.startsWith(ruleContext.getPackageDirectory())) {
-      throw Starlark.errorf(
-          "the output directory '%s' is not under package directory '%s' for target '%s'",
-          fragment, ruleContext.getPackageDirectory(), ruleContext.getLabel());
-    }
+    PathFragment fragment = getOutputPath(ruleContext, filename, sibling, "directory");
 
     Artifact result = ruleContext.getTreeArtifact(fragment, newFileRoot());
     if (!result.isTreeArtifact()) {
@@ -199,23 +196,8 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
               + "use the --allow_unresolved_symlinks command line option");
     }
 
-    Artifact result;
-    PathFragment rootRelativePath;
-    if (Starlark.NONE.equals(sibling)) {
-      rootRelativePath = ruleContext.getPackageDirectory().getRelative(filename);
-    } else {
-      PathFragment original = ((Artifact) sibling).getOutputDirRelativePath();
-      rootRelativePath = original.replaceName(filename);
-    }
-
-    if (rootRelativePath.containsUplevelReferences()) {
-      throw Starlark.errorf(
-          "the output symlink '%s' contains uplevel references for target '%s'",
-          rootRelativePath, ruleContext.getLabel());
-    }
-
-    result =
-        ruleContext.getAnalysisEnvironment().getSymlinkArtifact(rootRelativePath, newFileRoot());
+    PathFragment rootRelativePath = getOutputPath(ruleContext, filename, sibling, "symlink");
+    Artifact result = ruleContext.getSymlinkArtifact(rootRelativePath, newFileRoot());
 
     if (!result.isSymlink()) {
       throw Starlark.errorf(
@@ -369,6 +351,10 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
     context.checkMutable("actions.write");
     RuleContext ruleContext = getRuleContext();
 
+    if (output.isDirectory()) {
+      throw Starlark.errorf("for 'output', got a directory, want a regular file");
+    }
+
     String mnemonic = getMnemonic(mnemonicUnchecked, AbstractFileWriteAction.MNEMONIC);
 
     final Action action;
@@ -415,7 +401,8 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
       Object execGroupUnchecked,
       Object shadowedActionUnchecked,
       Object resourceSetUnchecked,
-      Object toolchainUnchecked)
+      Object toolchainUnchecked,
+      Object stdoutUnchecked)
       throws EvalException, InterruptedException {
     context.checkMutable("actions.run");
     execGroupUnchecked = context.maybeOverrideExecGroup(execGroupUnchecked);
@@ -426,31 +413,35 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
 
     StarlarkAction.Builder builder = new StarlarkAction.Builder();
     buildCommandLine(builder, arguments, getMainRepoMappingSupplier());
-    if (executableUnchecked instanceof Artifact executable) {
-      FilesToRunProvider provider = context.getExecutableRunfiles(executable, "executable");
-      if (provider == null) {
-        if (useAutoExecGroups && execGroupUnchecked == Starlark.NONE) {
+    switch (executableUnchecked) {
+      case Artifact executable -> {
+        FilesToRunProvider provider = context.getExecutableRunfiles(executable, "executable");
+        if (provider == null) {
+          if (useAutoExecGroups && execGroupUnchecked == Starlark.NONE) {
+            checkToolchainParameterIsSet(ruleContext, toolchainUnchecked);
+          }
+          builder.setExecutable(executable);
+        } else {
+          builder.setExecutable(provider);
+        }
+      }
+      case String executable -> {
+        // Normalise if needed and then pass as a String; this keeps the reference when
+        // PathFragment is passed from native to Starlark
+        builder.setExecutableAsString(PathFragment.create(executable).getPathString());
+      }
+      case FilesToRunProvider executable -> {
+        if (useAutoExecGroups
+            && !context.areRunfilesFromDeps(executable)
+            && execGroupUnchecked == Starlark.NONE) {
           checkToolchainParameterIsSet(ruleContext, toolchainUnchecked);
         }
         builder.setExecutable(executable);
-      } else {
-        builder.setExecutable(provider);
       }
-    } else if (executableUnchecked instanceof String) {
-      // Normalise if needed and then pass as a String; this keeps the reference when PathFragment
-      // is passed from native to Starlark
-      builder.setExecutableAsString(
-          PathFragment.create((String) executableUnchecked).getPathString());
-    } else if (executableUnchecked instanceof FilesToRunProvider) {
-      if (useAutoExecGroups
-          && !context.areRunfilesFromDeps((FilesToRunProvider) executableUnchecked)
-          && execGroupUnchecked == Starlark.NONE) {
-        checkToolchainParameterIsSet(ruleContext, toolchainUnchecked);
+      default -> {
+        // Should have been verified by Starlark before this function is called
+        throw new IllegalStateException();
       }
-      builder.setExecutable((FilesToRunProvider) executableUnchecked);
-    } else {
-      // Should have been verified by Starlark before this function is called
-      throw new IllegalStateException();
     }
     registerStarlarkAction(
         outputs,
@@ -466,6 +457,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
         shadowedActionUnchecked,
         resourceSetUnchecked,
         toolchainUnchecked,
+        stdoutUnchecked,
         builder);
   }
 
@@ -502,8 +494,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
       throws InterruptedException, EvalException {
     RuleContext ruleContext = getRuleContext();
     Artifact templateFile = (Artifact) templateObject;
-    PathFragment fragment =
-        ruleContext.getPackageDirectory().getRelative(PathFragment.create(outputFileName));
+    PathFragment fragment = ruleContext.getPackageDirectory().getRelative(outputFileName);
     Artifact buildInfoFile =
         isVolatile
             ? ruleContext
@@ -566,13 +557,6 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
       throws EvalException {
     if (!ctx.hasToolchainContext(execGroup)) {
       throw Starlark.errorf("Action declared for non-existent exec group '%s'.", execGroup);
-    }
-  }
-
-  private static void verifyAutomaticExecGroupExists(String execGroup, RuleContext ruleContext)
-      throws EvalException {
-    if (!ruleContext.hasToolchainContext(execGroup)) {
-      throw Starlark.errorf("Action declared for non-existent toolchain '%s'.", execGroup);
     }
   }
 
@@ -679,6 +663,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
         shadowedActionUnchecked,
         resourceSetUnchecked,
         toolchainUnchecked,
+        /* stdoutUnchecked= */ Starlark.NONE,
         builder);
   }
 
@@ -731,6 +716,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
       Object shadowedActionUnchecked,
       Object resourceSetUnchecked,
       Object toolchainUnchecked,
+      Object stdoutUnchecked,
       StarlarkAction.Builder builder)
       throws EvalException {
     if (inputs instanceof Sequence) {
@@ -740,10 +726,35 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
     }
 
     List<Artifact> outputArtifacts = Sequence.cast(outputs, Artifact.class, "outputs");
-    if (outputArtifacts.isEmpty()) {
-      throw Starlark.errorf("param 'outputs' may not be empty");
+
+    Artifact stdoutOutput = null;
+    if (stdoutUnchecked != Starlark.NONE) {
+      var artifact = (Artifact) stdoutUnchecked;
+      if (artifact.isSourceArtifact()) {
+        throw Starlark.errorf("param 'stdout' may not be a source file");
+      }
+      if (artifact.isTreeArtifact()) {
+        throw Starlark.errorf("param 'stdout' may not be a declared directory");
+      }
+      if (artifact.isSymlink()) {
+        throw Starlark.errorf("param 'stdout' may not be a declared symlink");
+      }
+      if (outputArtifacts.contains(artifact)) {
+        throw Starlark.errorf(
+            "file '%s' passed to 'stdout' may not also be listed in 'outputs'",
+            artifact.getExecPathString());
+      }
+      stdoutOutput = artifact;
+    }
+
+    if (outputArtifacts.isEmpty() && stdoutOutput == null) {
+      throw Starlark.errorf("param 'outputs' may not be empty while 'stdout' is not set");
     }
     builder.addOutputs(outputArtifacts);
+    if (stdoutOutput != null) {
+      builder.addOutput(stdoutOutput);
+      builder.setStdoutOutput(stdoutOutput);
+    }
 
     if (unusedInputsList != Starlark.NONE) {
       if (unusedInputsList instanceof Artifact artifact) {
@@ -836,6 +847,16 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
 
     ImmutableMap<String, String> executionInfo =
         getExecutionInfo(executionRequirementsUnchecked, ruleContext);
+
+    // A persistent worker communicates via stdout, so we cannot capture it.
+    if (stdoutOutput != null
+        && (Spawns.supportsWorkers(executionInfo)
+            || Spawns.supportsMultiplexWorkers(executionInfo))) {
+      throw Starlark.errorf(
+          "parameter 'stdout' of actions.run is incompatible with worker execution (the"
+              + " '%s' or '%s' execution requirement)",
+          ExecutionRequirements.SUPPORTS_WORKERS, ExecutionRequirements.SUPPORTS_MULTIPLEX_WORKERS);
+    }
     builder.setExecutionInfo(executionInfo);
 
     String execGroup = determineExecGroup(ruleContext, execGroupUnchecked, toolchainUnchecked);
@@ -883,9 +904,11 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
 
       // If toolchain and exec_groups are both defined, verify they are compatible.
       if (ruleContext.useAutoExecGroups() && toolchainLabel != null) {
-        if (ruleContext.getExecGroups().getExecGroup(execGroup).toolchainTypes().stream()
-            .map(ToolchainTypeRequirement::toolchainType)
-            .noneMatch(toolchainLabel::equals)) {
+        if (!ruleContext
+            .getToolchainContexts()
+            .getToolchainContext(execGroup)
+            .requestedToolchainTypeLabels()
+            .containsKey(toolchainLabel)) {
           throw Starlark.errorf(
               "`toolchain` and `exec_group` parameters inside actions.{run, run_shell} are not"
                   + " compatible; use one of them or define `toolchain` which is compatible with"
@@ -895,8 +918,11 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
 
       return execGroup;
     } else if (ruleContext.useAutoExecGroups() && toolchainLabel != null) {
-      verifyAutomaticExecGroupExists(toolchainLabel.toString(), ruleContext);
-      return toolchainLabel.toString();
+      String execGroup = ruleContext.getAutomaticExecGroup(toolchainLabel);
+      if (execGroup == null) {
+        throw Starlark.errorf("Action declared for non-existent toolchain '%s'.", toolchainLabel);
+      }
+      return execGroup;
     }
 
     return DeclaredExecGroup.DEFAULT_EXEC_GROUP_NAME;
@@ -1151,17 +1177,18 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
             .put(ExecutionRequirements.MAP_DIRECTORY_ACTION, "")
             .buildKeepingLast();
 
+    validateIsTopLevelStarlarkFunction(implementation);
+
+    String execGroup = determineExecGroup(ruleContext, execGroupUnchecked, toolchainUnchecked);
+
     ActionEnvironment actionEnv =
         SpawnAction.createActionEnvironment(
             ruleContext.getConfiguration(),
+            ruleContext.getExecutionPlatform(execGroup),
             useDefaultShellEnv,
             envUnchecked == Starlark.NONE
                 ? ImmutableMap.of()
                 : ImmutableMap.copyOf(Dict.cast(envUnchecked, String.class, String.class, "env")));
-
-    validateIsTopLevelStarlarkFunction(implementation);
-
-    String execGroup = determineExecGroup(ruleContext, execGroupUnchecked, toolchainUnchecked);
 
     ResourceSetOrBuilder resourceSet = DEFAULT_RESOURCE_SET;
     if (resourceSetUnchecked != Starlark.NONE) {
@@ -1180,17 +1207,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
             .setMnemonic(mnemonic)
             .setResources(resourceSet)
             .setActionEnvironment(actionEnv)
-            .setExecutionInfo(executionInfo)
-            .setOutputPathsMode(PathMappers.getOutputPathsMode(ruleContext.getConfiguration()));
-
-    // Verify whether declare_subdirectory is available for this target. The allowlist may match
-    // either the target's package or the .bzl file defining the rule class.
-    boolean isSubdirectoryAllowed =
-        Allowlist.hasAllowlist(ruleContext, "subdirectory")
-            && (Allowlist.isAvailable(ruleContext, "subdirectory")
-                || (ruleContext.getRule().getRuleClassObject().getRuleDefinitionEnvironmentLabel()
-                        != null
-                    && Allowlist.isAvailableBasedOnRuleLocation(ruleContext, "subdirectory")));
+            .setExecutionInfo(executionInfo);
 
     StarlarkMapActionTemplate template =
         new StarlarkMapActionTemplate(
@@ -1198,7 +1215,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
             Dict.cast(
                 inputDirectories,
                 String.class,
-                SpecialArtifact.class,
+                TreeArtifact.class,
                 StarlarkMapActionTemplate.INPUT_DIRECTORIES_KEY),
             Dict.cast(
                 additionalInputs,
@@ -1208,7 +1225,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
             Dict.cast(
                 outputDirectories,
                 String.class,
-                SpecialArtifact.class,
+                TreeArtifact.class,
                 StarlarkMapActionTemplate.OUTPUT_DIRECTORIES_KEY),
             Dict.cast(tools, String.class, Object.class, StarlarkMapActionTemplate.TOOLS_KEY),
             Dict.cast(
@@ -1224,8 +1241,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
             mnemonic,
             implementation,
             thread.getSemantics(),
-            ruleContext.getSymbolGenerator(),
-            isSubdirectoryAllowed);
+            ruleContext.getSymbolGenerator());
     registerAction(template);
   }
 
@@ -1316,10 +1332,20 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
             ExecutionRequirements.SUPPORTS_HEURISTIC_PATH_MAPPING);
       }
     }
-    return TargetUtils.getFilteredExecutionInfo(
-        executionRequirementsUnchecked,
-        ruleContext.getRule(),
-        getSemantics().getBool(BuildLanguageOptions.INCOMPATIBLE_ALLOW_TAGS_PROPAGATION));
+    ImmutableMap<String, String> executionInfo =
+        TargetUtils.getFilteredExecutionInfo(
+            executionRequirementsUnchecked,
+            ruleContext.getRule(),
+            getSemantics().getBool(BuildLanguageOptions.INCOMPATIBLE_ALLOW_TAGS_PROPAGATION));
+    String workerKeyMnemonic = executionInfo.get(ExecutionRequirements.WORKER_KEY_MNEMONIC);
+    if (workerKeyMnemonic != null) {
+      try {
+        Spawns.validateWorkerKeyMnemonic(workerKeyMnemonic);
+      } catch (IllegalArgumentException e) {
+        throw Starlark.errorf("%s", e.getMessage());
+      }
+    }
+    return executionInfo;
   }
 
   /** The analysis context for {@code Starlark} actions */

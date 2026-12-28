@@ -33,8 +33,11 @@ import com.google.devtools.build.lib.packages.PackageGroupsRuleVisibility;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.RuleVisibility;
 import com.google.devtools.build.lib.packages.Target;
+import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.runtime.StarlarkOptionsParser;
 import com.google.devtools.build.lib.skyframe.PackageValue;
+import com.google.devtools.build.lib.skyframe.PrecomputedValue;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -46,6 +49,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import javax.annotation.Nullable;
+import net.starlark.java.eval.StarlarkSemantics;
 
 /**
  * Converts a list of command-line flags (like {@code --compilation_mode=dbg} or {@code
@@ -64,6 +68,14 @@ public final class ParsedFlagsFunction implements SkyFunction {
   public SkyValue compute(SkyKey skyKey, Environment env)
       throws InterruptedException, SkyFunctionException {
     ParsedFlagsValue.Key key = (ParsedFlagsValue.Key) skyKey.argument();
+
+    StarlarkSemantics starlarkSemantics = PrecomputedValue.STARLARK_SEMANTICS.get(env);
+    if (starlarkSemantics == null) {
+      return null;
+    }
+    ImmutableSet<String> disabledOptions =
+        ImmutableSet.copyOf(
+            starlarkSemantics.get(BuildLanguageOptions.INCOMPATIBLE_DISABLE_TRANSITIONS_OPTIONS));
 
     ImmutableList.Builder<String> nativeFlags = ImmutableList.builder();
     ImmutableList.Builder<String> starlarkFlags = ImmutableList.builder();
@@ -132,7 +144,17 @@ public final class ParsedFlagsFunction implements SkyFunction {
         }
         BuildSetting setting = associatedRule.getRuleClassObject().getBuildSetting();
         if (setting != null && !setting.isFlag()) {
-          Boolean isVisible = checkPackageVisibility(env, settingTarget, consumerPkg);
+          Boolean isVisible;
+          try {
+            isVisible = checkPackageVisibility(env, settingTarget, consumerPkg);
+          } catch (NoSuchPackageException e) {
+            throw new ParsedFlagsFunctionException(
+                new OptionsParsingException(
+                    String.format(
+                        "Failed to check visibility of build setting '%s': %s",
+                        settingTarget.getLabel(), e.getMessage()),
+                    e));
+          }
           if (isVisible == null) {
             return null;
           }
@@ -152,7 +174,6 @@ public final class ParsedFlagsFunction implements SkyFunction {
             .nativeFlags(nativeFlags.build())
             .starlarkFlags(starlarkFlagParser.getStarlarkOptions())
             .starlarkOptionAllowingMultiple(starlarkFlagParser.getStarlarkOptionsAllowingMultiple())
-            .scopesAttributes(starlarkFlagParser.getScopesAttributes())
             .optionsClasses(optionsClasses)
             .repoMapping(key.packageContext().repoMapping());
 
@@ -161,7 +182,7 @@ public final class ParsedFlagsFunction implements SkyFunction {
     }
 
     try {
-      return ParsedFlagsValue.parseAndCreate(flags.build());
+      return ParsedFlagsValue.parseAndCreate(flags.build(), disabledOptions);
     } catch (OptionsParsingException e) {
       throw new ParsedFlagsFunctionException(e);
     }
@@ -170,7 +191,7 @@ public final class ParsedFlagsFunction implements SkyFunction {
   @Nullable
   private static Boolean checkPackageVisibility(
       Environment env, Target settingTarget, PackageIdentifier consumerPkg)
-      throws InterruptedException {
+      throws InterruptedException, NoSuchPackageException {
     // Canonical visibility checking requires ConfiguredTarget, which doesn't exist yet
     // during flag parsing before configuration creation. We resolve PackageGroups
     // directly via Skyframe PackageValues instead.
@@ -219,6 +240,9 @@ public final class ParsedFlagsFunction implements SkyFunction {
         try {
           pkgValue = (PackageValue) lookupResult.getOrThrow(pkgId, NoSuchPackageException.class);
         } catch (NoSuchPackageException e) {
+          if (e.getDetailedExitCode().getExitCode().isInfrastructureFailure()) {
+            throw e;
+          }
           continue;
         }
         if (pkgValue == null) {
@@ -278,8 +302,11 @@ public final class ParsedFlagsFunction implements SkyFunction {
         }
         return pkg.getPackage().getTarget(asLabel.getName());
       } catch (NoSuchPackageException | NoSuchTargetException e) {
-        throw new TargetParsingException(
-            String.format("Failed to load %s", name), e, DEPENDENCY_NOT_FOUND);
+        DetailedExitCode exitCode = e.getDetailedExitCode();
+        throw exitCode.getExitCode().isInfrastructureFailure()
+            ? new TargetParsingException(String.format("Failed to load %s", name), e, exitCode)
+            : new TargetParsingException(
+                String.format("Failed to load %s", name), e, DEPENDENCY_NOT_FOUND);
       }
     }
   }

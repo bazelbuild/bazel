@@ -20,6 +20,8 @@ import static com.google.common.base.Preconditions.checkState;
 
 import com.google.auto.value.AutoBuilder;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Ascii;
+import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -27,6 +29,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
+import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.cmdline.BazelModuleContext;
 import com.google.devtools.build.lib.cmdline.BazelModuleContext.LoadGraphVisitor;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -62,6 +65,7 @@ import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -69,9 +73,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
+import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Module;
@@ -235,11 +239,6 @@ public class Package extends Packageoid {
     return metadata.configSettingVisibilityPolicy();
   }
 
-  /** Convenience wrapper for {@link Metadata#workspaceName} */
-  public String getWorkspaceName() {
-    return getMetadata().workspaceName();
-  }
-
   /** Returns the InputFile target for this package's BUILD file. */
   public InputFile getBuildFile() {
     return buildFile;
@@ -265,9 +264,11 @@ public class Package extends Packageoid {
     return metadata.sourceRoot();
   }
 
-  private static ImmutableList<Label> computeTransitiveLoads(Iterable<Module> directLoads) {
+  private static ImmutableList<Label> computeTransitiveLoads(
+      Iterable<Module> directLoads, ImmutableList<Label> extraLoads) {
     Set<Label> loads = new LinkedHashSet<>();
     BazelModuleContext.visitLoadGraphRecursively(directLoads, loads::add);
+    loads.addAll(extraLoads);
     return ImmutableList.copyOf(loads);
   }
 
@@ -352,7 +353,7 @@ public class Package extends Packageoid {
           label, String.format("target '%s' not declared in package '%s'", targetName, getName()));
     } else {
       String alternateTargetSuggestion =
-          getAlternateTargetSuggestion(metadata, targetName, targets);
+          getAlternateTargetSuggestion(metadata, targetName, targets, /* isFullPackage= */ true);
       throw new NoSuchTargetException(
           label,
           String.format(
@@ -364,8 +365,28 @@ public class Package extends Packageoid {
     }
   }
 
+  /**
+   * Returns a best-effort suggestion suffix for a missing target in a partial target collection
+   * (such as a {@link PackagePiece}).
+   */
   static String getAlternateTargetSuggestion(
       Metadata metadata, String targetName, ImmutableList<Target> otherTargets) {
+    return getAlternateTargetSuggestion(
+        metadata, targetName, otherTargets, /* isFullPackage= */ false);
+  }
+
+  /**
+   * Returns a best-effort suggestion suffix for a missing target.
+   *
+   * @param isFullPackage whether {@code otherTargets} holds every target in the package ({@code
+   *     false} for partial {@link PackagePiece} views, so package-wide claims like "no test rules
+   *     in package" are omitted)
+   */
+  private static String getAlternateTargetSuggestion(
+      Metadata metadata,
+      String targetName,
+      ImmutableList<Target> otherTargets,
+      boolean isFullPackage) {
     try {
       // If there's a file on the disk that's not mentioned in the BUILD file,
       // produce a more informative error.  NOTE! this code path is only executed
@@ -396,13 +417,232 @@ public class Package extends Packageoid {
             + getRepoRelativeBuildFilePathString(metadata)
             + "?)";
       } else {
-        return TargetSuggester.suggestTargets(
-            targetName, Lists.transform(otherTargets, Target::getName));
+        // First try rules consuming a matching source stem (plus 1-hop tests depending on matched
+        // libraries); if none match, fall back to fuzzy name matching on rules, remaining non-rule
+        // targets (such as InputFile/OutputFile), and finally listing declared rules.
+        ImmutableList<Rule> rules =
+            ImmutableList.copyOf(Iterables.filter(otherTargets, Rule.class));
+        ImmutableList<Rule> consumingRules =
+            findRulesConsumingSourceStem(
+                metadata.packageIdentifier(), targetName, otherTargets, rules);
+        if (!consumingRules.isEmpty()) {
+          return TargetSuggester.prettyPrintTargets(formatRulesWithClass(consumingRules));
+        }
+        ImmutableList<Rule> suggestedRules = findSuggestedRules(targetName, rules);
+        if (!suggestedRules.isEmpty()) {
+          return TargetSuggester.prettyPrintTargets(formatRulesWithClass(suggestedRules));
+        }
+        // All rules were already checked above, so any fuzzy match remaining in otherTargets is a
+        // non-rule target (typically an exported or generated file).
+        String nonRuleSuggestion =
+            TargetSuggester.suggestTargets(
+                targetName, Lists.transform(otherTargets, Target::getName));
+        if (!nonRuleSuggestion.isEmpty()) {
+          return nonRuleSuggestion;
+        }
+        return listAvailableRulesInPackage(targetName, rules, isFullPackage);
       }
     } catch (IOException e) {
       // Ignore - suggestions are best-effort.
       return "";
     }
+  }
+
+  private static final int MAX_CONSUMING_RULE_SUGGESTIONS = 10;
+  private static final int MAX_AVAILABLE_RULES_TO_LIST = 10;
+
+  private static final Pattern TEST_TARGET_NAME_PATTERN =
+      Pattern.compile(
+          "(?i:(?:^|[_-])(?:unit)?tests?(?:$|[_-])|[_-]test[_-]suite$)"
+              + "|Tests?$|TestSuite$|^Test[A-Z]");
+
+  /** Lists up to {@value #MAX_AVAILABLE_RULES_TO_LIST} declared rules in the package. */
+  private static String listAvailableRulesInPackage(
+      String targetName, ImmutableList<Rule> rules, boolean isFullPackage) {
+    ImmutableList.Builder<Rule> visibleRulesBuilder = ImmutableList.builder();
+    for (Rule rule : rules) {
+      // '_' rules are internal macro helpers and unlikely to be relevant to the caller.
+      if (!rule.getName().startsWith("_")) {
+        visibleRulesBuilder.add(rule);
+      }
+    }
+    ImmutableList<Rule> visibleRules = visibleRulesBuilder.build();
+    if (visibleRules.isEmpty()) {
+      return "";
+    }
+    // Best-effort heuristic to guess whether the caller intended to request a test target.
+    boolean looksLikeTest = looksLikeTestTargetName(targetName);
+    boolean hasTestRule = Iterables.any(visibleRules, TargetUtils::isTestOrTestSuiteRule);
+    ImmutableList<Rule> ordered = prioritizeTestsIfTestTarget(visibleRules, looksLikeTest);
+    int limit = Math.min(ordered.size(), MAX_AVAILABLE_RULES_TO_LIST);
+    String prefix =
+        isFullPackage && looksLikeTest && !hasTestRule
+            ? " (no test rules in package; available rules: "
+            : " (available rules: ";
+    String joined = Joiner.on(", ").join(formatRulesWithClass(ordered.subList(0, limit)));
+    if (ordered.size() <= MAX_AVAILABLE_RULES_TO_LIST) {
+      return prefix + joined + ")";
+    }
+    return String.format(
+        "%s%s, ... and %d more)", prefix, joined, ordered.size() - MAX_AVAILABLE_RULES_TO_LIST);
+  }
+
+  /** Returns whether {@code targetName} follows common test target naming conventions. */
+  private static boolean looksLikeTestTargetName(String targetName) {
+    return TEST_TARGET_NAME_PATTERN.matcher(targetName).find();
+  }
+
+  /**
+   * Reorders {@code candidateRules} to put test and {@code test_suite} rules first when {@code
+   * looksLikeTest} is true.
+   */
+  private static ImmutableList<Rule> prioritizeTestsIfTestTarget(
+      ImmutableList<Rule> candidateRules, boolean looksLikeTest) {
+    if (!looksLikeTest) {
+      return candidateRules;
+    }
+    ImmutableList.Builder<Rule> ordered = ImmutableList.builder();
+    for (Rule rule : candidateRules) {
+      if (TargetUtils.isTestOrTestSuiteRule(rule)) {
+        ordered.add(rule);
+      }
+    }
+    for (Rule rule : candidateRules) {
+      if (!TargetUtils.isTestOrTestSuiteRule(rule)) {
+        ordered.add(rule);
+      }
+    }
+    return ordered.build();
+  }
+
+  /** Formats each rule as {@code "<name>" (<rule_class>)} so callers see rule types. */
+  private static ImmutableList<String> formatRulesWithClass(Iterable<Rule> rules) {
+    ImmutableList.Builder<String> formatted = ImmutableList.builder();
+    for (Rule rule : rules) {
+      formatted.add("\"" + rule.getName() + "\" (" + rule.getRuleClass() + ")");
+    }
+    return formatted.build();
+  }
+
+  /**
+   * Returns up to 10 package rules whose names are closest in edit distance to {@code targetName}.
+   */
+  private static ImmutableList<Rule> findSuggestedRules(
+      String targetName, ImmutableList<Rule> rules) {
+    ImmutableList<String> suggestedRuleNames =
+        TargetSuggester.suggestedTargets(targetName, Lists.transform(rules, Target::getName));
+    if (suggestedRuleNames.isEmpty()) {
+      return ImmutableList.of();
+    }
+    Map<String, Rule> rulesByName = Maps.uniqueIndex(rules, Target::getName);
+    return ImmutableList.copyOf(Lists.transform(suggestedRuleNames, rulesByName::get));
+  }
+
+  /**
+   * Returns up to {@value #MAX_CONSUMING_RULE_SUGGESTIONS} rule targets in {@code packageId} that
+   * consume a source file matching {@code targetName} (by relative path, basename, or stem),
+   * followed by same-package test or {@code test_suite} rules that depend 1 hop on a matched
+   * non-test rule.
+   *
+   * <p>For example, if a developer tries to build {@code //pkg:foo_bar} or {@code
+   * //pkg:HelperUtil}, and {@code pkg/BUILD} defines {@code cc_library(name = "core_lib", srcs =
+   * ["foo_bar.cc", "sub/HelperUtil.cc"])}, this finds the matching source files ({@code foo_bar.cc}
+   * and {@code sub/HelperUtil.cc}) and suggests {@code core_lib} along with any same-package test
+   * rules that depend on {@code :core_lib}.
+   */
+  private static ImmutableList<Rule> findRulesConsumingSourceStem(
+      PackageIdentifier packageId,
+      String targetName,
+      ImmutableList<Target> otherTargets,
+      ImmutableList<Rule> rules) {
+    Set<String> matchingSourceFiles = new LinkedHashSet<>();
+    for (InputFile inputFile : Iterables.filter(otherTargets, InputFile.class)) {
+      if (matchesSourceFileStem(inputFile.getName(), targetName)) {
+        matchingSourceFiles.add(inputFile.getName());
+      }
+    }
+    if (matchingSourceFiles.isEmpty()) {
+      return ImmutableList.of();
+    }
+    Set<Rule> matchingRules = new LinkedHashSet<>();
+    Set<String> directNonTestRuleNames = new HashSet<>();
+    for (Rule rule : rules) {
+      if (referencesSamePackageTarget(rule, packageId, matchingSourceFiles)) {
+        matchingRules.add(rule);
+        if (!TargetUtils.isTestOrTestSuiteRule(rule)) {
+          directNonTestRuleNames.add(rule.getName());
+        }
+        if (matchingRules.size() >= MAX_CONSUMING_RULE_SUGGESTIONS) {
+          return ImmutableList.copyOf(matchingRules);
+        }
+      }
+    }
+    if (matchingRules.isEmpty()) {
+      return ImmutableList.of();
+    }
+    // Bridge 1 hop from matched non-test libraries to same-package test rules that depend on them.
+    if (!directNonTestRuleNames.isEmpty()) {
+      for (Rule rule : rules) {
+        if (!matchingRules.contains(rule)
+            && TargetUtils.isTestOrTestSuiteRule(rule)
+            && referencesSamePackageTarget(rule, packageId, directNonTestRuleNames)) {
+          matchingRules.add(rule);
+          if (matchingRules.size() >= MAX_CONSUMING_RULE_SUGGESTIONS) {
+            break;
+          }
+        }
+      }
+    }
+    return ImmutableList.copyOf(matchingRules);
+  }
+
+  /**
+   * Returns whether {@code rule} references any target in {@code targetNames} within {@code
+   * packageId}.
+   */
+  private static boolean referencesSamePackageTarget(
+      Rule rule, PackageIdentifier packageId, Set<String> targetNames) {
+    for (Label label : rule.getLabels()) {
+      if (label.getPackageIdentifier().equals(packageId) && targetNames.contains(label.getName())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns whether {@code sourceLabelName} matches {@code targetName} by exact name, basename,
+   * path without extension, or basename without extension (all case-insensitive).
+   *
+   * <p>For example, for a source file named {@code "sub/HelperUtil.cc"}, any of the following
+   * target names will match:
+   *
+   * <ul>
+   *   <li>{@code "sub/HelperUtil.cc"} (exact relative path)
+   *   <li>{@code "HelperUtil.cc"} (basename)
+   *   <li>{@code "sub/HelperUtil"} (relative path without extension)
+   *   <li>{@code "HelperUtil"} or {@code "helperutil"} (basename stem)
+   * </ul>
+   */
+  private static boolean matchesSourceFileStem(String sourceLabelName, String targetName) {
+    if (Ascii.equalsIgnoreCase(sourceLabelName, targetName)) {
+      return true;
+    }
+    int slashIdx = sourceLabelName.lastIndexOf('/');
+    if (slashIdx >= 0
+        && Ascii.equalsIgnoreCase(sourceLabelName.substring(slashIdx + 1), targetName)) {
+      return true;
+    }
+    int dotIdx = sourceLabelName.lastIndexOf('.');
+    if (dotIdx <= slashIdx + 1) {
+      return false;
+    }
+    String withoutExt = sourceLabelName.substring(0, dotIdx);
+    if (Ascii.equalsIgnoreCase(withoutExt, targetName)) {
+      return true;
+    }
+    String baseWithoutExt = sourceLabelName.substring(slashIdx + 1, dotIdx);
+    return Ascii.equalsIgnoreCase(baseWithoutExt, targetName);
   }
 
   private static String getRepoRelativeBuildFilePathString(Metadata metadata) {
@@ -428,18 +668,19 @@ public class Package extends Packageoid {
    * Returns the (innermost) symbolic macro instance that declared the given target, or null if the
    * target was not created in a symbolic macro.
    *
-   * <p>Throws {@link IllegalArgumentException} if the given name is not a target in this package.
+   * <p>Throws {@link IllegalArgumentException} if the given target does not belong to this package.
    *
    * <p>For packages produced by deserialization, this information is not available and {@code
    * IllegalStateException} is thrown.
    */
   @Nullable
-  public MacroInstance getDeclaringMacroForTarget(String target) {
+  public MacroInstance getDeclaringMacroForTarget(Target target) {
     Preconditions.checkState(
         targetsToDeclaringMacro != null,
         "Cannot retrieve MacroInstance information from deserialized packages");
-    Preconditions.checkArgument(getTargetOrNull(target) != null, "unknown target '%s'", target);
-    return targetsToDeclaringMacro.get(target);
+    Preconditions.checkArgument(
+        this.equals(target.getPackageoid()), "Target must belong to this package");
+    return targetsToDeclaringMacro.get(target.getName());
   }
 
   /**
@@ -450,18 +691,19 @@ public class Package extends Packageoid {
    * <p>The caller should interpret a null result to mean that the declaration location of the
    * target is this package.
    *
-   * <p>Throws {@link IllegalArgumentException} if the given name is not a target in this package.
+   * <p>Throws {@link IllegalArgumentException} if the given target does not belong to this package.
    */
   @Nullable
-  public PackageIdentifier getDeclaringPackageForTargetIfInMacro(String target) {
-    Preconditions.checkArgument(getTargetOrNull(target) != null, "unknown target '%s'", target);
+  public PackageIdentifier getDeclaringPackageForTargetIfInMacro(Target target) {
+    Preconditions.checkArgument(
+        this.equals(target.getPackageoid()), "Target must belong to this package");
     // Exactly one of targetsToDeclaringMacro and targetsToDeclaringPackage is non-null, depending
     // on whether this package was produced by deserialization.
     if (targetsToDeclaringMacro != null) {
-      MacroInstance macro = targetsToDeclaringMacro.get(target);
+      MacroInstance macro = targetsToDeclaringMacro.get(target.getName());
       return macro != null ? macro.getDefinitionPackage() : null;
     } else {
-      return targetsToDeclaringPackage.get(target);
+      return targetsToDeclaringPackage.get(target.getName());
     }
   }
 
@@ -579,14 +821,12 @@ public class Package extends Packageoid {
       PackageSettings packageSettings,
       PackageIdentifier id,
       RootedPath filename,
-      String workspaceName,
-      Optional<String> associatedModuleName,
-      Optional<String> associatedModuleVersion,
+      String associatedModuleName,
+      String associatedModuleVersion,
       boolean noImplicitFileExport,
       boolean simplifyUnconditionalSelectsInRuleAttrs,
       boolean symbolicMacroStrictAttrs,
       RepositoryMapping repositoryMapping,
-      RepositoryMapping mainRepositoryMapping,
       @Nullable Semaphore cpuBoundSemaphore,
       PackageOverheadEstimator packageOverheadEstimator,
       @Nullable ImmutableMap<Location, String> generatorMap,
@@ -601,7 +841,6 @@ public class Package extends Packageoid {
         Metadata.builder()
             .packageIdentifier(id)
             .buildFilename(filename)
-            .workspaceName(workspaceName)
             .repositoryMapping(repositoryMapping)
             .associatedModuleName(associatedModuleName)
             .associatedModuleVersion(associatedModuleVersion)
@@ -614,7 +853,6 @@ public class Package extends Packageoid {
         noImplicitFileExport,
         simplifyUnconditionalSelectsInRuleAttrs,
         symbolicMacroStrictAttrs,
-        mainRepositoryMapping,
         cpuBoundSemaphore,
         packageOverheadEstimator,
         generatorMap,
@@ -633,7 +871,6 @@ public class Package extends Packageoid {
       boolean noImplicitFileExport,
       boolean simplifyUnconditionalSelectsInRuleAttrs,
       boolean symbolicMacroStrictAttrs,
-      RepositoryMapping mainRepositoryMapping,
       @Nullable Semaphore cpuBoundSemaphore,
       PackageOverheadEstimator packageOverheadEstimator,
       @Nullable ImmutableMap<Location, String> generatorMap,
@@ -652,7 +889,6 @@ public class Package extends Packageoid {
             noImplicitFileExport,
             simplifyUnconditionalSelectsInRuleAttrs,
             symbolicMacroStrictAttrs,
-            mainRepositoryMapping,
             cpuBoundSemaphore,
             packageOverheadEstimator,
             generatorMap,
@@ -780,10 +1016,6 @@ public class Package extends Packageoid {
 
     void setPackageFunctionUsed() {
       packageFunctionUsed = true;
-    }
-
-    public Set<Target> getTargets() {
-      return recorder.getTargets();
     }
 
     /** Adds an environment group to the package. Not valid within symbolic macros. */
@@ -1006,7 +1238,6 @@ public class Package extends Packageoid {
         boolean noImplicitFileExport,
         boolean simplifyUnconditionalSelectsInRuleAttrs,
         boolean symbolicMacroStrictAttrs,
-        RepositoryMapping mainRepositoryMapping,
         @Nullable Semaphore cpuBoundSemaphore,
         PackageOverheadEstimator packageOverheadEstimator,
         @Nullable ImmutableMap<Location, String> generatorMap,
@@ -1022,7 +1253,6 @@ public class Package extends Packageoid {
           symbolGenerator,
           simplifyUnconditionalSelectsInRuleAttrs,
           symbolicMacroStrictAttrs,
-          mainRepositoryMapping,
           cpuBoundSemaphore,
           packageOverheadEstimator,
           generatorMap,
@@ -1146,7 +1376,6 @@ public class Package extends Packageoid {
         boolean noImplicitFileExport,
         boolean simplifyUnconditionalSelectsInRuleAttrs,
         boolean symbolicMacroStrictAttrs,
-        RepositoryMapping mainRepositoryMapping,
         @Nullable Semaphore cpuBoundSemaphore,
         PackageOverheadEstimator packageOverheadEstimator,
         @Nullable ImmutableMap<Location, String> generatorMap,
@@ -1163,7 +1392,6 @@ public class Package extends Packageoid {
           noImplicitFileExport,
           simplifyUnconditionalSelectsInRuleAttrs,
           symbolicMacroStrictAttrs,
-          mainRepositoryMapping,
           cpuBoundSemaphore,
           packageOverheadEstimator,
           generatorMap,
@@ -1209,6 +1437,16 @@ public class Package extends Packageoid {
       } else {
         return super.getNonFinalizerInstantiatedRule(name);
       }
+    }
+
+    @Override
+    @Nullable
+    public MacroInstance getTargetDeclaringMacro(String name) {
+      return checkNotNull(
+              recorder.getTargetsToDeclaringMacro(),
+              "getTargetDeclaringMacro() can only be used if trackFullMacroInformation was set to"
+                  + " true in the constructor")
+          .get(name);
     }
 
     public void addRuleUnchecked(Rule rule) {
@@ -1413,13 +1651,9 @@ public class Package extends Packageoid {
       PackageIdentifier packageIdentifier,
       RootedPath buildFilename,
       Label buildFileLabel,
-      /**
-       * The name of the workspace this package is in. Used as a prefix for the runfiles directory.
-       */
-      String workspaceName,
       RepositoryMapping repositoryMapping,
-      Optional<String> associatedModuleName,
-      Optional<String> associatedModuleVersion,
+      String associatedModuleName,
+      String associatedModuleVersion,
       @Nullable ConfigSettingVisibilityPolicy configSettingVisibilityPolicy,
       boolean succinctTargetNotFoundErrors,
       Root sourceRoot)
@@ -1443,13 +1677,11 @@ public class Package extends Packageoid {
 
       Builder buildFilename(RootedPath buildFilename);
 
-      Builder workspaceName(String workspaceName);
-
       Builder repositoryMapping(RepositoryMapping repositoryMapping);
 
-      Builder associatedModuleName(Optional<String> associatedModuleName);
+      Builder associatedModuleName(String associatedModuleName);
 
-      Builder associatedModuleVersion(Optional<String> associatedModuleVersion);
+      Builder associatedModuleVersion(String associatedModuleVersion);
 
       Builder configSettingVisibilityPolicy(
           @Nullable ConfigSettingVisibilityPolicy configSettingVisibilityPolicy);
@@ -1462,10 +1694,9 @@ public class Package extends Packageoid {
     static Metadata of(
         PackageIdentifier packageIdentifier,
         RootedPath buildFilename,
-        String workspaceName,
         RepositoryMapping repositoryMapping,
-        Optional<String> associatedModuleName,
-        Optional<String> associatedModuleVersion,
+        String associatedModuleName,
+        String associatedModuleVersion,
         @Nullable ConfigSettingVisibilityPolicy configSettingVisibilityPolicy,
         boolean succinctTargetNotFoundErrors) {
       Label buildFileLabel;
@@ -1480,7 +1711,6 @@ public class Package extends Packageoid {
           packageIdentifier,
           buildFilename,
           buildFileLabel,
-          workspaceName,
           repositoryMapping,
           associatedModuleName,
           associatedModuleVersion,
@@ -1496,7 +1726,6 @@ public class Package extends Packageoid {
     public Metadata {
       Preconditions.checkNotNull(packageIdentifier);
       Preconditions.checkNotNull(buildFilename);
-      Preconditions.checkNotNull(workspaceName);
       Preconditions.checkNotNull(repositoryMapping);
       Preconditions.checkNotNull(associatedModuleName);
       Preconditions.checkNotNull(associatedModuleVersion);
@@ -1591,6 +1820,7 @@ public class Package extends Packageoid {
     // PackageSettings#precomputeTransitiveLoads. See Package.Builder#setLoads.
     @Nullable protected ImmutableList<Module> directLoads;
     @Nullable protected ImmutableList<Label> transitiveLoads;
+    protected ImmutableList<Label> extraLoads = ImmutableList.of();
 
     @Override
     public boolean equals(Object obj) {
@@ -1655,7 +1885,7 @@ public class Package extends Packageoid {
       if (transitiveLoads != null) {
         return transitiveLoads;
       } else if (directLoads != null) {
-        return computeTransitiveLoads(directLoads);
+        return computeTransitiveLoads(directLoads, extraLoads);
       } else {
         // Declarations not fully initialized.
         return null;
@@ -1698,7 +1928,42 @@ public class Package extends Packageoid {
         }
       } else {
         BazelModuleContext.visitLoadGraphRecursively(directLoads, visitor);
+        for (Label load : extraLoads) {
+          visitor.visit(load);
+        }
       }
+    }
+
+    /** Returns any extra Starlark files added as implicit loads (e.g. allowlists). */
+    public ImmutableList<Label> getExtraLoads() {
+      return extraLoads;
+    }
+
+    /**
+     * Returns an immutable {@link Declarations} equal to this one with {@code additionalLoads}
+     * added to its extra loads (or {@code this} if all of them are already present).
+     */
+    public Declarations withExtraLoads(Collection<Label> additionalLoads) {
+      checkImmutable();
+      if (additionalLoads.isEmpty()) {
+        return this;
+      }
+      Set<Label> combinedExtra = new LinkedHashSet<>(extraLoads);
+      if (!combinedExtra.addAll(additionalLoads)) {
+        return this;
+      }
+      ImmutableList<Label> newExtraLoads = ImmutableList.copyOf(combinedExtra);
+      if (transitiveLoads != null) {
+        Set<Label> combinedTransitive = new LinkedHashSet<>(transitiveLoads);
+        combinedTransitive.addAll(newExtraLoads);
+        return new Declarations(
+            packageArgs,
+            makeEnv,
+            directLoads,
+            ImmutableList.copyOf(combinedTransitive),
+            newExtraLoads);
+      }
+      return new Declarations(packageArgs, makeEnv, directLoads, transitiveLoads, newExtraLoads);
     }
 
     @CanIgnoreReturnValue
@@ -1721,11 +1986,13 @@ public class Package extends Packageoid {
         PackageArgs packageArgs,
         ImmutableMap<String, String> makeEnv,
         @Nullable ImmutableList<Module> directLoads,
-        @Nullable ImmutableList<Label> transitiveLoads) {
+        @Nullable ImmutableList<Label> transitiveLoads,
+        ImmutableList<Label> extraLoads) {
       this.packageArgs = checkNotNull(packageArgs);
       this.makeEnv = checkNotNull(makeEnv);
       this.directLoads = directLoads;
       this.transitiveLoads = transitiveLoads;
+      this.extraLoads = checkNotNull(extraLoads);
       checkArgument(
           directLoads == null ^ transitiveLoads == null,
           "Exactly one of directLoads and transitiveLoads must be set");
@@ -1768,6 +2035,16 @@ public class Package extends Packageoid {
       }
 
       @CanIgnoreReturnValue
+      public Builder addExtraLoad(Label label) {
+        checkNotNull(label);
+        if (!this.extraLoads.contains(label)) {
+          this.extraLoads =
+              ImmutableList.<Label>builder().addAll(this.extraLoads).add(label).build();
+        }
+        return this;
+      }
+
+      @CanIgnoreReturnValue
       private Builder checkLoadsNotSet() {
         checkState(directLoads == null, "Direct loads already set: %s", directLoads);
         checkState(transitiveLoads == null, "Transitive loads already set: %s", transitiveLoads);
@@ -1775,7 +2052,13 @@ public class Package extends Packageoid {
       }
 
       public Declarations build() {
-        return new Declarations(packageArgs, makeEnv, directLoads, transitiveLoads);
+        if (transitiveLoads != null && !extraLoads.isEmpty()) {
+          Set<Label> combined = new LinkedHashSet<>(transitiveLoads);
+          combined.addAll(extraLoads);
+          return new Declarations(
+              packageArgs, makeEnv, directLoads, ImmutableList.copyOf(combined), extraLoads);
+        }
+        return new Declarations(packageArgs, makeEnv, directLoads, transitiveLoads, extraLoads);
       }
 
       public Builder() {

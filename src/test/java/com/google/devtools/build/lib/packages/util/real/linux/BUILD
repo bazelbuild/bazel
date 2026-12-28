@@ -23,6 +23,7 @@ cc_toolchain(
     linker_files = ":empty",
     objcopy_files = ":empty",
     strip_files = ":empty",
+    supports_header_parsing = True,
     supports_param_files = True,
     tags = ["manual"],
     toolchain_config = ":cc-compiler-k8-llvm.k8-config",
@@ -50,6 +51,9 @@ cc_toolchain_config(
         # Use gold for --start-lib/--end-lib support.
         "-fuse-ld=gold",
         "-B/usr/bin",
+        # Match rules_cc unix_cc_configure: Ubuntu GCC defaults to --as-needed,
+        # which drops alwayslink shared deps from empty shared libraries.
+        "-Wl,-no-as-needed",
     ],
     opt_compile_flags = [
         "-g0",
@@ -69,6 +73,7 @@ cc_toolchain_config(
         "nm": "/usr/bin/nm",
         "objcopy": "/usr/bin/objcopy",
         "objdump": "/usr/bin/objdump",
+        "parse_headers": "/usr/bin/gcc",
         "strip": "/usr/bin/strip",
     },
     toolchain_identifier = "local",

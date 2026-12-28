@@ -15,10 +15,8 @@ package com.google.devtools.build.lib.analysis.mock;
 
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static java.lang.Short.MAX_VALUE;
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.collect.ImmutableMap;
-import com.google.common.io.MoreFiles;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ShellConfiguration;
 import com.google.devtools.build.lib.analysis.util.AbstractMockJavaSupport;
@@ -41,9 +39,6 @@ import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.runfiles.Runfiles;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Paths;
-import java.util.Arrays;
 import java.util.Map;
 
 /** Subclass of {@link AnalysisMock} using Bazel-specific semantics. */
@@ -85,6 +80,9 @@ public final class BazelAnalysisMock extends AnalysisMock {
         )
         """);
     config.create(
+        "apple_support_workspace/xcode/providers.bzl",
+        "XcodeVersionInfo = apple_common.XcodeVersionConfig");
+    config.create(
         "third_party/bazel_rules/rules_shell/MODULE.bazel", "module(name = 'rules_shell')");
 
     // TODO: remove after figuring out https://github.com/bazelbuild/bazel/issues/22208
@@ -104,13 +102,6 @@ public final class BazelAnalysisMock extends AnalysisMock {
         "third_party/bazel_rules/rules_shell");
 
     Runfiles runfiles = Runfiles.preload().withSourceRepository("");
-    for (String filename : Arrays.asList("tools/jdk/java_toolchain_alias.bzl")) {
-      java.nio.file.Path path = Paths.get(runfiles.rlocation("io_bazel/" + filename));
-      if (!Files.exists(path)) {
-        continue; // the io_bazel workspace root only exists for Bazel
-      }
-      config.create("embedded_tools/" + filename, MoreFiles.asCharSource(path, UTF_8).read());
-    }
     config.create(
         "embedded_tools/tools/jdk/launcher_flag_alias.bzl",
         """
@@ -149,7 +140,7 @@ public final class BazelAnalysisMock extends AnalysisMock {
 load("@rules_java//java:defs.bzl",
   "java_binary", "java_import", "java_toolchain", "java_runtime")
 load(
-    ":java_toolchain_alias.bzl",
+    "@rules_java//toolchains:java_toolchain_alias.bzl",
     "java_host_runtime_alias",
     "java_runtime_alias",
     "java_toolchain_alias",
@@ -537,14 +528,6 @@ launcher_flag_alias(
         )
         """);
     config.create(
-        "embedded_tools/tools/allowlists/subdirectory_allowlist/BUILD",
-        """
-        package_group(
-            name = "subdirectory_allowlist",
-            packages = ["public"],
-        )
-        """);
-    config.create(
         "embedded_tools/tools/allowlists/subrules_allowlist/BUILD",
         """
         package_group(
@@ -724,6 +707,12 @@ launcher_flag_alias(
         bazel_features = struct(
           cc = struct(
             _get_link_args_has_param_file_name = True,
+            _map_directory_supports_cc_compile = True,
+            _toolchain_type_in_rules_cc = False,
+            cc_common_is_in_rules_cc = True,
+          ),
+          java = struct(
+            _toolchain_type_in_rules_java = False,
           ),
           rules = struct(
             _has_launcher_maker_toolchain = False,

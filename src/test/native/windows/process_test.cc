@@ -358,4 +358,51 @@ TEST(ProcessTest, BatchFileWithLongPathExecutes) {
       blaze_util::RemoveRecursively(blaze_util::WstringToCstring(test_root)));
 }
 
+TEST(ProcessTest, ContainsDangerousBatchCharactersTest) {
+  for (const wchar_t* safe :
+       {L"", L"hello", L"hello world", L"C:\\Program Files (x86)\\foo.exe",
+        L"\"hello\"", L"hello \"world\"", L"label=\"foo\"", L"\"\"",
+        L"\"C:\\dir\\\\\"", L"\"hello \\\\\\\\\""}) {
+    EXPECT_FALSE(bazel::windows::ContainsDangerousBatchCharacters(safe))
+        << safe;
+  }
+
+  for (const wchar_t* dangerous :
+       {L"hello & world", L"hello | world", L"hello < world", L"hello > world",
+        L"hello ^ world", L"hello % world", L"hello ! world", L"hello \n world",
+        L"hello \r world", L"hello \\\"world\\\"", L"hello \\\\\\\"world\\\"",
+        L"\"\\a\\b\\c\\\"def\"", L"\\a\\b\\c\"def", L"\"unclosed",
+        L"\"foo \\\\\" \"bar\\\" baz\""}) {
+    EXPECT_TRUE(bazel::windows::ContainsDangerousBatchCharacters(dangerous))
+        << dangerous;
+  }
+
+  // Round-trip checks against WindowsEscapeArg.
+  for (const wchar_t* arg :
+       {L"", L"hello", L"C:\\Program Files (x86)\\foo\\", L"a\\b c\\\\"}) {
+    EXPECT_FALSE(bazel::windows::ContainsDangerousBatchCharacters(
+        bazel::windows::WindowsEscapeArg(arg)))
+        << arg;
+  }
+  for (const wchar_t* arg : {L"foo\"bar", L"foo\\\"bar", L"a & b"}) {
+    EXPECT_TRUE(bazel::windows::ContainsDangerousBatchCharacters(
+        bazel::windows::WindowsEscapeArg(arg)))
+        << arg;
+  }
+}
+
+TEST(ProcessTest, BatchFileRejectsDangerousArgs) {
+  for (const wchar_t* argv0 :
+       {L"foo.bat", L"foo.cmd", L"foo.btm", L"foo.bat.", L"foo.bat "}) {
+    for (const wchar_t* argv_rest :
+         {L"hello & world", L"hello \\\"world\\\"", L"\"unclosed"}) {
+      bazel::windows::WaitableProcess proc;
+      std::wstring error;
+      EXPECT_FALSE(proc.Create(argv0, argv_rest, nullptr, L".", &error));
+      EXPECT_NE(error.find(L"dangerous characters for batch file execution"),
+                std::wstring::npos);
+    }
+  }
+}
+
 }  // namespace

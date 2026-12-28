@@ -29,7 +29,6 @@ import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutorOwner;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -330,11 +329,6 @@ public final class QuiescingFutureTest {
           @Override
           public <T> void addCallback(
               ListenableFuture<T> future, FutureCallback<? super T> callback) {}
-
-          @Override
-          public Executor getInternalUnsafeExecutor() {
-            return null;
-          }
         };
 
     future.executeSubtask(() -> {}, rejectingExecutor);

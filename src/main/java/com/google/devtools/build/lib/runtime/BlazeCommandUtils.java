@@ -48,21 +48,21 @@ public class BlazeCommandUtils {
   private BlazeCommandUtils() {}
 
   public static ImmutableList<Class<? extends OptionsBase>> getStartupOptions(
-      Iterable<OptionsSupplier> suppliers) {
+      Iterable<BlazeModule> modules) {
     Set<Class<? extends OptionsBase>> options = new HashSet<>(DEFAULT_STARTUP_OPTIONS);
-    for (OptionsSupplier supplier : suppliers) {
-      Iterables.addAll(options, supplier.getStartupOptions());
+    for (BlazeModule module : modules) {
+      Iterables.addAll(options, module.getStartupOptions());
     }
 
     return ImmutableList.copyOf(options);
   }
 
   public static ImmutableSet<Class<? extends OptionsBase>> getCommonOptions(
-      Iterable<OptionsSupplier> suppliers) {
+      Iterable<BlazeModule> modules) {
     ImmutableSet.Builder<Class<? extends OptionsBase>> builder = ImmutableSet.builder();
     builder.addAll(COMMON_COMMAND_OPTIONS);
-    for (OptionsSupplier supplier : suppliers) {
-      builder.addAll(supplier.getCommonCommandOptions());
+    for (BlazeModule module : modules) {
+      builder.addAll(module.getCommonCommandOptions());
     }
     return builder.build();
   }
@@ -75,26 +75,26 @@ public class BlazeCommandUtils {
    */
   public static ImmutableList<Class<? extends OptionsBase>> getOptions(
       Class<? extends BlazeCommand> clazz,
-      Iterable<OptionsSupplier> suppliers,
+      Iterable<BlazeModule> modules,
       ConfiguredRuleClassProvider ruleClassProvider) {
     Command commandAnnotation = clazz.getAnnotation(Command.class);
     if (commandAnnotation == null) {
       throw new IllegalStateException("@Command missing for " + clazz.getName());
     }
 
-    Set<Class<? extends OptionsBase>> options = new HashSet<>(getCommonOptions(suppliers));
+    Set<Class<? extends OptionsBase>> options = new HashSet<>(getCommonOptions(modules));
     Collections.addAll(options, commandAnnotation.options());
 
     if (commandAnnotation.usesConfigurationOptions()) {
       options.addAll(ruleClassProvider.getFragmentRegistry().getOptionsClasses());
     }
 
-    for (OptionsSupplier supplier : suppliers) {
-      Iterables.addAll(options, supplier.getCommandOptions(commandAnnotation.name()));
+    for (BlazeModule module : modules) {
+      Iterables.addAll(options, module.getCommandOptions(commandAnnotation.name()));
     }
 
     for (Class<? extends BlazeCommand> base : commandAnnotation.inheritsOptionsFrom()) {
-      options.addAll(getOptions(base, suppliers, ruleClassProvider));
+      options.addAll(getOptions(base, modules, ruleClassProvider));
     }
     return ImmutableList.copyOf(options);
   }
@@ -161,7 +161,7 @@ public class BlazeCommandUtils {
   public static String getUsage(
       Class<? extends BlazeCommand> commandClass,
       HelpVerbosity verbosity,
-      Iterable<OptionsSupplier> optionsSuppliers,
+      Iterable<BlazeModule> modules,
       ConfiguredRuleClassProvider ruleClassProvider,
       String productName) {
     Command commandAnnotation = commandClass.getAnnotation(Command.class);
@@ -169,7 +169,7 @@ public class BlazeCommandUtils {
         commandAnnotation.name(),
         commandAnnotation.help(),
         commandClass,
-        getOptions(commandClass, optionsSuppliers, ruleClassProvider),
+        getOptions(commandClass, modules, ruleClassProvider),
         verbosity,
         productName);
   }

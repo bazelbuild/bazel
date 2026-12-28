@@ -95,10 +95,7 @@ public class StarlarkDocExtract implements RuleConfiguredTargetFactory {
     verifyModuleDeps(ruleContext, module, repositoryMapping);
     Optional<String> mainRepoName = Optional.empty();
     if (ruleContext.attributes().get(RENDER_MAIN_REPO_NAME, BOOLEAN)) {
-      mainRepoName = mainRepositoryMappingValue.associatedModuleName();
-      if (mainRepoName.isEmpty()) {
-        mainRepoName = Optional.of(ruleContext.getWorkspaceName());
-      }
+      mainRepoName = Optional.of(mainRepositoryMappingValue.associatedModuleName());
     }
     ModuleInfo moduleInfo =
         getModuleInfo(ruleContext, module, new LabelRenderer(repositoryMapping, mainRepoName));
@@ -116,9 +113,7 @@ public class StarlarkDocExtract implements RuleConfiguredTargetFactory {
             RunfilesProvider.class,
             RunfilesProvider.simple(
                 RunfilesSupport.addRunfiles(
-                        new Runfiles.Builder(ruleContext.getWorkspaceName()),
-                        ruleContext,
-                        RunfilesProvider.DEFAULT_RUNFILES)
+                        new Runfiles.Builder(), ruleContext, RunfilesProvider.DEFAULT_RUNFILES)
                     .addTransitiveArtifacts(filesToBuild)
                     .build()))
         .build();

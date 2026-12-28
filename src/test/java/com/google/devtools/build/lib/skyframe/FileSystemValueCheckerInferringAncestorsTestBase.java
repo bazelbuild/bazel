@@ -22,13 +22,13 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.testutil.Scratch;
-import com.google.devtools.build.lib.vfs.DelegateFileSystem;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileStateKey;
 import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.lib.vfs.SyscallCache;
@@ -57,7 +57,7 @@ public class FileSystemValueCheckerInferringAncestorsTestBase {
     Path srcRootPath = scratch.dir("/src");
     PathFragment srcRoot = srcRootPath.asFragment();
     FileSystem trackingFileSystem =
-        new DelegateFileSystem(scratch.getFileSystem()) {
+        new PathTransformingDelegateFileSystem(scratch.getFileSystem()) {
           @Nullable
           @Override
           public synchronized FileStatus statIfFound(PathFragment path, boolean followSymlinks)

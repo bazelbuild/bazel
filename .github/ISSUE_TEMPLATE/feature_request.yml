@@ -3,7 +3,7 @@ description: Suggest a new feature
 labels: ["type: feature request", "untriaged"]
 assignees:
   - TrigunTejaP
-  - iancha1992
+  - maplesworld
   - deepalak56
 body:
   - type: markdown

@@ -46,10 +46,15 @@ class RunfilesTest(test_base.TestBase):
     _, stdout, _ = self.RunBazel(["info", "bazel-bin"])
     bazel_bin = stdout[0]
 
-    self.RunBazel(["build", "--verbose_failures", "//foo:runfiles-" + family])
+    # Pass --enable_runfiles because a py_binary run from another binary needs a
+    # runfiles tree on Windows.
+    flags = ["--enable_runfiles"]
+    self.RunBazel(
+        ["build", "--verbose_failures", "//foo:runfiles-" + family] + flags
+    )
 
     if family == "py":
-      bin_path = self.GetTargetExecutable("//foo:runfiles-py")
+      bin_path = self.GetTargetExecutable("//foo:runfiles-py", flags)
     elif test_base.TestBase.IsWindows():
       bin_path = os.path.join(bazel_bin, "foo/runfiles-%s.exe" % family)
     else:
@@ -291,14 +296,14 @@ class RunfilesTest(test_base.TestBase):
             "    'bar.txt',",
             "    '@A//p:foo.txt'",
             "  ],",
-            "  deps = ['@bazel_tools//tools/python/runfiles'],",
+            "  deps = ['@rules_python//python/runfiles'],",
             ")",
         ],
     )
     self.ScratchFile("pkg/bar.txt", ["Hello, Bazel!"])
     self.ScratchFile("pkg/bin.py", [
         "import sys",
-        "from tools.python.runfiles import runfiles",
+        "from python.runfiles import runfiles",
         "r = runfiles.Create()",
         "for arg in sys.argv[1:]:",
         "  print(open(r.Rlocation(arg)).read().strip())",

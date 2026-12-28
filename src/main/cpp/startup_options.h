@@ -85,6 +85,9 @@ class StartupOptions {
   virtual blaze_util::Path GetExe(const blaze_util::Path &jvm,
                                   const std::string &jar_path) const;
 
+  // Returns the relative path to the server JAR within the install base.
+  virtual std::string GetServerJarFilename() const { return "A-server.jar"; }
+
   // Adds JVM prefix flags to be set. These will be added before all other
   // JVM flags.
   virtual void AddJVMArgumentPrefix(const blaze_util::Path &javabase,
@@ -103,6 +106,12 @@ class StartupOptions {
   blaze_exit_code::ExitCode AddJVMArguments(
       const blaze_util::Path &server_javabase, std::vector<std::string> *result,
       const std::vector<std::string> &user_options, std::string *error) const;
+
+  // Adds JVM logging-related flags for Bazel, and writes javalog.properties.
+  //
+  // This is called by StartupOptions::AddJVMArguments and is a separate method
+  // so that subclasses of StartupOptions can override it.
+  virtual void AddJVMLoggingArguments(std::vector<std::string>* result) const;
 
   // Checks whether "arg" is a valid nullary option (e.g. "--master_bazelrc" or
   // "--nomaster_bazelrc").
@@ -175,6 +184,11 @@ class StartupOptions {
 
   std::string extra_classpath;
 
+  // Client environment variable names whose values the server must redact
+  // from its log, in addition to the built-in heuristic. Whole-name match,
+  // case-insensitive, with '*' matching any sequence of characters.
+  std::vector<std::string> redact_client_env;
+
   bool batch;
 
   // From the man page: "This policy is useful for workloads that are
@@ -191,9 +205,8 @@ class StartupOptions {
 
   bool shutdown_on_low_sys_mem;
 
-  bool oom_more_eagerly;
-
-  int oom_more_eagerly_threshold;
+  // If true, the Blaze/Bazel server deletes its output base on shutdown.
+  bool delete_output_base_on_shutdown;
 
   // TODO: b/231429363 - Remove this after the 6 month compatibility window ends
   //   in October 2025.
@@ -283,6 +296,10 @@ class StartupOptions {
   // Whether to raise the soft coredump limit to the hard one or not.
   bool unlimit_coredumps;
 
+  // If false, the C++ launcher installs a seccomp-bpf filter forbidding the
+  // Bazel server from spawning child processes or executing other binaries.
+  bool allow_server_subprocesses;
+
 #ifdef __linux__
   std::string cgroup_parent;
 
@@ -294,6 +311,9 @@ class StartupOptions {
   // Whether to create symbolic links on Windows for files. Requires
   // developer mode to be enabled.
   bool windows_enable_symlinks;
+
+  // Whether to create directory symlinks when Windows symlinks are enabled.
+  bool windows_enable_directory_symlinks;
 
   // Whether to use a remote cache to store the contents of reproducible
   // external repositories.
@@ -334,12 +354,6 @@ class StartupOptions {
   // the default target javabase and as a fall-back host_javabase. This is not
   // the embedded JDK.
   virtual blaze_util::Path GetSystemJavabase() const;
-
-  // Adds JVM logging-related flags for Bazel.
-  //
-  // This is called by StartupOptions::AddJVMArguments and is a separate method
-  // so that subclasses of StartupOptions can override it.
-  virtual void AddJVMLoggingArguments(std::vector<std::string> *result) const;
 
   // Adds JVM memory tuning flags for Bazel.
   //

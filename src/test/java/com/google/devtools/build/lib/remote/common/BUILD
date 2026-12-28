@@ -16,14 +16,16 @@ java_test(
     name = "common",
     srcs = glob(["*.java"]),
     test_class = "com.google.devtools.build.lib.AllTests",
+    runtime_deps = [
+        "//src/test/java/com/google/devtools/build/lib:AllTests",
+    ],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/remote/common",
         "//src/main/java/com/google/devtools/build/lib/remote/common:bulk_transfer_exception",
-        "//src/test/java/com/google/devtools/build/lib:AllTests",
-        "//src/test/java/com/google/devtools/build/lib/testutil",
-        "//third_party/java/error_prone:annotations",
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+        "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
+        "//src/main/java/com/google/devtools/build/lib/vfs/inmemoryfs",
         "//third_party/java/junit",
-        "//third_party/java/mockito",
         "//third_party/java/truth",
     ],
 )

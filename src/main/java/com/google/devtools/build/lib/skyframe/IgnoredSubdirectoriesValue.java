@@ -27,6 +27,7 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 
 /** An immutable set of package name prefixes that should be ignored. */
+@AutoCodec
 public class IgnoredSubdirectoriesValue implements SkyValue {
   private final IgnoredSubdirectories ignoredSubdirectories;
 
@@ -45,6 +46,7 @@ public class IgnoredSubdirectoriesValue implements SkyValue {
         : new IgnoredSubdirectoriesValue(IgnoredSubdirectories.of(prefixes, patterns));
   }
 
+  @AutoCodec.Instantiator
   public static IgnoredSubdirectoriesValue of(IgnoredSubdirectories ignoredSubdirectories) {
     return ignoredSubdirectories.isEmpty()
         ? EMPTY

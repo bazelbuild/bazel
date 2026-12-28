@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.exec;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.analysis.test.TestRunnerAction;
 import com.google.devtools.build.lib.util.UserUtils;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -62,12 +63,26 @@ public class TestPolicy {
       Map<String, String> clientEnv,
       PathFragment relativeRunfilesDir,
       PathFragment tmpDir) {
+    return computeTestEnvironment(
+        testAction, clientEnv, relativeRunfilesDir, tmpDir, PathMapper.NOOP);
+  }
+
+  /**
+   * Returns a mutable map of the environment variables for a specific test, mapping output paths
+   * using the given {@link PathMapper}.
+   */
+  public Map<String, String> computeTestEnvironment(
+      TestRunnerAction testAction,
+      Map<String, String> clientEnv,
+      PathFragment relativeRunfilesDir,
+      PathFragment tmpDir,
+      PathMapper pathMapper) {
     Map<String, String> env = new LinkedHashMap<>();
 
     // Add all env variables, allow some string replacements and inheritance.
     String userProp = UserUtils.getUserName();
     String tmpDirPath = tmpDir.getPathString();
-    String runfilesDirPath = relativeRunfilesDir.getPathString();
+    String runfilesDirPath = pathMapper.map(relativeRunfilesDir).getPathString();
     for (Map.Entry<String, String> entry : envVariables.entrySet()) {
       String val = entry.getValue();
       if (val.contains("${")) {
@@ -86,7 +101,7 @@ public class TestPolicy {
     }
 
     // Overwrite with the environment common to all actions, see --action_env.
-    testAction.getConfiguration().getActionEnvironment().resolve(env, clientEnv);
+    testAction.getEnvironment().resolve(env, clientEnv);
 
     // Overwrite with the environment common to all tests, see --test_env.
     testAction.getConfiguration().getTestActionEnvironment().resolve(env, clientEnv);
@@ -96,7 +111,7 @@ public class TestPolicy {
 
     // Setup bazel test-specific env variables; note that this does not overwrite
     // some values if they're already set.
-    testAction.setupEnvVariables(env);
+    testAction.setupEnvVariables(env, pathMapper);
 
     return env;
   }

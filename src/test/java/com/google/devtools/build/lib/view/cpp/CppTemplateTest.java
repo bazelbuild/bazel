@@ -70,9 +70,14 @@ public class CppTemplateTest extends BuildIntegrationTestCase {
       assertThrows(BuildFailedException.class, () -> buildTarget("//tree:cc"));
       events.assertContainsError(
           Pattern.compile(
+              // TODO: remove the expression part before the | once bazel switches to a version of
+              // rules_cc that uses starlarkified CppCompileActionTemplate.
               "tree/BUILD:[0-9]+:[0-9]+: Compiling all C\\+\\+ files in tree/dir failed: Artifact"
                   + " '.*/tree/dir/other.file' expanded from the directory artifact '.*/tree/dir'"
-                  + " is neither header nor source file"));
+                  + " is neither header nor source file"
+                  + "|"
+                  + "Error: Artifact '.*/tree/dir/other.file' expanded from the directory"
+                  + " artifact '.*/tree/dir' is neither header nor source file"));
     }
   }
 
@@ -115,7 +120,7 @@ public class CppTemplateTest extends BuildIntegrationTestCase {
     // happen in practice.
     actionNamesBzl =
         getWorkspace().getRelative("third_party/bazel_rules/rules_cc/cc/action_names.bzl");
-    String oldContents = new String(FileSystemUtils.readContentAsLatin1(actionNamesBzl));
+    String oldContents = FileSystemUtils.readContentAsLatin1(actionNamesBzl);
     // Don't overwrite the user's source tree on a local test run when this is a symlink.
     assertThat(actionNamesBzl.delete()).isTrue();
     String originalActionName = "CPP_COMPILE_ACTION_NAME = \"c++-compile\"";
@@ -123,13 +128,18 @@ public class CppTemplateTest extends BuildIntegrationTestCase {
     FileSystemUtils.writeContentAsLatin1(
         actionNamesBzl,
         oldContents.replace(originalActionName, "CPP_COMPILE_ACTION_NAME = \"c++++++-compile\""));
-    String writtenContents = new String(FileSystemUtils.readContentAsLatin1(actionNamesBzl));
+    String writtenContents = FileSystemUtils.readContentAsLatin1(actionNamesBzl);
     assertThat(writtenContents).contains("\"c++++++-compile\"");
     assertThrows(BuildFailedException.class, () -> buildTarget("//tree:cc"));
     events.assertContainsError(
         Pattern.compile(
+            // TODO: remove the expression part before the | once bazel switches to a version of
+            // rules_cc that uses starlarkified CppCompileActionTemplate.
             "tree/BUILD:[0-9]+:[0-9]+: Compiling all C\\+\\+ files in tree/dir failed: Expected"
-                + " action_config for 'c\\+\\+-compile' to be configured"));
+                + " action_config for 'c\\+\\+-compile' to be configured"
+                + "|"
+                + "Error in create_cc_compile_action:"
+                + " Expected action_config for 'c\\+\\+-compile' to be configured"));
   }
 
   @Test

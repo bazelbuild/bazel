@@ -32,7 +32,6 @@ import com.google.devtools.build.lib.analysis.config.Fragment;
 import com.google.devtools.build.lib.analysis.config.FragmentClassSet;
 import com.google.devtools.build.lib.analysis.config.FragmentOptions;
 import com.google.devtools.build.lib.analysis.config.FragmentRegistry;
-import com.google.devtools.build.lib.analysis.config.SymlinkDefinition;
 import com.google.devtools.build.lib.analysis.config.transitions.ComposingTransitionFactory;
 import com.google.devtools.build.lib.analysis.config.transitions.PatchTransition;
 import com.google.devtools.build.lib.analysis.config.transitions.TransitionFactory;
@@ -52,6 +51,7 @@ import com.google.devtools.build.lib.packages.RuleFactory;
 import com.google.devtools.build.lib.packages.RuleTransitionData;
 import com.google.devtools.build.lib.starlarkbuildapi.core.Bootstrap;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
@@ -70,7 +70,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import javax.annotation.Nullable;
@@ -140,7 +140,6 @@ public /*final*/ class ConfiguredRuleClassProvider
   /** Builder for {@link ConfiguredRuleClassProvider}. */
   public static final class Builder implements RuleDefinitionEnvironment {
     private Label preludeLabel;
-    private String runfilesPrefix;
     private RepositoryName toolsRepository;
     @Nullable private String builtinsBzlZipResource;
     private boolean useDummyBuiltinsBzlInsteadOfResource = false;
@@ -165,16 +164,14 @@ public /*final*/ class ConfiguredRuleClassProvider
         ImmutableMap.builder();
     private final ImmutableMap.Builder<String, Object> starlarkBuiltinsInternals =
         ImmutableMap.builder();
-    private final ImmutableList.Builder<SymlinkDefinition> symlinkDefinitions =
-        ImmutableList.builder();
     private final Set<String> reservedActionMnemonics = new TreeSet<>();
-    private Function<BuildOptions, ActionEnvironment> actionEnvironmentProvider =
-        (BuildOptions options) -> ActionEnvironment.EMPTY;
+    private BiFunction<BuildOptions, OS, ActionEnvironment> actionEnvironmentProvider =
+        (BuildOptions options, OS executionOs) -> ActionEnvironment.EMPTY;
     @Nullable private ConstraintSemantics<RuleContext> constraintSemantics;
 
-    // TODO(b/192694287): Remove once we migrate all tests from the allowlist
-    @Nullable private Label networkAllowlistForTests;
     @Nullable private Label noExplicitMnemonicAllowlist;
+    @Nullable private String nestedSetCountLimitMessage;
+    @Nullable private Label oversizedTransitiveClosureAllowlist;
 
     @CanIgnoreReturnValue
     public Builder setPrelude(String preludeLabelString) {
@@ -191,12 +188,6 @@ public /*final*/ class ConfiguredRuleClassProvider
             String.format("Prelude label '%s' is invalid: %s", preludeLabelString, e.getMessage());
         throw new IllegalArgumentException(errorMsg);
       }
-      return this;
-    }
-
-    @CanIgnoreReturnValue
-    public Builder setRunfilesPrefix(String runfilesPrefix) {
-      this.runfilesPrefix = runfilesPrefix;
       return this;
     }
 
@@ -344,12 +335,6 @@ public /*final*/ class ConfiguredRuleClassProvider
     }
 
     @CanIgnoreReturnValue
-    public Builder addSymlinkDefinition(SymlinkDefinition symlinkDefinition) {
-      this.symlinkDefinitions.add(symlinkDefinition);
-      return this;
-    }
-
-    @CanIgnoreReturnValue
     public Builder addReservedActionMnemonic(String mnemonic) {
       this.reservedActionMnemonics.add(mnemonic);
       return this;
@@ -357,7 +342,7 @@ public /*final*/ class ConfiguredRuleClassProvider
 
     @CanIgnoreReturnValue
     public Builder setActionEnvironmentProvider(
-        Function<BuildOptions, ActionEnvironment> actionEnvironmentProvider) {
+        BiFunction<BuildOptions, OS, ActionEnvironment> actionEnvironmentProvider) {
       this.actionEnvironmentProvider = actionEnvironmentProvider;
       return this;
     }
@@ -560,7 +545,6 @@ public /*final*/ class ConfiguredRuleClassProvider
 
       return new ConfiguredRuleClassProvider(
           preludeLabel,
-          runfilesPrefix,
           toolsRepository,
           builtinsRoot,
           builtinsBzlPackagePathInSource,
@@ -577,28 +561,17 @@ public /*final*/ class ConfiguredRuleClassProvider
           starlarkAccessibleTopLevels.buildOrThrow(),
           starlarkBuiltinsInternals.buildOrThrow(),
           starlarkBootstraps.build(),
-          symlinkDefinitions.build(),
           ImmutableSet.copyOf(reservedActionMnemonics),
           actionEnvironmentProvider,
           constraintSemantics,
-          networkAllowlistForTests,
-          noExplicitMnemonicAllowlist);
+          noExplicitMnemonicAllowlist,
+          nestedSetCountLimitMessage,
+          oversizedTransitiveClosureAllowlist);
     }
 
     @Override
     public RepositoryName getToolsRepository() {
       return toolsRepository;
-    }
-
-    @Override
-    public Optional<Label> getNetworkAllowlistForTests() {
-      return Optional.ofNullable(networkAllowlistForTests);
-    }
-
-    @CanIgnoreReturnValue
-    public Builder setNetworkAllowlistForTests(Label allowlist) {
-      networkAllowlistForTests = allowlist;
-      return this;
     }
 
     @Override
@@ -611,13 +584,28 @@ public /*final*/ class ConfiguredRuleClassProvider
       noExplicitMnemonicAllowlist = allowlist;
       return this;
     }
+
+    /** Sets text appended to the error emitted when a target exceeds the nested set limit. */
+    @CanIgnoreReturnValue
+    public Builder setNestedSetCountLimitMessage(String message) {
+      nestedSetCountLimitMessage = message;
+      return this;
+    }
+
+    @Override
+    public Optional<Label> getOversizedTransitiveClosureAllowlist() {
+      return Optional.ofNullable(oversizedTransitiveClosureAllowlist);
+    }
+
+    @CanIgnoreReturnValue
+    public Builder setOversizedTransitiveClosureAllowlist(Label allowlist) {
+      oversizedTransitiveClosureAllowlist = allowlist;
+      return this;
+    }
   }
 
   /** Label for the prelude file. */
   private final Label preludeLabel;
-
-  /** The default runfiles prefix. */
-  private final String runfilesPrefix;
 
   /** The path to the tools repository. */
   private final RepositoryName toolsRepository;
@@ -663,23 +651,20 @@ public /*final*/ class ConfiguredRuleClassProvider
 
   private final BazelStarlarkEnvironment bazelStarlarkEnvironment;
 
-  private final ImmutableList<SymlinkDefinition> symlinkDefinitions;
-
   private final ImmutableSet<String> reservedActionMnemonics;
 
-  private final Function<BuildOptions, ActionEnvironment> actionEnvironmentProvider;
+  private final BiFunction<BuildOptions, OS, ActionEnvironment> actionEnvironmentProvider;
 
   private final ImmutableMap<String, Class<?>> configurationFragmentMap;
 
   private final ConstraintSemantics<RuleContext> constraintSemantics;
 
-  // TODO(b/192694287): Remove once we migrate all tests from the allowlist
-  @Nullable private final Label networkAllowlistForTests;
   @Nullable private final Label noExplicitMnemonicAllowlist;
+  @Nullable private final String nestedSetCountLimitMessage;
+  @Nullable private final Label oversizedTransitiveClosureAllowlist;
 
   private ConfiguredRuleClassProvider(
       Label preludeLabel,
-      String runfilesPrefix,
       RepositoryName toolsRepository,
       @Nullable Root bundledBuiltinsRoot,
       @Nullable String builtinsBzlPackagePathInSource,
@@ -695,14 +680,13 @@ public /*final*/ class ConfiguredRuleClassProvider
       ImmutableMap<String, Object> starlarkAccessibleTopLevels,
       ImmutableMap<String, Object> starlarkBuiltinsInternals,
       ImmutableList<Bootstrap> starlarkBootstraps,
-      ImmutableList<SymlinkDefinition> symlinkDefinitions,
       ImmutableSet<String> reservedActionMnemonics,
-      Function<BuildOptions, ActionEnvironment> actionEnvironmentProvider,
+      BiFunction<BuildOptions, OS, ActionEnvironment> actionEnvironmentProvider,
       ConstraintSemantics<RuleContext> constraintSemantics,
-      @Nullable Label networkAllowlistForTests,
-      @Nullable Label noExplicitMnemonicAllowlist) {
+      @Nullable Label noExplicitMnemonicAllowlist,
+      @Nullable String nestedSetCountLimitMessage,
+      @Nullable Label oversizedTransitiveClosureAllowlist) {
     this.preludeLabel = preludeLabel;
-    this.runfilesPrefix = runfilesPrefix;
     this.toolsRepository = toolsRepository;
     this.bundledBuiltinsRoot = bundledBuiltinsRoot;
     this.builtinsBzlPackagePathInSource = builtinsBzlPackagePathInSource;
@@ -714,13 +698,13 @@ public /*final*/ class ConfiguredRuleClassProvider
     this.toolchainTaggedTrimmingTransition = toolchainTaggedTrimmingTransition;
     this.shouldInvalidateCacheForOptionDiff = shouldInvalidateCacheForOptionDiff;
     this.prerequisiteValidator = prerequisiteValidator;
-    this.symlinkDefinitions = symlinkDefinitions;
     this.reservedActionMnemonics = reservedActionMnemonics;
     this.actionEnvironmentProvider = actionEnvironmentProvider;
     this.configurationFragmentMap = createFragmentMap(fragmentRegistry.getAllFragments());
     this.constraintSemantics = constraintSemantics;
-    this.networkAllowlistForTests = networkAllowlistForTests;
     this.noExplicitMnemonicAllowlist = noExplicitMnemonicAllowlist;
+    this.nestedSetCountLimitMessage = nestedSetCountLimitMessage;
+    this.oversizedTransitiveClosureAllowlist = oversizedTransitiveClosureAllowlist;
 
     ImmutableMap<String, Object> registeredBzlToplevels =
         createRegisteredBzlToplevels(starlarkAccessibleTopLevels, starlarkBootstraps);
@@ -759,11 +743,6 @@ public /*final*/ class ConfiguredRuleClassProvider
   @Override
   public boolean hasHardCodedException(PackageIdentifier packageIdentifier) {
     return prerequisiteValidator.hasHardCodedException(packageIdentifier);
-  }
-
-  @Override
-  public String getRunfilesPrefix() {
-    return runfilesPrefix;
   }
 
   @Override
@@ -869,33 +848,23 @@ public /*final*/ class ConfiguredRuleClassProvider
     return configurationFragmentMap;
   }
 
-  /**
-   * Returns the symlink definitions introduced by the fragments registered with this rule class
-   * provider.
-   *
-   * <p>This only includes definitions added by {@link Builder#addSymlinkDefinition}, not the
-   * standard symlinks in {@link com.google.devtools.build.lib.buildtool.OutputDirectoryLinksUtils}.
-   *
-   * <p>Note: Usages of custom symlink definitions should be very rare. This feature was added to
-   * implement the py2-bin / py3-bin symlinks, which have since been removed from Bazel.
-   */
-  // TODO(bazel-team): Delete?
-  public ImmutableList<SymlinkDefinition> getSymlinkDefinitions() {
-    return symlinkDefinitions;
-  }
-
   public ConstraintSemantics<RuleContext> getConstraintSemantics() {
     return constraintSemantics;
   }
 
   @Override
-  public Optional<Label> getNetworkAllowlistForTests() {
-    return Optional.ofNullable(networkAllowlistForTests);
+  public Optional<Label> getNoExplicitMnemonicAllowlist() {
+    return Optional.ofNullable(noExplicitMnemonicAllowlist);
+  }
+
+  /** Returns text appended to the error emitted when a target exceeds the nested set limit. */
+  public Optional<String> getNestedSetCountLimitMessage() {
+    return Optional.ofNullable(nestedSetCountLimitMessage);
   }
 
   @Override
-  public Optional<Label> getNoExplicitMnemonicAllowlist() {
-    return Optional.ofNullable(noExplicitMnemonicAllowlist);
+  public Optional<Label> getOversizedTransitiveClosureAllowlist() {
+    return Optional.ofNullable(oversizedTransitiveClosureAllowlist);
   }
 
   /** Returns a reserved set of action mnemonics. These cannot be used from a Starlark action. */
@@ -905,7 +874,7 @@ public /*final*/ class ConfiguredRuleClassProvider
   }
 
   @Override
-  public ActionEnvironment getActionEnvironment(BuildOptions buildOptions) {
-    return actionEnvironmentProvider.apply(buildOptions);
+  public ActionEnvironment getActionEnvironment(BuildOptions buildOptions, OS executionOs) {
+    return actionEnvironmentProvider.apply(buildOptions, executionOs);
   }
 }
