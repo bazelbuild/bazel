@@ -32,6 +32,8 @@ import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.lang.Thread.State;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
@@ -245,5 +247,37 @@ public class WorkerMultiplexerTest {
     multiplexer.setWorkDir(workDir);
     multiplexer.destroyMultiplexer();
     assertThat(workDir.exists()).isFalse();
+  }
+
+  @Test
+  public void destroyMultiplexer_processThatDoesNotEndByItself_isKilled() throws Exception {
+    WorkerKey workerKey = WorkerTestUtils.createWorkerKey(fileSystem, "test5", true, "fakeBinary");
+    WorkerMultiplexer multiplexer = WorkerMultiplexerManager.getInstance(workerKey, logPath);
+    CountDownLatch killed = new CountDownLatch(1);
+    PipedInputStream serverInputStream = new PipedInputStream();
+    try (var _ = new PipedOutputStream(serverInputStream)) {
+      multiplexer.setProcessFactory(
+          params ->
+              new FakeSubprocess(serverInputStream) {
+                @Override
+                public void waitFor() throws InterruptedException {
+                  killed.await();
+                }
+
+                @Override
+                public void destroyAndWait(Duration gracePeriod) {
+                  destroy();
+                  killed.countDown();
+                }
+              });
+      multiplexer.createProcess(workerKey.getExecRoot(), ImmutableMap.of());
+
+      Thread thread = new Thread(multiplexer::destroyMultiplexer);
+      thread.setDaemon(true);
+      thread.start();
+      thread.join(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+
+      assertThat(thread.isAlive()).isFalse();
+    }
   }
 }

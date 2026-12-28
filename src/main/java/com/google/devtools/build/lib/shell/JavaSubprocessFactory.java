@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.ProcessBuilder.Redirect;
+import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -54,6 +55,24 @@ public class JavaSubprocessFactory implements SubprocessFactory {
     public boolean destroy() {
       process.destroy();
       return true;
+    }
+
+    @Override
+    public void destroyAndWait(Duration gracePeriod) {
+      // Process.destroy() also flushes and closes stdin, so it blocks if the process doesn't read
+      // its input. Hence the timer starts first, and it kills through the ProcessHandle, which
+      // doesn't touch the streams.
+      var _ =
+          process
+              .onExit()
+              .orTimeout(gracePeriod.toNanos(), TimeUnit.NANOSECONDS)
+              .exceptionally(
+                  e -> {
+                    process.toHandle().destroyForcibly();
+                    return process;
+                  });
+      process.destroy();
+      waitForUninterruptibly();
     }
 
     @Override

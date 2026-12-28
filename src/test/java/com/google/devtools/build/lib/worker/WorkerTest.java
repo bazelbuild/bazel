@@ -42,6 +42,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -71,12 +73,16 @@ public final class WorkerTest {
 
   private TestWorker createTestWorker(byte[] outputStreamBytes, WorkerProtocolFormat protocolFormat)
       throws IOException, InterruptedException, UserExecException {
+    return createTestWorker(new FakeSubprocess(outputStreamBytes), protocolFormat);
+  }
+
+  private TestWorker createTestWorker(
+      FakeSubprocess fakeSubprocess, WorkerProtocolFormat protocolFormat)
+      throws IOException, InterruptedException, UserExecException {
     Preconditions.checkState(
         workerForCleanup == null, "createTestWorker can only be called once per test");
 
     WorkerKey key = WorkerTestUtils.createWorkerKey(protocolFormat, fs);
-
-    FakeSubprocess fakeSubprocess = new FakeSubprocess(outputStreamBytes);
 
     Path workerBaseDir = fs.getPath("/outputbase/bazel-workers");
     int workerId = 1;
@@ -197,6 +203,25 @@ public final class WorkerTest {
     TestWorker testWorker = createTestWorker(new byte[0], PROTO);
     testWorker.destroy();
     assertThrows(IOException.class, () -> testWorker.putRequest(WorkRequest.getDefaultInstance()));
+  }
+
+  @Test
+  public void testDestroy_limitsWaitForEndOfProcess() throws Exception {
+    AtomicReference<Duration> limit = new AtomicReference<>();
+    TestWorker testWorker =
+        createTestWorker(
+            new FakeSubprocess(new byte[0]) {
+              @Override
+              public void destroyAndWait(Duration gracePeriod) {
+                limit.set(gracePeriod);
+                super.destroyAndWait(gracePeriod);
+              }
+            },
+            PROTO);
+
+    testWorker.destroy();
+
+    assertThat(limit.get()).isEqualTo(Worker.TERMINATION_GRACE_PERIOD);
   }
 
   @Test
