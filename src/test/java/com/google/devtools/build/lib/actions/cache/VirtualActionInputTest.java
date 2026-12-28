@@ -50,7 +50,10 @@ public class VirtualActionInputTest {
         case JAVA -> new JavaIoFileSystem(SHA256);
         case NATIVE ->
             OS.getCurrent() == OS.WINDOWS
-                ? new WindowsFileSystem(SHA256, /* createSymbolicLinks= */ false)
+                ? new WindowsFileSystem(
+                    SHA256,
+                    /* createSymbolicLinks= */ false,
+                    /* createDirectorySymbolicLinks= */ false)
                 : new UnixFileSystem(SHA256, "hash");
       };
     }
