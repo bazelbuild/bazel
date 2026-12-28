@@ -44,11 +44,13 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedMap;
+import com.google.common.util.concurrent.ForwardingListenableFuture.SimpleForwardingListenableFuture;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningScheduledExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
+import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
@@ -97,6 +99,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Message;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Arrays;
@@ -110,6 +113,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -230,6 +234,76 @@ public class CombinedCacheTest {
 
     // assert
     assertThat(future.isCancelled()).isTrue();
+  }
+
+  @Test
+  public void downloadFile_completedWhileAddingListeners_fileIsClosedFirst() throws Exception {
+    // Test that the returned future doesn't complete before the file is closed, even if the
+    // download completes on another thread before downloadFile returns.
+
+    // arrange
+    CountDownLatch closeBegun = new CountDownLatch(1);
+    CountDownLatch closeReleased = new CountDownLatch(1);
+    AtomicBoolean closed = new AtomicBoolean();
+    FileSystem blockingFs =
+        new InMemoryFileSystem(new JavaClock(), DigestHashFunction.SHA256) {
+          @Override
+          public OutputStream getOutputStream(PathFragment path, boolean append, boolean internal)
+              throws IOException {
+            return new FilterOutputStream(super.getOutputStream(path, append, internal)) {
+              @Override
+              public void close() throws IOException {
+                closeBegun.countDown();
+                Uninterruptibles.awaitUninterruptibly(closeReleased);
+                super.close();
+                closed.set(true);
+              }
+            };
+          }
+        };
+    SettableFuture<Void> blobDownload = SettableFuture.create();
+    AtomicBoolean firstListener = new AtomicBoolean(true);
+    CombinedCache combinedCache =
+        new CombinedCache(
+            mock(RemoteCacheClient.class),
+            /* diskCacheClient= */ null,
+            /* symlinkTemplate= */ null,
+            digestUtil,
+            /* chunkingFunction= */ null,
+            new ChunkLocationMap()) {
+          @Override
+          ListenableFuture<Void> downloadBlob(
+              RemoteActionExecutionContext context, Digest digest, OutputStream out) {
+            try {
+              out.write("content".getBytes(UTF_8));
+            } catch (IOException e) {
+              return Futures.immediateFailedFuture(e);
+            }
+            return new SimpleForwardingListenableFuture<>(blobDownload) {
+              @Override
+              public void addListener(Runnable listener, Executor executor) {
+                super.addListener(listener, executor);
+                if (firstListener.getAndSet(false)) {
+                  new Thread(() -> blobDownload.set(null)).start();
+                  Uninterruptibles.awaitUninterruptibly(closeBegun);
+                }
+              }
+            };
+          }
+        };
+    Digest digest = digestUtil.compute("content".getBytes(UTF_8));
+    SettableFuture<Boolean> closedWhenComplete = SettableFuture.create();
+
+    // act
+    ListenableFuture<Void> download =
+        combinedCache.downloadFile(
+            remoteActionExecutionContext, blockingFs.getPath("/file"), digest);
+    download.addListener(() -> closedWhenComplete.set(closed.get()), directExecutor());
+    closeReleased.countDown();
+
+    // assert
+    assertThat(closedWhenComplete.get()).isTrue();
+    getFromFuture(download);
   }
 
   @Test

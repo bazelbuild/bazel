@@ -36,6 +36,7 @@ import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
+import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.concurrent.ThreadSafety;
 import com.google.devtools.build.lib.exec.SpawnCheckingCacheEvent;
 import com.google.devtools.build.lib.exec.SpawnProgressEvent;
@@ -870,6 +871,11 @@ public class CombinedCache extends AbstractReferenceCounted {
             new LazyFileOutputStream(path), reporter, firstNonNull(finalPath, path));
 
     ListenableFuture<Void> f = downloadBlob(context, digest, out);
+    // Completes when the file has been closed. If f completes on another thread right after the
+    // listener below has been added, a listener added later can run before that one has returned.
+    // So if this method returned f, the caller could use the file before it is closed, and
+    // executing it would fail with ETXTBSY.
+    SettableFuture<Void> closed = SettableFuture.create();
     f.addListener(
         () -> {
           try {
@@ -879,11 +885,17 @@ public class CombinedCache extends AbstractReferenceCounted {
                 "Unexpected exception closing output stream after downloading %s/%d to %s",
                 digest.getHash(), digest.getSizeBytes(), path);
           } finally {
-            reporter.finished();
+            try {
+              reporter.finished();
+            } finally {
+              closed.set(null);
+            }
           }
         },
         directExecutor());
-    return f;
+    // Takes over the success or failure of f. Cancelling the returned future also cancels f, but
+    // completes the returned future at once, possibly before the file has been closed.
+    return Futures.whenAllComplete(f, closed).callAsync(() -> f, directExecutor());
   }
 
   /**
