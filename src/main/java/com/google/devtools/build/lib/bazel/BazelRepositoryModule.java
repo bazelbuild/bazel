@@ -40,6 +40,7 @@ import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModul
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelFetchAllFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileFunction;
+import com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileModule;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModTidyFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleInspectorFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModuleResolutionFunction;
@@ -164,7 +165,6 @@ public class BazelRepositoryModule extends BlazeModule {
   private Optional<Path> vendorDirectory = Optional.empty();
   private List<String> allowedYankedVersions = ImmutableList.of();
   private RepositoryFetchFunction repositoryFetchFunction;
-  private HiddenLockfileCache hiddenLockfileCache;
   private SingleExtensionEvalFunction singleExtensionEvalFunction;
   private ModuleFileFunction moduleFileFunction;
   private RepoSpecFunction repoSpecFunction;
@@ -227,10 +227,15 @@ public class BazelRepositoryModule extends BlazeModule {
             nonstrictRepoEnvSupplier,
             directories,
             repositoryCache.getRepoContentsCache());
-    hiddenLockfileCache = new HiddenLockfileCache(directories.getOutputBase());
+    HiddenLockfileCache hiddenLockfileCache = new HiddenLockfileCache(directories.getOutputBase());
     singleExtensionEvalFunction =
         new SingleExtensionEvalFunction(
             directories, hiddenLockfileCache, repoEnvSupplier, nonstrictRepoEnvSupplier);
+    // Null in integration tests, which don't write lockfiles.
+    BazelLockFileModule lockFileModule = runtime.getBlazeModule(BazelLockFileModule.class);
+    if (lockFileModule != null) {
+      lockFileModule.setHiddenLockfileCache(hiddenLockfileCache);
+    }
 
     if (builtinModules == null) {
       builtinModules = ModuleFileFunction.getBuiltinModules();
@@ -274,10 +279,6 @@ public class BazelRepositoryModule extends BlazeModule {
     filesystem = runtime.getFileSystem();
 
     credentialModule = Preconditions.checkNotNull(runtime.getBlazeModule(CredentialModule.class));
-  }
-
-  public HiddenLockfileCache getHiddenLockfileCache() {
-    return hiddenLockfileCache;
   }
 
   @Override

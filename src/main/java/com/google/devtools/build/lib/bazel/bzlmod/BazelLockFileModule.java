@@ -24,7 +24,6 @@ import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.Uninterruptibles;
-import com.google.devtools.build.lib.bazel.BazelRepositoryModule;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.LockfileMode;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
@@ -50,11 +49,17 @@ import java.util.function.Predicate;
 public class BazelLockFileModule extends BlazeModule {
 
   private CommandEnvironment env;
+  private HiddenLockfileCache hiddenLockfileCache;
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
   private static final ImmutableSet<LockfileMode> ENABLED_IN_MODES =
       Sets.immutableEnumSet(LockfileMode.UPDATE, LockfileMode.REFRESH, LockfileMode.ERROR);
+
+  /** Sets the cache of the hidden lockfile. Called once, when the workspace is initialized. */
+  public void setHiddenLockfileCache(HiddenLockfileCache hiddenLockfileCache) {
+    this.hiddenLockfileCache = hiddenLockfileCache;
+  }
 
   @Override
   public void beforeCommand(CommandEnvironment env) {
@@ -97,8 +102,6 @@ public class BazelLockFileModule extends BlazeModule {
       // has already been reported at this point.
       return;
     }
-    HiddenLockfileCache hiddenLockfileCache =
-        env.getRuntime().getBlazeModule(BazelRepositoryModule.class).getHiddenLockfileCache();
     BazelLockFileValue oldHiddenLockfile = hiddenLockfileCache.get();
 
     // All nodes corresponding to module extensions that have been evaluated in the current build
