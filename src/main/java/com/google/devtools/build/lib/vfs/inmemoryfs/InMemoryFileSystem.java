@@ -371,7 +371,12 @@ public class InMemoryFileSystem extends FileSystem {
 
   /** Helper method for stat and inodeStat: return the path's (no symlink-followed) stat. */
   private synchronized InodeOrErrno noFollowStatErrno(PathFragment path) {
-    return switch (getDirectoryErrno(path.getParentDirectory())) {
+    PathFragment parentDir = path.getParentDirectory();
+    if (parentDir == null) {
+      // The root of a drive on Windows, which is never a symlink.
+      return pathWalkErrno(path, OnEnoent.HALT);
+    }
+    return switch (getDirectoryErrno(parentDir)) {
       case Errno error -> error;
       case InMemoryContentInfo dirInfo ->
           directoryLookupErrno(dirInfo, baseNameOrWindowsDrive(path));
