@@ -66,6 +66,11 @@ public class SubprocessBuilder {
     defaultFactoryOverridden = true;
   }
 
+  /** Calls {@link SubprocessFactory#awaitStartInProgress} on the default factory. */
+  public static void awaitStartInProgress() throws InterruptedException {
+    defaultFactory.awaitStartInProgress();
+  }
+
   /**
    * Creates a new subprocess builder.
    *
