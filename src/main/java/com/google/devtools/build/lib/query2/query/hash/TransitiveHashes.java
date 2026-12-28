@@ -23,6 +23,7 @@ import com.google.devtools.build.lib.packages.BuildFileNotFoundException;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.skyframe.ErrorInfo;
 import com.google.devtools.build.skyframe.EvaluationResult;
@@ -328,9 +329,16 @@ public final class TransitiveHashes {
       out.writeInt(includeEdges ? 1 : 0);
       out.writeInt(graph.size());
       for (State<Label> state : graph) {
-        String label = state.key.getUnambiguousCanonicalForm();
+        // Hashing a dependency caches its canonical label. Use it when available.
+        // Leave displayName unset for roots whose name is only needed here.
+        String label =
+            state.displayName != null ? state.displayName : state.key.getUnambiguousCanonicalForm();
         out.writeInt(label.length());
-        out.writeBytes(label); // Bazel internal strings store one byte per character.
+        if (StringUnsafe.getCoder(label) == StringUnsafe.LATIN1) {
+          out.write(StringUnsafe.getInternalStringBytes(label));
+        } else {
+          out.writeBytes(label);
+        }
         byte[] direct = state.directHash;
         out.writeBoolean(direct != null);
         if (direct != null) {

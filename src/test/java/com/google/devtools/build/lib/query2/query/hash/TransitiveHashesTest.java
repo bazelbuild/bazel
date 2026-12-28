@@ -18,17 +18,27 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.skyframe.EvaluationResult;
+import com.google.devtools.build.skyframe.SkyValue;
+import java.io.DataInputStream;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
 @RunWith(JUnit4.class)
 public final class TransitiveHashesTest {
+
+  @Rule public final TemporaryFolder scratch = new TemporaryFolder();
 
   /** A mutable description of a graph: label -> (direct content, deps). */
   private final Map<String, String> content = new LinkedHashMap<>();
@@ -173,5 +183,47 @@ public final class TransitiveHashesTest {
       }
     }
     assertThat(hashes().get("n0")).isNotNull();
+  }
+
+  @Test
+  public void provenancePreservesCanonicalLabelBytesForMissingTargets() throws Exception {
+    Label root = Label.parseCanonicalUnchecked("//:root");
+    var hidden = RepositoryName.createUnvalidated("missing").toNonVisible(RepositoryName.MAIN);
+    var labels =
+        ImmutableList.of(
+            root,
+            Label.parseCanonicalUnchecked("@@repo+//p/q:dir/caf\u00c3\u00a9"),
+            Label.parseCanonicalUnchecked("//:raw-\u00ff"),
+            Label.parseCanonicalUnchecked("//:utf16-\u2603"),
+            Label.create(PackageIdentifier.create(hidden, root.getPackageFragment()), "missing"));
+    for (boolean edges : new boolean[] {false, true}) {
+      var output = scratch.newFile().toPath();
+      TransitiveHashes.compute(
+          labels,
+          keys -> EvaluationResult.<SkyValue>builder().build(),
+          unused -> {},
+          /* reportFailureImpact= */ false,
+          /* batchDirectRuleHashes= */ false,
+          output,
+          edges,
+          /* configurationDigest= */ null);
+      try (var in = new DataInputStream(Files.newInputStream(output))) {
+        assertThat(in.readInt()).isEqualTo(0x53444731); // SDG1
+        assertThat(in.readInt()).isEqualTo(edges ? 1 : 0);
+        assertThat(in.readInt()).isEqualTo(labels.size());
+        for (Label label : labels) {
+          String canonical = label.getUnambiguousCanonicalForm();
+          assertThat(in.readInt()).isEqualTo(canonical.length());
+          for (int i = 0; i < canonical.length(); i++) {
+            assertThat(in.readUnsignedByte()).isEqualTo(canonical.charAt(i) & 0xff);
+          }
+          assertThat(in.readBoolean()).isFalse(); // No direct hash.
+          if (edges) {
+            assertThat(in.readInt()).isEqualTo(0);
+          }
+        }
+        assertThat(in.read()).isEqualTo(-1);
+      }
+    }
   }
 }
