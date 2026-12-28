@@ -37,4 +37,6 @@ enum MissReason {
   // All scheduling hashes were exhausted due to bad hash responses. This is
   // only set by the client.
   MISS_REASON_SCHEDULING_HASHES_EXHAUSTED = 8;
+  // The reader needs transitive packages that the writer did not upload.
+  MISS_REASON_MISSING_TRANSITIVE_PACKAGES = 9;
 }

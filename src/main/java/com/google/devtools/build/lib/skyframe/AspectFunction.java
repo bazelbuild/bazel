@@ -260,7 +260,8 @@ final class AspectFunction implements SkyFunction {
 
     SkycacheReaderDepsProvider remoteCachingDependencies = cachingDependenciesSupplier.get();
     if (remoteCachingDependencies.mode().isRetrievalEnabled()) {
-      switch (retrieveRemoteSkyValue(key, env, remoteCachingDependencies)) {
+      switch (retrieveRemoteSkyValue(
+          key, env, remoteCachingDependencies, storeTransitivePackages)) {
         case SkyValueRetriever.Restart _ -> {
           return null;
         }

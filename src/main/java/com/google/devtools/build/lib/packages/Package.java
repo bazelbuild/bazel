@@ -36,6 +36,7 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.cmdline.StarlarkThreadContext;
 import com.google.devtools.build.lib.collect.CollectionUtils;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetsShouldBeInternedByEquality;
@@ -1689,6 +1690,31 @@ public class Package extends Packageoid {
       Builder succinctTargetNotFoundErrors(boolean succinctTargetNotFoundErrors);
 
       Metadata build();
+    }
+
+    RepositoryName getRepository() {
+      return packageIdentifier.getRepository();
+    }
+
+    // Store the package identifier inline to avoid a Skycache read for every package.
+    @AutoCodec.Instantiator
+    static Metadata deserialize(
+        RepositoryName repository,
+        String name,
+        RootedPath buildFilename,
+        RepositoryMapping repositoryMapping,
+        String associatedModuleName,
+        String associatedModuleVersion,
+        @Nullable ConfigSettingVisibilityPolicy configSettingVisibilityPolicy,
+        boolean succinctTargetNotFoundErrors) {
+      return of(
+          PackageIdentifier.create(repository, PathFragment.createAlreadyNormalized(name)),
+          buildFilename,
+          repositoryMapping,
+          associatedModuleName,
+          associatedModuleVersion,
+          configSettingVisibilityPolicy,
+          succinctTargetNotFoundErrors);
     }
 
     static Metadata of(

@@ -121,6 +121,12 @@ public final class SkyValueRetriever {
       stateToCleanUp.cleanupSerializationState();
     }
 
+    /** Rejects a retrieved value that did not pass the caller's validation. */
+    public synchronized void rejectRetrievedValue(NoCachedData miss) {
+      Preconditions.checkState(state instanceof RetrievedValue);
+      state = miss;
+    }
+
     public int getRestarts() {
       return restarts;
     }

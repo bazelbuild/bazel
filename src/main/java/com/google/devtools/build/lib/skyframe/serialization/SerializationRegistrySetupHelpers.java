@@ -40,6 +40,7 @@ import com.google.devtools.build.lib.analysis.configuredtargets.RuleConfiguredTa
 import com.google.devtools.build.lib.analysis.test.TestConfiguration;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.collect.nestedset.DeferredNestedSetCodec;
 import com.google.devtools.build.lib.packages.BazelStarlarkEnvironment;
 import com.google.devtools.build.lib.packages.PackageSpecification.PackageGroupContents;
@@ -173,7 +174,8 @@ public final class SerializationRegistrySetupHelpers {
             BuildConfigurationValue.class,
             InlineFileArtifactValue.class,
             AspectKeyCreator.AspectKey.class,
-            PackageGroupContents.class);
+            PackageGroupContents.class,
+            RepositoryMapping.class);
 
     private static final ImmutableList<ObjectCodec<?>> INSTANCE;
 

@@ -262,6 +262,7 @@ public abstract class Root implements Comparable<Root> {
   /** Serialization dependencies for {@link RootCodec}. */
   public static class RootCodecDependencies {
     private final ImmutableList<Root> likelyPopularRoots;
+    @Nullable private final Path relocationBase;
 
     /** Convenience constructor for an instance with no likely roots. */
     public RootCodecDependencies() {
@@ -286,6 +287,12 @@ public abstract class Root implements Comparable<Root> {
      * coming first.
      */
     public RootCodecDependencies(Iterable<Root> likelyPopularRoots) {
+      this(likelyPopularRoots, null);
+    }
+
+    /** Rebase paths under the relocation base onto the reader's corresponding directory. */
+    public RootCodecDependencies(Iterable<Root> likelyPopularRoots, @Nullable Path relocationBase) {
+      this.relocationBase = relocationBase;
       this.likelyPopularRoots = ImmutableList.copyOf(likelyPopularRoots);
       // max length 255; value at index i encoded as number i + 1; value 0 means "not one of these".
       Preconditions.checkArgument(this.likelyPopularRoots.size() < 256);
@@ -300,6 +307,9 @@ public abstract class Root implements Comparable<Root> {
   @SuppressWarnings("unused") // Used at run-time via classpath scanning + reflection.
   private static class RootCodec extends AsyncObjectCodec<Root> {
 
+    private static final int ABSOLUTE_ROOT = 0;
+    private static final int PATH_ROOT = 1;
+    private static final int RELOCATED_ROOT = 2;
     private static final DynamicCodec PATH_ROOT_CODEC = DynamicCodec.create(PathRoot.class);
     private static final DynamicCodec ABSOLUTE_ROOT_CODEC = DynamicCodec.create(AbsoluteRoot.class);
 
@@ -329,11 +339,17 @@ public abstract class Root implements Comparable<Root> {
       // Everything else.
       codedOut.write((byte) 0);
 
-      if (root instanceof PathRoot) {
-        codedOut.writeBoolNoTag(true);
+      if (root instanceof PathRoot pathRoot) {
+        var base = codecDeps.relocationBase;
+        if (base != null && pathRoot.path.startsWith(base)) {
+          codedOut.writeRawByte(RELOCATED_ROOT);
+          codedOut.writeStringNoTag(pathRoot.path.relativeTo(base).getPathString());
+          return;
+        }
+        codedOut.writeRawByte(PATH_ROOT);
         PATH_ROOT_CODEC.serialize(context, root, codedOut);
       } else if (root instanceof AbsoluteRoot) {
-        codedOut.writeBoolNoTag(false);
+        codedOut.writeRawByte(ABSOLUTE_ROOT);
         ABSOLUTE_ROOT_CODEC.serialize(context, root, codedOut);
       } else {
         throw new IllegalStateException("Unexpected Root: " + root);
@@ -351,9 +367,21 @@ public abstract class Root implements Comparable<Root> {
         return popularRoot;
       }
 
-      return (Root)
-          (codedIn.readBool() ? PATH_ROOT_CODEC : ABSOLUTE_ROOT_CODEC)
-              .deserializeAsync(context, codedIn);
+      return switch (codedIn.readRawByte()) {
+        case ABSOLUTE_ROOT -> (Root) ABSOLUTE_ROOT_CODEC.deserializeAsync(context, codedIn);
+        case PATH_ROOT -> (Root) PATH_ROOT_CODEC.deserializeAsync(context, codedIn);
+        case RELOCATED_ROOT -> {
+          var base = context.getDependency(RootCodecDependencies.class).relocationBase;
+          var path = PathFragment.create(codedIn.readStringRequireUtf8());
+          if (base == null || path.isAbsolute() || path.containsUplevelReferences()) {
+            throw new SerializationException("Cannot relocate " + path + " under " + base);
+          }
+          var root = Root.fromPath(base.getRelative(path));
+          context.registerInitialValue(root);
+          yield root;
+        }
+        default -> throw new SerializationException("Unknown root type");
+      };
     }
   }
 }
