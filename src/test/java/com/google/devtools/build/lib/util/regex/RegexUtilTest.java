@@ -17,6 +17,8 @@ import static com.google.common.truth.Truth.assertThat;
 
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import com.sun.management.ThreadMXBean;
+import java.lang.management.ManagementFactory;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import org.junit.Test;
@@ -79,6 +81,18 @@ public class RegexUtilTest {
             ".*]",
             ".*^?^\\Q",
             "foo|/coverage.dat",
+            "foo|",
+            "||",
+            "^foo$|.*b",
+            "foo|.*?bar",
+            ".*/test/.*|.*\\.dat",
+            ".*/test/.*|.*/coverage.dat|foobar",
+            "foo\\|bar",
+            "\\c|",
+            "foo[|]bar",
+            "(foo|foo)bar",
+            ".*(o|b)",
+            "foo\\Q|\\E",
             ".*^|.*a",
             "\\Q.",
             ".*.",
@@ -96,5 +110,26 @@ public class RegexUtilTest {
     Predicate<String> optimizedMatcher = RegexUtil.asOptimizedMatchingPredicate(originalPattern);
     assertThat(optimizedMatcher.test(haystack))
         .isEqualTo(originalPattern.matcher(haystack).matches());
+  }
+
+  @Test
+  public void alternativesWithLiterals_matchedWithoutRegexEngine() {
+    Predicate<String> matcher =
+        RegexUtil.asOptimizedMatchingPredicate(
+            Pattern.compile(".*/testlogs/.*|.*\\.dat|foo", Pattern.DOTALL));
+    String haystack = "bazel-out/k8-fastbuild/bin/pkg/lib.a";
+    var threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+    int iterations = 10_000;
+
+    boolean matched = matcher.test(haystack);
+    long allocatedBefore = threads.getCurrentThreadAllocatedBytes();
+    for (int i = 0; i < iterations; i++) {
+      matched |= matcher.test(haystack);
+    }
+    long allocated = threads.getCurrentThreadAllocatedBytes() - allocatedBefore;
+
+    assertThat(matched).isFalse();
+    // The regex engine allocates a Matcher for each string.
+    assertThat(allocated).isLessThan(iterations * 32L);
   }
 }
