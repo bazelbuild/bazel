@@ -29,6 +29,7 @@ import com.google.devtools.build.skyframe.EvaluationContext;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
+import com.google.devtools.build.skyframe.SkyValue;
 import java.util.HexFormat;
 import java.util.Map;
 import org.junit.Before;
@@ -256,11 +257,15 @@ public final class TransitiveHashesIntegrationTest extends BuildViewTestCase {
   }
 
   private DirectTargetHashFunction.Value directHash(SkyKey key) throws Exception {
+    return (DirectTargetHashFunction.Value) evaluate(key);
+  }
+
+  private SkyValue evaluate(SkyKey key) throws Exception {
     var context =
         EvaluationContext.newBuilder().setParallelism(1).setEventHandler(reporter).build();
     var result = getSkyframeExecutor().prepareAndGet(ImmutableSet.of(key), context);
     assertThat(result.getError(key)).isNull();
-    return (DirectTargetHashFunction.Value) result.get(key);
+    return result.get(key);
   }
 
   private static ImmutableList<String> changed(
@@ -270,6 +275,17 @@ public final class TransitiveHashesIntegrationTest extends BuildViewTestCase {
         .map(Label::toString)
         .sorted()
         .collect(ImmutableList.toImmutableList());
+  }
+
+  @Test
+  public void packageHashesMatchIndividualKeys() throws Exception {
+    var key = DirectTargetHashFunction.packageKey(PackageIdentifier.createInMainRepo("app"));
+    var batch = (DirectTargetHashFunction.PackageHashes) evaluate(key);
+    for (String name : ImmutableList.of("lib", "gen", "aspect_user", "unrelated")) {
+      var label = Label.parseCanonical("//app:" + name);
+      assertThat(batch.rules())
+          .containsEntry(name, directHash(DirectTargetHashFunction.key(label)));
+    }
   }
 
   @Test

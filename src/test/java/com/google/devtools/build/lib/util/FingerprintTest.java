@@ -79,7 +79,7 @@ public class FingerprintTest {
     for (int i = 0; i < allBytes.length; i++) {
       allBytes[i] = (byte) i;
     }
-    Fingerprint fingerprint = new Fingerprint();
+    var fingerprints = ImmutableList.of(new Fingerprint(), Fingerprint.forShortInputs());
     for (String input :
         ImmutableList.of(
             "",
@@ -97,14 +97,16 @@ public class FingerprintTest {
       protobuf.writeStringNoTag("suffix");
       protobuf.flush();
       byte[] expected = DigestHashFunction.SHA256.newMessageDigest().digest(bytes.toByteArray());
-      assertThat(
-              fingerprint
-                  .addInt(-123)
-                  .addString(input)
-                  .addBoolean(true)
-                  .addString("suffix")
-                  .digestAndReset())
-          .isEqualTo(expected);
+      for (Fingerprint fingerprint : fingerprints) {
+        assertThat(
+                fingerprint
+                    .addInt(-123)
+                    .addString(input)
+                    .addBoolean(true)
+                    .addString("suffix")
+                    .digestAndReset())
+            .isEqualTo(expected);
+      }
     }
   }
 

@@ -274,6 +274,7 @@ public final class DirectTargetHashFunction implements SkyFunction {
       return new PackageHashes(ImmutableMap.of());
     }
     var hashes = ImmutableMap.<String, Value>builder();
+    var fp = Fingerprint.forShortInputs();
     for (Target target : targets) {
       // Slash labels need a containing-package lookup. Toolchains use their individual hash keys.
       if (!(target instanceof Rule rule)
@@ -284,9 +285,8 @@ public final class DirectTargetHashFunction implements SkyFunction {
       }
       var deps = collectQueryDependencies(rule);
       deps.remove(rule.getLabel());
-      hashes.put(
-          rule.getName(),
-          new Value(fingerprintTarget(rule).digestAndReset(), ImmutableList.copyOf(deps)));
+      fingerprintTarget(rule, fp);
+      hashes.put(rule.getName(), new Value(fp.digestAndReset(), ImmutableList.copyOf(deps)));
     }
     return new PackageHashes(hashes.buildOrThrow());
   }
@@ -347,7 +347,8 @@ public final class DirectTargetHashFunction implements SkyFunction {
       }
     }
 
-    var fp = fingerprintTarget(target);
+    var fp = query ? Fingerprint.forShortInputs() : new Fingerprint();
+    fingerprintTarget(target, fp);
     for (var implementation : toolchainImplementationDigests.entrySet()) {
       fp.addString("<toolchain implementation>");
       fp.addString(implementation.getKey().getUnambiguousCanonicalForm());
@@ -370,8 +371,7 @@ public final class DirectTargetHashFunction implements SkyFunction {
         target instanceof Rule rule && rule.getRuleClass().equals("toolchain_type"));
   }
 
-  private Fingerprint fingerprintTarget(Target target) {
-    Fingerprint fp = new Fingerprint();
+  private void fingerprintTarget(Target target, Fingerprint fp) {
     fp.addString(target.getLabel().getUnambiguousCanonicalForm());
     fp.addString(target.getTargetKind());
     if (target instanceof Rule rule) {
@@ -387,7 +387,6 @@ public final class DirectTargetHashFunction implements SkyFunction {
     } else if (target instanceof PackageGroup packageGroup) {
       fp.addStrings(packageGroup.getContainedPackages(/* includeDoubleSlash= */ true));
     }
-    return fp;
   }
 
   /** Returns false while Skyframe evaluates the source directory's dependencies. */
