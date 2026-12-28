@@ -306,7 +306,8 @@ public class WorkerPoolImpl implements WorkerPool {
 
     private synchronized void returnWorker(WorkerKey key, Worker worker) {
       if (!factory.validateWorker(key, worker)) {
-        invalidateWorker(worker, true);
+        // A worker that exited says nothing about the size of the pool, only an evicted one does.
+        invalidateWorker(worker, worker.getStatus().isPendingEviction());
         return;
       }
 
