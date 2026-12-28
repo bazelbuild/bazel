@@ -350,7 +350,9 @@ public class FileSystemUtilsTest {
             TestUtils.createUniqueTmpDir(
                 OS.getCurrent() == OS.WINDOWS
                     ? new WindowsFileSystem(
-                        DigestHashFunction.SHA256, /* createSymbolicLinks= */ true)
+                        DigestHashFunction.SHA256,
+                        /* createSymbolicLinks= */ true,
+                        /* createDirectorySymbolicLinks= */ false)
                     : new UnixFileSystem(DigestHashFunction.SHA256, /* hashAttributeName= */ ""));
       };
     }

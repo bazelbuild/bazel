@@ -65,18 +65,17 @@ public final class WindowsPathOperations {
   public static String getLongPath(String path) throws IOException {
     String[] result = new String[] {null};
     String[] error = new String[] {null};
-    if (nativeGetLongPath(asLongPath(path), result, error)) {
+    if (nativeGetLongPath(addUncPrefixAndUseBackslashes(path), result, error)) {
       return removeUncPrefixAndUseSlashes(result[0]);
     } else {
       throw new IOException(error[0]);
     }
   }
 
-  /** Returns a Windows-style path suitable to pass to unicode WinAPI functions. */
-  static String asLongPath(String path) {
-    return !path.startsWith("\\\\?\\")
-        ? ("\\\\?\\" + path.replace('/', '\\'))
-        : path.replace('/', '\\');
+  /** Adds a UNC prefix to an absolute path and converts slashes to backslashes. */
+  static String addUncPrefixAndUseBackslashes(String path) {
+    path = path.replace('/', '\\');
+    return isDrivePrefix(path, 0) ? "\\\\?\\" + path : path;
   }
 
   private static boolean hasUncPrefix(String p) {
