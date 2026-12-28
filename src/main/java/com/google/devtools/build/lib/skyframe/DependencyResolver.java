@@ -275,6 +275,7 @@ public final class DependencyResolver {
   private ConfigConditions configConditions = null;
   private PlatformInfo platformInfo = null;
   @Nullable private ToolchainCollection<UnloadedToolchainContext> unloadedToolchainContexts = null;
+  @Nullable private StarlarkAttributeTransitionProvider starlarkExecTransition;
 
   public DependencyResolver(TargetAndConfiguration targetAndConfiguration) {
     this.targetAndConfiguration = Preconditions.checkNotNull(targetAndConfiguration);
@@ -283,6 +284,11 @@ public final class DependencyResolver {
   /** Return this target's {@link TargetAndConfiguration}. */
   TargetAndConfiguration getTargetAndConfiguration() {
     return targetAndConfiguration;
+  }
+
+  @Nullable
+  StarlarkAttributeTransitionProvider getStarlarkExecTransition() {
+    return starlarkExecTransition;
   }
 
   /**
@@ -393,7 +399,7 @@ public final class DependencyResolver {
                 getPrioritizedDetailedExitCode(causes)));
       }
 
-      Optional<StarlarkAttributeTransitionProvider> starlarkExecTransition =
+      Optional<StarlarkAttributeTransitionProvider> loadedExecTransition =
           StarlarkExecTransitionLoader.loadStarlarkExecTransition(
               targetAndConfiguration.getConfiguration() == null
                   ? null
@@ -402,9 +408,10 @@ public final class DependencyResolver {
               targetAndConfiguration.getConfiguration() == null
                   ? StarlarkBuildSettingsDetailsValue.EMPTY
                   : targetAndConfiguration.getConfiguration().starlarkFlagDetails());
-      if (starlarkExecTransition == null) {
+      if (loadedExecTransition == null) {
         return false;
       }
+      starlarkExecTransition = loadedExecTransition.orElse(null);
 
       LoadAspectsKey loadExecAspectsKey = null;
       if (configuredTargetKey.getConfigurationKey() != null
@@ -435,7 +442,7 @@ public final class DependencyResolver {
               /* aspects= */ ImmutableList.of(),
               loadExecAspectsKey,
               transitionCache,
-              starlarkExecTransition.orElse(null),
+              starlarkExecTransition,
               env,
               listener,
               /* baseTargetPrerequisitesSupplier= */ null,
@@ -502,6 +509,9 @@ public final class DependencyResolver {
                   targetAndConfiguration,
                   configuredTargetKey,
                   unloadedToolchainContextsInputs,
+                  ((ConfiguredRuleClassProvider) ruleClassProvider)
+                      .getFragmentRegistry()
+                      .getUniversalFragments(),
                   state.transitiveState,
                   (DependencyContextProducer.ResultSink) state));
     }
