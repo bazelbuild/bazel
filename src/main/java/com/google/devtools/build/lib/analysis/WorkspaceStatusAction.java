@@ -223,13 +223,21 @@ public abstract class WorkspaceStatusAction extends AbstractAction {
             .build());
   }
 
-  /** Converter for {@code --embed_label} which rejects strings that span multiple lines. */
+  /**
+   * Converter for {@code --embed_label} which rejects strings containing line breaks or ASCII
+   * control characters.
+   */
   public static final class OneLineStringConverter extends Converter.Contextless<String> {
+    private static final CharMatcher ASCII_CONTROL =
+        CharMatcher.inRange('\0', '\u001f').or(CharMatcher.is('\u007f'));
 
     @Override
     public String convert(String input) throws OptionsParsingException {
-      if (input.contains("\n")) {
+      if (input.contains("\n") || input.contains("\r")) {
         throw new OptionsParsingException("Value must not contain multiple lines");
+      }
+      if (ASCII_CONTROL.matchesAnyOf(input)) {
+        throw new OptionsParsingException("Value must not contain control characters");
       }
       return input;
     }
