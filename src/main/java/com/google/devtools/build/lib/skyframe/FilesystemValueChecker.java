@@ -300,16 +300,14 @@ public class FilesystemValueChecker {
     return dirtyKeys;
   }
 
-  @SuppressWarnings("unchecked")
   private Collection<List<Map.Entry<SkyKey, ActionExecutionValue>>> batchActionKeysIntoShards(
       int numShards, Map<SkyKey, SkyValue> valuesMap) {
-    return (Collection)
-        valuesMap.entrySet().stream()
-            .parallel()
-            .filter(e -> ACTION_FILTER.apply(e.getKey()))
-            .map(e -> (Map.Entry<?, ?>) e)
-            .collect(groupingByConcurrent(k -> ThreadLocalRandom.current().nextInt(numShards)))
-            .values();
+    // Iterating getValues().entrySet() allocates a map entry even for keys the filter skips.
+    return valuesMap.keySet().parallelStream()
+        .filter(ACTION_FILTER)
+        .map(key -> Maps.immutableEntry(key, (ActionExecutionValue) valuesMap.get(key)))
+        .collect(groupingByConcurrent(k -> ThreadLocalRandom.current().nextInt(numShards)))
+        .values();
   }
 
   private Runnable batchStatJob(
