@@ -43,6 +43,7 @@ java_library(
         "//third_party/java/guava:collect",
         "//third_party/java/guava:concurrent",
         "//third_party/java/guava:io",
+        "//third_party/java/guava:net",
         "//third_party/java/jsr305_annotations",
         "//third_party/java/netty4:common",
         "//third_party/java/protobuf:protobuf_lite",

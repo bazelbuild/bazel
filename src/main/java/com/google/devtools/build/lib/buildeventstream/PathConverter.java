@@ -14,7 +14,9 @@
 package com.google.devtools.build.lib.buildeventstream;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.CharMatcher;
 import com.google.common.base.Preconditions;
+import com.google.common.net.PercentEscaper;
 import com.google.devtools.build.lib.vfs.Path;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -37,6 +39,11 @@ public interface PathConverter {
   /** A {@link PathConverter} that returns a path formatted as a URI with a {@code file} scheme. */
   // TODO(ulfjack): Make this a static final field.
   final class FileUriPathConverter implements PathConverter {
+
+    // RFC 3986 path characters that java.net.URI leaves unescaped.
+    private static final PercentEscaper ASCII_PATH_ESCAPER =
+        new PercentEscaper("/-._~!$&'()*+,;=:@", false);
+
     @Override
     public String apply(Path path) {
       Preconditions.checkNotNull(path);
@@ -55,10 +62,12 @@ public interface PathConverter {
      */
     @VisibleForTesting
     static String pathToUriString(String path) {
-      if (!path.startsWith("/")) {
-        // On Windows URI's need to start with a '/'. i.e. C:\Foo\Bar would be file:///C:/Foo/Bar
-        path = "/" + path;
+      // The URI path needs a leading slash even before a Windows drive letter.
+      boolean hasLeadingSlash = path.startsWith("/");
+      if (CharMatcher.ascii().matchesAllOf(path)) {
+        return (hasLeadingSlash ? "file://" : "file:///") + ASCII_PATH_ESCAPER.escape(path);
       }
+      // URI.toString() leaves some non-ASCII characters, such as é, unescaped.
       try {
         return new URI(
                 "file",
@@ -67,7 +76,7 @@ public interface PathConverter {
                 // We need this for backwards compatibility reasons as some consumers of the BEP are
                 // broken.
                 "",
-                path,
+                hasLeadingSlash ? path : "/" + path,
                 null,
                 null)
             .toString();
