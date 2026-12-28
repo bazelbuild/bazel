@@ -267,10 +267,14 @@ public final class LocalRepoContentsCache {
       // Yield between input hashes so commands in other servers can acquire the shared lock
       // without waiting for the entire cache scan. If the lock is busy, abort GC as before.
       try (var lock = FileSystemLock.tryGet(path.getRelative(LOCK_PATH), LockMode.EXCLUSIVE)) {
+        Path hashDir = path.getChild(dirent.getName());
+        if (!hashDir.isDirectory(Symlinks.NOFOLLOW)) {
+          continue;
+        }
         // Sort all recorded input files by descending mtime, so that deduplication keeps around the
         // most recent entry.
         var recordedInputsFiles =
-            path.getChild(dirent.getName()).getDirectoryEntries().stream()
+            hashDir.getDirectoryEntries().stream()
                 .filter(file -> file.getBaseName().endsWith(RECORDED_INPUTS_SUFFIX))
                 .sorted(comparingLong(LocalRepoContentsCache::getLastModifiedTimeOrZero).reversed())
                 .collect(toImmutableList());
@@ -292,6 +296,9 @@ public final class LocalRepoContentsCache {
             // Use a UUID to avoid clashes.
             repoDir.renameTo(trashDir.getChild(UUID.randomUUID().toString()));
           }
+        }
+        if (hashDir.getDirectoryEntries().isEmpty()) {
+          hashDir.delete();
         }
       }
     }

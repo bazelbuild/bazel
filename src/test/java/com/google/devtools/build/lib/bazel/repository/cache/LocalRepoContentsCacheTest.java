@@ -88,10 +88,51 @@ public final class LocalRepoContentsCacheTest {
 
     assertThat(sharedLocksAcquired.get()).isEqualTo(2);
     for (String hash : new String[] {"first", "second"}) {
-      assertThat(cachePath.getRelative(hash).getDirectoryEntries()).isEmpty();
+      assertThat(cachePath.getRelative(hash).exists()).isFalse();
     }
     assertThat(cachePath.getRelative(LocalRepoContentsCache.TRASH_PATH).getDirectoryEntries())
         .isEmpty();
+  }
+
+  @Test
+  public void gc_removesEmptyHashDirectories() throws Exception {
+    var fs = new JavaIoFileSystem(DigestHashFunction.SHA256);
+    Path cacheDir = TestUtils.createUniqueTmpDir(fs);
+
+    Path preexistingEmpty = cacheDir.getChild("already_empty");
+    preexistingEmpty.createDirectory();
+
+    Path expiredOnly = cacheDir.getChild("expired_only");
+    expiredOnly.getChild("old_repo").createDirectoryAndParents();
+    Path expiredInputs = expiredOnly.getChild("old_repo.recorded_inputs");
+    FileSystemUtils.writeContentAsLatin1(expiredInputs, "expired");
+    expiredInputs.setLastModifiedTimeNanos(1);
+
+    Path partiallyExpired = cacheDir.getChild("partially_expired");
+    partiallyExpired.getChild("stale_repo").createDirectoryAndParents();
+    Path staleInputs = partiallyExpired.getChild("stale_repo.recorded_inputs");
+    FileSystemUtils.writeContentAsLatin1(staleInputs, "stale");
+    staleInputs.setLastModifiedTimeNanos(1);
+    partiallyExpired.getChild("fresh_repo").createDirectoryAndParents();
+    Path freshInputs = partiallyExpired.getChild("fresh_repo.recorded_inputs");
+    FileSystemUtils.writeContentAsLatin1(freshInputs, "fresh");
+
+    Path unexpectedFileDir = cacheDir.getChild("unexpected_file");
+    unexpectedFileDir.createDirectory();
+    FileSystemUtils.writeContentAsLatin1(unexpectedFileDir.getChild("stray"), "keep");
+
+    var cache = new LocalRepoContentsCache();
+    cache.setPath(cacheDir);
+
+    cache.createGcIdleTask(Duration.ofDays(1), Duration.ZERO).run();
+
+    assertThat(preexistingEmpty.exists()).isFalse();
+    assertThat(expiredOnly.exists()).isFalse();
+    assertThat(partiallyExpired.exists()).isTrue();
+    assertThat(partiallyExpired.getChild("stale_repo").exists()).isFalse();
+    assertThat(partiallyExpired.getChild("fresh_repo").exists()).isTrue();
+    assertThat(unexpectedFileDir.exists()).isTrue();
+    assertThat(unexpectedFileDir.getChild("stray").exists()).isTrue();
   }
 
   @Test
