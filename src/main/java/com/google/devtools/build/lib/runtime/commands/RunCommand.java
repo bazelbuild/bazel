@@ -31,7 +31,11 @@ import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactPathResolver;
 import com.google.devtools.build.lib.actions.ExecException;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.FileStateType;
+import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.PathMapper;
+import com.google.devtools.build.lib.actions.RunfilesTree;
 import com.google.devtools.build.lib.actions.StaticInputMetadataProvider;
 import com.google.devtools.build.lib.analysis.AliasProvider;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
@@ -88,10 +92,12 @@ import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.EnvVar;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.InterruptedFailureDetails;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.OptionsUtils;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.skyframe.MemoizingEvaluator;
 import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
 import com.google.devtools.common.options.OptionEffectTag;
@@ -102,6 +108,7 @@ import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -1039,12 +1046,10 @@ public class RunCommand implements BlazeCommand {
           e);
     }
 
+    RunfilesTree runfilesTree = runfilesSupport.getRunfilesTree();
     try {
-      // The metadata of the runfiles isn't readily available here, so the type of each symlink
-      // target is left for the file system to determine.
       runfilesTreeUpdater.updateRunfiles(
-          ImmutableList.of(runfilesSupport.getRunfilesTree()),
-          StaticInputMetadataProvider.empty());
+          ImmutableList.of(runfilesTree), getSourceDirectoryMetadata(env, runfilesTree));
     } catch (ExecException | IOException e) {
       throw new RunfilesException(
           "Failed to create runfiles symlinks: " + e.getMessage(),
@@ -1052,6 +1057,30 @@ public class RunCommand implements BlazeCommand {
           e);
     }
     return workingDir;
+  }
+
+  /**
+   * Returns the metadata of the source directories in a runfiles tree that this command creates.
+   *
+   * <p>They exist by now, so new links to them get the right type without it. But only links that
+   * are known to lead to a directory are checked for the wrong type, which an earlier Bazel version
+   * may have given them. Only Windows has different types of links.
+   */
+  private static InputMetadataProvider getSourceDirectoryMetadata(
+      CommandEnvironment env, RunfilesTree runfilesTree) throws InterruptedException {
+    if (OS.getCurrent() != OS.WINDOWS || runfilesTree.isBuildRunfileLinks()) {
+      return StaticInputMetadataProvider.empty();
+    }
+    MemoizingEvaluator evaluator = env.getSkyframeExecutor().getEvaluator();
+    var sourceDirectories = new HashMap<Artifact, FileArtifactValue>();
+    for (Artifact artifact : runfilesTree.getArtifacts().toList()) {
+      if (artifact.isSourceArtifact()
+          && evaluator.getExistingValue(artifact) instanceof FileArtifactValue metadata
+          && metadata.getType() == FileStateType.DIRECTORY) {
+        sourceDirectories.put(artifact, metadata);
+      }
+    }
+    return new StaticInputMetadataProvider(sourceDirectories);
   }
 
   private static void writeScript(

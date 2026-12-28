@@ -368,7 +368,8 @@ public class FileSystemUtils {
    *
    * <p>The {@code type} argument denotes the file type of the target, if known. Some filesystems
    * require this information to correctly create a symlink. This argument may be ignored if the
-   * target can be observed to exist and is of a different type.
+   * target can be observed to exist and is of a different type. On Windows, an existing link to a
+   * directory is replaced if it can't be used as one.
    *
    * @throws NotASymlinkException if the path already exists and is not a symbolic link
    * @throws IOException if creating the symbolic link or its ancestor directories failed for any
@@ -382,11 +383,11 @@ public class FileSystemUtils {
     boolean parentKnownToExist = false;
     try {
       // This will throw if the path already exists and is not a symbolic link.
-      if (link.readSymbolicLink().equals(target)) {
+      if (link.readSymbolicLink().equals(target) && !isUnusableDirectoryLink(link, type)) {
         // Nothing to do.
         return;
       }
-      // The symlink exists, but points elsewhere.
+      // The symlink exists, but points elsewhere or has the wrong type.
       link.delete();
       parentKnownToExist = true;
     } catch (FileNotFoundException e) {
@@ -396,6 +397,19 @@ public class FileSystemUtils {
       link.getParentDirectory().createDirectoryAndParents();
     }
     link.createSymbolicLink(target, type);
+  }
+
+  /**
+   * Returns whether a link to a directory doesn't lead to one.
+   *
+   * <p>On Windows, a symlink to a file stays unusable if its target turns out to be a directory. It
+   * can't be told apart from a junction whose target is missing, which is replaced as well.
+   */
+  private static boolean isUnusableDirectoryLink(Path link, SymlinkTargetType type)
+      throws IOException {
+    return type == SymlinkTargetType.DIRECTORY
+        && OS.getCurrent() == OS.WINDOWS
+        && !link.isDirectory();
   }
 
   public static ByteSource asByteSource(final Path path) {

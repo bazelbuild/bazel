@@ -39,6 +39,7 @@ import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.vfs.Path;
 import javax.annotation.Nullable;
 
 /**
@@ -257,6 +258,15 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
     fp.addBoolean(repoMappingManifest != null);
     if (repoMappingManifest != null) {
       fp.addPath(repoMappingManifest.getExecPath());
+    }
+    if (areRunfilesInputs()) {
+      // Earlier Bazel versions made file symlinks to directories that weren't on disk yet. Such
+      // links are only replaced if this action runs again after an update. Without native symlinks
+      // there are none, and running it again would copy all runfiles.
+      Path outputPath = outputManifest.getPath();
+      if (outputPath.getFileSystem().supportsSymbolicLinksNatively(outputPath.asFragment())) {
+        fp.addString("junctions to directories");
+      }
     }
   }
 
