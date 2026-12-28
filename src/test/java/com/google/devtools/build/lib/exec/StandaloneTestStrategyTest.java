@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.exec;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
@@ -71,6 +72,7 @@ import com.google.devtools.build.lib.runtime.TestSummaryOptions;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Spawn.Code;
+import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.FileSystem;
@@ -1263,9 +1265,194 @@ public final class StandaloneTestStrategyTest extends BuildViewTestCase {
     verify(outputMetadataStore, atLeastOnce()).resetOutputs(any());
   }
 
+  /**
+   * Runs a passing test with coverage and split post-processing and returns the mnemonics of its
+   * spawns.
+   *
+   * @param coverageFromTest what the test itself writes to the coverage file, or null
+   */
+  private List<String> runPassingTestWithSplitCoverage(
+      TestRunnerAction testRunnerAction, @Nullable String coverageFromTest) throws Exception {
+    Path coverageData = testRunnerAction.getCoverageData().getPath();
+    List<String> mnemonics = new ArrayList<>();
+    when(spawnStrategy.exec(any(), any()))
+        .thenAnswer(
+            invocation -> {
+              Spawn spawn = invocation.getArgument(0);
+              mnemonics.add(spawn.getMnemonic());
+              if (spawn.getMnemonic().equals(TestRunnerAction.MNEMONIC)
+                  && coverageFromTest != null) {
+                FileSystemUtils.writeContentAsLatin1(coverageData, coverageFromTest);
+              } else if (spawn
+                  .getMnemonic()
+                  .equals(TestRunnerAction.TEST_COVERAGE_POST_PROCESSING_MNEMONIC)) {
+                FileSystemUtils.writeContentAsLatin1(coverageData, "merged");
+              }
+              return ImmutableList.of(PASSED_TEST_SPAWN);
+            });
+    OutputMetadataStore outputMetadataStore = org.mockito.Mockito.mock(OutputMetadataStore.class);
+    when(outputMetadataStore.getTreeArtifactValue(any())).thenReturn(TreeArtifactValue.empty());
+    TestedStandaloneTestStrategy strategy =
+        new TestedStandaloneTestStrategy(
+            Options.getDefaults(ExecutionOptions.class),
+            Options.getDefaults(TestSummaryOptions.class),
+            outputBase);
+
+    execute(
+        testRunnerAction,
+        new FakeActionExecutionContext(
+            createTempOutErr(outputBase),
+            toContextRegistry(spawnStrategy, fileSystem, directories),
+            inputMetadataFor(testRunnerAction),
+            outputMetadataStore),
+        strategy);
+
+    assertThat(strategy.postedResult.getData().getStatus()).isEqualTo(BlazeTestStatus.PASSED);
+    return mnemonics;
+  }
+
+  private void writeCoverageTest() throws Exception {
+    scratch.file("standalone/coverage_test.sh", "mocked");
+    scratch.file(
+        "standalone/BUILD",
+        """
+        load('//test_defs:foo_test.bzl', 'foo_test')
+        foo_test(
+            name = "coverage_test",
+            srcs = ["coverage_test.sh"],
+        )
+        """);
+  }
+
+  private enum NothingToPostProcess {
+    NO_VARIABLES,
+    EMPTY_MERGER("--test_env=LCOV_MERGER="),
+    LLVM_WITHOUT_COLLECTOR("--test_env=GENERATE_LLVM_LCOV=1"),
+    COLLECTOR_WITHOUT_LLVM("--test_env=CC_CODE_COVERAGE_SCRIPT=collector");
+
+    private final ImmutableList<String> options;
+
+    NothingToPostProcess(String... options) {
+      this.options = ImmutableList.copyOf(options);
+    }
+  }
+
+  @Test
+  public void splitCoverage_nothingToPostProcess_createsEmptyFileWithoutSpawn(
+      @TestParameter NothingToPostProcess testCase) throws Exception {
+    useConfiguration(
+        ImmutableList.<String>builder()
+            .add("--collect_code_coverage", "--experimental_split_coverage_postprocessing")
+            .addAll(testCase.options)
+            .build()
+            .toArray(new String[0]));
+    writeCoverageTest();
+    TestRunnerAction testRunnerAction = getTestAction("//standalone:coverage_test");
+
+    List<String> mnemonics =
+        runPassingTestWithSplitCoverage(testRunnerAction, /* coverageFromTest= */ null);
+
+    assertThat(mnemonics).contains(TestRunnerAction.MNEMONIC);
+    assertThat(mnemonics).doesNotContain(TestRunnerAction.TEST_COVERAGE_POST_PROCESSING_MNEMONIC);
+    assertThat(testRunnerAction.getCoverageData().getPath().getFileSize()).isEqualTo(0);
+  }
+
+  @Test
+  public void splitCoverage_nothingToPostProcess_keepsFileWrittenByTest() throws Exception {
+    useConfiguration("--collect_code_coverage", "--experimental_split_coverage_postprocessing");
+    writeCoverageTest();
+    TestRunnerAction testRunnerAction = getTestAction("//standalone:coverage_test");
+
+    List<String> mnemonics =
+        runPassingTestWithSplitCoverage(testRunnerAction, /* coverageFromTest= */ "from test");
+
+    assertThat(mnemonics).doesNotContain(TestRunnerAction.TEST_COVERAGE_POST_PROCESSING_MNEMONIC);
+    assertThat(
+            FileSystemUtils.readContent(testRunnerAction.getCoverageData().getPath(), ISO_8859_1))
+        .isEqualTo("from test");
+  }
+
+  private enum VariablesFromTestEnv {
+    MERGER("--test_env=LCOV_MERGER=merger"),
+    LLVM_COLLECTOR(
+        "--test_env=GENERATE_LLVM_LCOV=1", "--test_env=CC_CODE_COVERAGE_SCRIPT=collector");
+
+    private final ImmutableList<String> options;
+
+    VariablesFromTestEnv(String... options) {
+      this.options = ImmutableList.copyOf(options);
+    }
+  }
+
+  @Test
+  public void splitCoverage_variablesFromTestEnv_runsPostProcessing(
+      @TestParameter VariablesFromTestEnv testCase) throws Exception {
+    useConfiguration(
+        ImmutableList.<String>builder()
+            .add("--collect_code_coverage", "--experimental_split_coverage_postprocessing")
+            .addAll(testCase.options)
+            .build()
+            .toArray(new String[0]));
+    writeCoverageTest();
+    TestRunnerAction testRunnerAction = getTestAction("//standalone:coverage_test");
+
+    List<String> mnemonics =
+        runPassingTestWithSplitCoverage(testRunnerAction, /* coverageFromTest= */ null);
+
+    assertThat(mnemonics).contains(TestRunnerAction.TEST_COVERAGE_POST_PROCESSING_MNEMONIC);
+    assertThat(
+            FileSystemUtils.readContent(testRunnerAction.getCoverageData().getPath(), ISO_8859_1))
+        .isEqualTo("merged");
+  }
+
+  @Test
+  public void splitCoverage_ruleWithMerger_runsPostProcessing() throws Exception {
+    useConfiguration("--collect_code_coverage", "--experimental_split_coverage_postprocessing");
+    scratch.file(
+        "standalone/merger_test.bzl",
+        """
+        def _impl(ctx):
+            executable = ctx.actions.declare_file(ctx.label.name)
+            ctx.actions.write(executable, "", is_executable = True)
+            return DefaultInfo(executable = executable)
+
+        merger_test = rule(
+            implementation = _impl,
+            test = True,
+            attrs = {
+                "_lcov_merger": attr.label(
+                    default = ":merger.sh",
+                    allow_single_file = True,
+                    cfg = "exec",
+                ),
+            },
+        )
+        """);
+    scratch.file("standalone/merger.sh", "mocked");
+    scratch.file(
+        "standalone/BUILD",
+        """
+        load(":merger_test.bzl", "merger_test")
+        merger_test(name = "coverage_test")
+        """);
+    TestRunnerAction testRunnerAction = getTestAction("//standalone:coverage_test");
+
+    List<String> mnemonics =
+        runPassingTestWithSplitCoverage(testRunnerAction, /* coverageFromTest= */ null);
+
+    assertThat(mnemonics).contains(TestRunnerAction.TEST_COVERAGE_POST_PROCESSING_MNEMONIC);
+    assertThat(
+            FileSystemUtils.readContent(testRunnerAction.getCoverageData().getPath(), ISO_8859_1))
+        .isEqualTo("merged");
+  }
+
   @Test
   public void testSkipCoverageOnFailure() throws Exception {
-    useConfiguration("--collect_code_coverage", "--experimental_split_coverage_postprocessing");
+    // With a merger, only the failure of the test is a reason to skip the post-processing.
+    useConfiguration(
+        "--collect_code_coverage",
+        "--experimental_split_coverage_postprocessing",
+        "--test_env=LCOV_MERGER=merger");
     scratch.file("standalone/fail_coverage.sh", "mocked");
     scratch.file(
         "standalone/BUILD",

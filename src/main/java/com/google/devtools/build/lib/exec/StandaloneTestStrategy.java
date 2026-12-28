@@ -504,6 +504,20 @@ public class StandaloneTestStrategy extends TestStrategy {
         derivedSpawnMnemonic(action, TestRunnerAction.TEST_XML_GENERATION_MNEMONIC));
   }
 
+  /**
+   * Returns whether the coverage post-processing of a test has anything to do. If not, all that
+   * collect_coverage.sh would do is create an empty coverage file.
+   *
+   * <p>This must match the conditions in collect_coverage.sh. It checks the environment rather than
+   * the attributes of the test rule since the variables can also come from the env of the test or
+   * from --test_env.
+   */
+  private static boolean needsCoveragePostProcessing(ImmutableMap<String, String> testEnv) {
+    return !testEnv.getOrDefault("LCOV_MERGER", "").isEmpty()
+        || (!testEnv.getOrDefault("GENERATE_LLVM_LCOV", "").isEmpty()
+            && !testEnv.getOrDefault("CC_CODE_COVERAGE_SCRIPT", "").isEmpty());
+  }
+
   private static Spawn createCoveragePostProcessingSpawn(
       ActionExecutionContext actionExecutionContext,
       TestRunnerAction action,
@@ -790,7 +804,8 @@ public class StandaloneTestStrategy extends TestStrategy {
         .setHasCoverage(testAction.isCoverageMode());
 
     if (testAction.isCoverageMode() && testAction.getSplitCoveragePostProcessing()) {
-      if (testResultDataBuilder.getTestPassed()) {
+      if (testResultDataBuilder.getTestPassed()
+          && needsCoveragePostProcessing(spawn.getEnvironment())) {
         if (testAction.getCoverageDirectoryTreeArtifact() == null) {
           // Otherwise we'll get a NPE https://github.com/bazelbuild/bazel/issues/13185
           TestExecException e =
