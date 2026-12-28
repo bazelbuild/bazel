@@ -14,6 +14,8 @@
 
 package com.google.devtools.build.lib.query2.query.output;
 
+import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
+
 import com.google.common.base.Preconditions;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.hash.HashFunction;
@@ -26,16 +28,21 @@ import com.google.devtools.build.lib.packages.AttributeFormatter;
 import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.BuildType.SelectorList;
 import com.google.devtools.build.lib.packages.LabelPrinter;
+import com.google.devtools.build.lib.packages.ProtoUtils;
 import com.google.devtools.build.lib.packages.RawAttributeMapper;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.RuleClass;
+import com.google.devtools.build.lib.packages.Type;
 import com.google.devtools.build.lib.query2.proto.proto2api.Build;
+import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.protobuf.CodedOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.Map;
+import javax.annotation.Nullable;
 
 /**
  * Contains the logic for condensing the various properties of rules that contribute to their
@@ -94,10 +101,12 @@ public final class SyntheticAttributeHashCalculator {
           includeAttributeSourceAspects,
           includeStarlarkRuleEnv,
           canonicalizeLabelSelects,
-          output.codedOut);
+          output);
       String hash = output.finish();
       completed = true;
       return hash;
+    } catch (IOException e) {
+      throw new IllegalStateException("Unexpected IO failure writing to digest stream", e);
     } finally {
       if (!completed && output == cachedOutput) {
         // The encoder may still contain bytes from the failed hash.
@@ -114,15 +123,13 @@ public final class SyntheticAttributeHashCalculator {
       boolean includeAttributeSourceAspects,
       boolean includeStarlarkRuleEnv,
       boolean canonicalizeLabelSelects,
-      CodedOutputStream codedOut) {
+      HashOutput output)
+      throws IOException {
+    CodedOutputStream codedOut = output.codedOut;
     RuleClass ruleClass = rule.getRuleClassObject();
     if (ruleClass.isStarlark() && includeStarlarkRuleEnv) {
-      try {
-        codedOut.writeByteArrayNoTag(
-            Preconditions.checkNotNull(ruleClass.getRuleDefinitionEnvironmentDigest(), rule));
-      } catch (IOException e) {
-        throw new IllegalStateException("Unexpected IO failure writing to digest stream", e);
-      }
+      codedOut.writeByteArrayNoTag(
+          Preconditions.checkNotNull(ruleClass.getRuleDefinitionEnvironmentDigest(), rule));
     }
 
     RawAttributeMapper rawAttributeMapper = RawAttributeMapper.of(rule);
@@ -162,8 +169,18 @@ public final class SyntheticAttributeHashCalculator {
         }
       }
 
+      boolean select = valueToHash instanceof SelectorList<?>;
+      boolean sortConditions =
+          canonicalizeLabelSelects && attrName.equals(RuleClass.CONFIG_SETTING_DEPS_ATTRIBUTE);
       Build.Attribute attrPb;
-      if (valueToHash instanceof SelectorList<?> || !serializedAttributes.containsKey(attr)) {
+      if (select || !serializedAttributes.containsKey(attr)) {
+        if (canonicalizeLabelSelects
+            && !select
+            && !sortConditions
+            && !includeAttributeSourceAspects
+            && output.writeStringAttribute(attr, valueToHash)) {
+          continue;
+        }
         // We didn't already serialize the attribute or it's a SelectorList. Latter may
         // have been flattened while we want the full representation, so we start from scratch.
         attrPb =
@@ -179,13 +196,13 @@ public final class SyntheticAttributeHashCalculator {
         attrPb = serializedAttributes.get(attr);
       }
 
-      if (canonicalizeLabelSelects && attrName.equals(RuleClass.CONFIG_SETTING_DEPS_ATTRIBUTE)) {
+      if (sortConditions) {
         // Bazel synthesizes this private membership list from condition keys in traversal order.
         var labels = new ArrayList<>(attrPb.getStringListValueList());
         labels.sort(Comparator.naturalOrder());
         attrPb = attrPb.toBuilder().clearStringListValue().addAllStringListValue(labels).build();
       } else if (canonicalizeLabelSelects
-          && valueToHash instanceof SelectorList<?>
+          && select
           && (attr.getType() == BuildType.LABEL || attr.getType() == BuildType.LABEL_LIST)) {
         // Bazel resolves these arms by condition and specialization. Keep the order of
         // concatenated selects and each arm's value, and leave user-dictionary order intact.
@@ -197,40 +214,25 @@ public final class SyntheticAttributeHashCalculator {
         }
         attrPb = builder.build();
       }
-      try {
-        attrPb.writeTo(codedOut);
-      } catch (IOException e) {
-        throw new IllegalStateException("Unexpected IO failure writing to digest stream", e);
-      }
+      attrPb.writeTo(codedOut);
     }
 
-    try {
-      // Rules can be considered changed when the containing package goes in/out of error.
-      codedOut.writeBoolNoTag(rule.getPackageoid().containsErrors());
-    } catch (IOException e) {
-      throw new IllegalStateException("Unexpected IO failure writing to digest stream", e);
-    }
+    // Rules can be considered changed when the containing package goes in/out of error.
+    codedOut.writeBoolNoTag(rule.getPackageoid().containsErrors());
 
-    try {
-      // Include a summary of any package-wide data that applies to this target (e.g. custom make
-      // variables aka `vardef`).
-      codedOut.writeStringNoTag((String) extraDataForAttrHash);
-    } catch (IOException e) {
-      throw new IllegalStateException("Unexpected IO failure writing to digest stream", e);
-    }
+    // Include a summary of any package-wide data that applies to this target (e.g. custom make
+    // variables aka `vardef`).
+    codedOut.writeStringNoTag((String) extraDataForAttrHash);
 
     Label transitiveVisibility = rule.getTransitiveVisibility();
-    try {
-      codedOut.writeBoolNoTag(transitiveVisibility != null);
-      if (transitiveVisibility != null) {
-        codedOut.writeStringNoTag(transitiveVisibility.getCanonicalForm());
-      }
-    } catch (IOException e) {
-      throw new IllegalStateException("Unexpected IO failure writing to digest stream", e);
+    codedOut.writeBoolNoTag(transitiveVisibility != null);
+    if (transitiveVisibility != null) {
+      codedOut.writeStringNoTag(transitiveVisibility.getCanonicalForm());
     }
   }
 
   private static final class HashOutput extends OutputStream {
+    private final byte[] labelBuffer = new byte[256];
     private final CodedOutputStream codedOut = CodedOutputStream.newInstance(this);
     private Hasher hasher;
     private boolean inUse;
@@ -240,18 +242,92 @@ public final class SyntheticAttributeHashCalculator {
       hasher = hashFunction.newHasher();
     }
 
-    String finish() {
-      try {
-        codedOut.flush();
-      } catch (IOException e) {
-        throw new IllegalStateException("Unexpected flush failure", e);
-      }
+    String finish() throws IOException {
+      codedOut.flush();
       return BaseEncoding.base64().encode(hasher.hash().asBytes());
     }
 
     void clear() {
       hasher = null;
       inUse = false;
+    }
+
+    /**
+     * Writes simple attributes in Build.Attribute.writeTo order, including the presence of
+     * explicitly_specified and nodep even when false. Returns false before writing for other types.
+     */
+    private boolean writeStringAttribute(Attribute attr, @Nullable Object value)
+        throws IOException {
+      Type<?> type = attr.getType();
+      boolean list = type instanceof Type.ListType<?>;
+      Type<?> element = list ? type.getListElementType() : type;
+      boolean string = element == Type.STRING || element == Type.STRING_NO_INTERN;
+      if (!string
+          && element != BuildType.LABEL
+          && element != BuildType.NODEP_LABEL
+          && element != BuildType.OUTPUT) {
+        return false;
+      }
+
+      codedOut.writeString(Build.Attribute.NAME_FIELD_NUMBER, internalToUnicode(attr.getName()));
+      codedOut.writeEnum(
+          Build.Attribute.TYPE_FIELD_NUMBER, ProtoUtils.getDiscriminatorFromType(type).getNumber());
+      if (value != null) {
+        if (list) {
+          for (Object entry : (Collection<?>) value) {
+            writeValue(Build.Attribute.STRING_LIST_VALUE_FIELD_NUMBER, string, entry);
+          }
+        } else {
+          writeValue(Build.Attribute.STRING_VALUE_FIELD_NUMBER, string, value);
+        }
+      }
+      codedOut.writeBool(Build.Attribute.EXPLICITLY_SPECIFIED_FIELD_NUMBER, false);
+      codedOut.writeBool(Build.Attribute.NODEP_FIELD_NUMBER, element == BuildType.NODEP_LABEL);
+      return true;
+    }
+
+    private void writeValue(int field, boolean string, Object value) throws IOException {
+      if (string) {
+        codedOut.writeString(field, internalToUnicode(value.toString()));
+      } else {
+        writeLabel(field, (Label) value);
+      }
+    }
+
+    private void writeLabel(int field, Label label) throws IOException {
+      var repo = label.getRepository();
+      String repoName = repo.getName();
+      String pkg = label.getPackageName();
+      String name = label.getName();
+      long prefixLength = repo.isMain() ? 0 : 2L + repoName.length();
+      if (!repo.isVisible()
+          || prefixLength + 3 + pkg.length() + name.length() > labelBuffer.length
+          || !StringUnsafe.isAscii(repoName)
+          || !StringUnsafe.isAscii(pkg)
+          || !StringUnsafe.isAscii(name)) {
+        // Preserve diagnostic names and UTF-8 decoding, including malformed sequences.
+        codedOut.writeString(field, internalToUnicode(LabelPrinter.legacy().toString(label)));
+        return;
+      }
+
+      // Assemble the legacy label without passing String backing arrays to a caller's Hasher.
+      int i = 0;
+      if (!repo.isMain()) {
+        labelBuffer[i++] = '@';
+        labelBuffer[i++] = '@';
+        i = copyAscii(repoName, i);
+      }
+      labelBuffer[i++] = '/';
+      labelBuffer[i++] = '/';
+      i = copyAscii(pkg, i);
+      labelBuffer[i++] = ':';
+      i = copyAscii(name, i);
+      codedOut.writeByteArray(field, labelBuffer, 0, i);
+    }
+
+    private int copyAscii(String s, int offset) {
+      System.arraycopy(StringUnsafe.getInternalStringBytes(s), 0, labelBuffer, offset, s.length());
+      return offset + s.length();
     }
 
     @Override

@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.query2.query.output;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableMap;
@@ -26,6 +27,7 @@ import com.google.devtools.build.lib.query2.proto.proto2api.Build.Attribute.Disc
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import java.nio.charset.StandardCharsets;
 import java.util.function.Function;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -33,6 +35,107 @@ import org.junit.runner.RunWith;
 /** Tests for {@link SyntheticAttributeHashCalculator}. */
 @RunWith(TestParameterInjector.class)
 public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase {
+
+  @Test
+  public void nativeHashPreservesEmptyLongAndExternalLabelValues() throws Exception {
+    scratch.file(
+        "fieldparts/BUILD",
+        StandardCharsets.UTF_8,
+        """
+        genrule(
+            name = "paths",
+            cmd = "echo done > $@",
+            srcs = [
+                "//:root",
+                "//lib:data",
+                "@@visible+//dep:thing",
+                "@not_mapped//dep:thing",
+                "//data:café",
+                # The //fieldparts: prefix is 13 bytes. Cross the 127/128 varint boundary.
+                "x" * 114,
+                "x" * 115,
+                # Fill the 256-byte label buffer exactly, then exceed it by one.
+                "x" * 243,
+                "x" * 244,
+                "x" * 16384,
+            ],
+            outs = ["out"],
+            tags = ["one", "two", "t" * 8193],
+        )
+        genrule(name = "empty", cmd = "touch $@", srcs = [], outs = ["other"])
+        """);
+    assertNativeHashMatchesGenerated(
+        "//fieldparts:paths", "//fieldparts:empty", "//fieldparts:paths");
+  }
+
+  @Test
+  public void nativeHashPreservesNodepLabelAndLabelList() throws Exception {
+    // toolchain and target_settings are NODEP_LABEL and NODEP_LABEL_LIST, respectively.
+    scratch.file(
+        "registration/BUILD",
+        """
+        toolchain(
+            name = "tc",
+            toolchain_type = "//tools:type",
+            toolchain = "@@visible+//tools:impl",
+            target_settings = ["//conditions:first", "//conditions:second"],
+        )
+        """);
+    assertNativeHashMatchesGenerated("//registration:tc");
+  }
+
+  @Test
+  public void nativeHashMatchesGeneratedAttributeEncoding() throws Exception {
+    scratch.file(
+        "wire/BUILD",
+        """
+        config_setting(name = "enable", values = {"compilation_mode": "opt"})
+        genrule(name = "empty", cmd = "echo done", outs = ["out1"])
+        genrule(
+            name = "plain",
+            cmd = "echo done > $@",
+            outs = ["out2"],
+            srcs = ["input1", "input2"],
+            tags = ["first", "second"],
+        )
+        genrule(
+            name = "select",
+            cmd = "touch $@",
+            outs = ["out3"],
+            srcs = select({"//conditions:default": [], ":enable": ["input1"]}),
+        )
+        """);
+    assertNativeHashMatchesGenerated(
+        "//wire:empty", "//wire:plain", "//wire:select", "//wire:plain", "//wire:empty");
+  }
+
+  private void assertNativeHashMatchesGenerated(String... labels) throws Exception {
+    var function = DigestHashFunction.SHA256.getHashFunction();
+    for (String label : labels) {
+      Rule rule = (Rule) getTarget(label);
+      // The fixtures declare select conditions in canonical order. With canonicalization
+      // disabled, compute writes each attribute through the generated protobuf serializer.
+      String generated =
+          SyntheticAttributeHashCalculator.compute(
+              rule,
+              ImmutableMap.of(),
+              /* extraDataForAttrHash= */ "",
+              function,
+              /* includeAttributeSourceAspects= */ false,
+              /* includeStarlarkRuleEnv= */ true,
+              /* canonicalizeLabelSelects= */ false);
+      String direct =
+          SyntheticAttributeHashCalculator.compute(
+              rule,
+              ImmutableMap.of(),
+              /* extraDataForAttrHash= */ "",
+              function,
+              /* includeAttributeSourceAspects= */ false,
+              /* includeStarlarkRuleEnv= */ true,
+              /* canonicalizeLabelSelects= */ true);
+      assertWithMessage(label).that(direct).isEqualTo(generated);
+    }
+  }
 
   @Test
   public void testComputeAttributeChangeChangesHash() throws Exception {
@@ -64,7 +167,8 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
   }
 
   @Test
-  public void testComputeAfterFailedSerialization() throws Exception {
+  public void testComputeAfterFailedSerialization(@TestParameter boolean canonicalizeLabelSelects)
+      throws Exception {
     scratch.file("pkg/BUILD", "genrule(name='x', cmd='touch $@', outs=['y'])");
     Rule rule = (Rule) getTarget("//pkg:x");
     Function<Object, String> computeHash =
@@ -75,7 +179,8 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
                 extraData,
                 DigestHashFunction.SHA256.getHashFunction(),
                 /* includeAttributeSourceAspects= */ false,
-                /* includeStarlarkRuleEnv= */ true);
+                /* includeStarlarkRuleEnv= */ true,
+                canonicalizeLabelSelects);
 
     String expected = computeHash.apply("");
     assertThrows(ClassCastException.class, () -> computeHash.apply(new Object()));
@@ -127,7 +232,8 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
   }
 
   @Test
-  public void testComputeSerializedAttributesUsedOverAvailable() throws Exception {
+  public void testComputeSerializedAttributesUsedOverAvailable(
+      @TestParameter boolean canonicalizeLabelSelects) throws Exception {
     scratch.file("pkg/BUILD", "genrule(name='x', cmd='touch $@', outs=['y'])");
     Rule rule = (Rule) getTarget("//pkg:x");
 
@@ -138,7 +244,8 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
             /* extraDataForAttrHash= */ "",
             DigestHashFunction.SHA256.getHashFunction(),
             /* includeAttributeSourceAspects= */ false,
-            /* includeStarlarkRuleEnv= */ true);
+            /* includeStarlarkRuleEnv= */ true,
+            canonicalizeLabelSelects);
 
     ImmutableMap<Attribute, Build.Attribute> serializedAttributes =
         ImmutableMap.of(
@@ -156,7 +263,8 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
             "",
             DigestHashFunction.SHA256.getHashFunction(),
             /* includeAttributeSourceAspects= */ false,
-            /* includeStarlarkRuleEnv= */ true);
+            /* includeStarlarkRuleEnv= */ true,
+            canonicalizeLabelSelects);
 
     assertThat(hashBefore).isNotEqualTo(hashAfter);
   }
@@ -230,7 +338,8 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
   }
 
   @Test
-  public void testComputeIncludeAttributeSourceAspectsChangesHash() throws Exception {
+  public void testComputeIncludeAttributeSourceAspectsChangesHash(
+      @TestParameter boolean canonicalizeLabelSelects) throws Exception {
     scratch.file(
         "a/defs.bzl",
         """
@@ -277,7 +386,8 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
             /* extraDataForAttrHash= */ "",
             DigestHashFunction.SHA256.getHashFunction(),
             /* includeAttributeSourceAspects= */ true,
-            /* includeStarlarkRuleEnv= */ true);
+            /* includeStarlarkRuleEnv= */ true,
+            canonicalizeLabelSelects);
 
     String hashWithoutAttributeAspects =
         SyntheticAttributeHashCalculator.compute(
@@ -286,7 +396,8 @@ public class SyntheticAttributeHashCalculatorTest extends PackageLoadingTestCase
             /* extraDataForAttrHash= */ "",
             DigestHashFunction.SHA256.getHashFunction(),
             /* includeAttributeSourceAspects= */ false,
-            /* includeStarlarkRuleEnv= */ true);
+            /* includeStarlarkRuleEnv= */ true,
+            canonicalizeLabelSelects);
     assertThat(hashWithAttributeAspects).isNotEqualTo(hashWithoutAttributeAspects);
   }
 
