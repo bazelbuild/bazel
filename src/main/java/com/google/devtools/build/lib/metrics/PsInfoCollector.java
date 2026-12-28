@@ -14,16 +14,21 @@
 
 package com.google.devtools.build.lib.metrics;
 
+import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.common.collect.ImmutableSetMultimap.toImmutableSetMultimap;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Splitter;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSetMultimap;
 import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.clock.Clock;
+import com.google.devtools.build.lib.shell.Subprocess;
+import com.google.devtools.build.lib.shell.SubprocessBuilder;
+import com.google.devtools.build.lib.util.StringEncoding;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -97,16 +102,17 @@ public class PsInfoCollector {
   /** Collects memory usage for every process. */
   @VisibleForTesting
   ImmutableMap<Long, PsInfo> collectDataFromPs() {
-    try {
-      Process psProcess = buildPsProcess();
+    try (Subprocess psProcess = startPsProcess()) {
       return collectDataFromPsProcess(psProcess);
-    } catch (IOException e) {
+    } catch (IOException | IllegalStateException e) {
+      // The subprocess factory throws an IllegalStateException if the JDK of the running server has
+      // been replaced. That shouldn't fail the build just because of the metrics.
       logger.atWarning().withCause(e).log("Error while executing command ps");
       return ImmutableMap.of();
     }
   }
 
-  static ImmutableMap<Long, PsInfo> collectDataFromPsProcess(Process psProcess) {
+  static ImmutableMap<Long, PsInfo> collectDataFromPsProcess(Subprocess psProcess) {
     BufferedReader psOutput =
         new BufferedReader(new InputStreamReader(psProcess.getInputStream(), UTF_8));
 
@@ -146,8 +152,18 @@ public class PsInfoCollector {
     return psInfos.buildKeepingLast();
   }
 
-  private static Process buildPsProcess() throws IOException {
-    return new ProcessBuilder("ps", "-e", "-o", "pid,ppid,rss").start();
+  private static Subprocess startPsProcess() throws IOException {
+    ImmutableMap<String, String> serverEnv =
+        System.getenv().entrySet().stream()
+            .collect(
+                toImmutableMap(
+                    e -> StringEncoding.platformToInternal(e.getKey()),
+                    e -> StringEncoding.platformToInternal(e.getValue())));
+    // Don't use ProcessBuilder directly: a process forked while Bazel writes an executable makes
+    // executing it fail with ETXTBSY. SubprocessBuilder avoids that for the processes it starts.
+    return new SubprocessBuilder(serverEnv)
+        .setArgv(ImmutableList.of("ps", "-e", "-o", "pid,ppid,rss"))
+        .start();
   }
 
   /** Recursively collects total memory usage of all descendants of the process. */
