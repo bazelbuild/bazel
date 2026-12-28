@@ -17,9 +17,11 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.devtools.build.lib.concurrent.ThreadSafety;
 import com.google.devtools.build.lib.vfs.Path;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.FileLockInterruptionException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.FileSystemException;
 import java.nio.file.StandardOpenOption;
 
@@ -27,6 +29,7 @@ import java.nio.file.StandardOpenOption;
  * Manages shared or exclusive access to the filesystem by concurrent processes through a lock file.
  */
 public final class FileSystemLock implements AutoCloseable {
+  private final Path path;
   private final FileChannel channel;
   private final FileLock lock;
 
@@ -37,6 +40,19 @@ public final class FileSystemLock implements AutoCloseable {
   public static class LockAlreadyHeldException extends IOException {
     LockAlreadyHeldException(LockMode mode, Path path) {
       super("failed to acquire %s filesystem lock on %s".formatted(mode, path));
+    }
+  }
+
+  /**
+   * The exception thrown when a lock file could be opened but not locked, e.g. because its
+   * filesystem doesn't support locking.
+   */
+  public static class LockFailedException extends IOException {
+    public LockFailedException(LockMode mode, Path path, IOException cause) {
+      super(
+          "failed to acquire %s filesystem lock on %s: %s"
+              .formatted(mode, path, cause.getMessage()),
+          cause);
     }
   }
 
@@ -54,20 +70,34 @@ public final class FileSystemLock implements AutoCloseable {
     }
   }
 
-  private FileSystemLock(FileChannel channel, FileLock lock) {
+  private FileSystemLock(Path path, FileChannel channel, FileLock lock) {
+    this.path = path;
     this.channel = channel;
     this.lock = lock;
   }
 
-  private static FileChannel prepareChannel(Path path) throws IOException {
+  private static FileChannel prepareChannel(Path path, LockMode mode) throws IOException {
     path.getParentDirectory().createDirectoryAndParents();
+    // Correctly handle non-ASCII paths by converting from the internal string encoding.
+    java.nio.file.Path nioPath =
+        java.nio.file.Path.of(StringEncoding.internalToPlatform(path.getPathString()));
     try {
-      return FileChannel.open(
-          // Correctly handle non-ASCII paths by converting from the internal string encoding.
-          java.nio.file.Path.of(StringEncoding.internalToPlatform(path.getPathString())),
-          StandardOpenOption.READ,
-          StandardOpenOption.WRITE,
-          StandardOpenOption.CREATE);
+      try {
+        return FileChannel.open(
+            nioPath, StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE);
+      } catch (AccessDeniedException e) {
+        if (mode != LockMode.SHARED) {
+          throw e;
+        }
+        // A shared lock only needs read access, e.g. to a lock file that another user created in a
+        // cache shared by several users.
+        try {
+          return FileChannel.open(nioPath, StandardOpenOption.READ);
+        } catch (IOException readOnlyException) {
+          e.addSuppressed(readOnlyException);
+          throw e;
+        }
+      }
     } catch (FileSystemException e) {
       throw new IOException(StringEncoding.platformToInternal(e.getMessage()), e);
     }
@@ -80,14 +110,22 @@ public final class FileSystemLock implements AutoCloseable {
    * <p>This method must not be called concurrently from multiple threads with the same path.
    *
    * @throws LockAlreadyHeldException if the lock is already exclusively held by another process
-   * @throws IOException if another error occurred
+   * @throws LockFailedException if the lock file was opened but couldn't be locked
+   * @throws IOException if another error occurred, e.g. while opening the lock file
    */
   @ThreadSafety.ThreadHostile
   public static FileSystemLock tryGet(Path path, LockMode mode) throws IOException {
-    FileChannel channel = prepareChannel(path);
+    FileChannel channel = prepareChannel(path, mode);
+    // Nothing on it blocks, so it doesn't need to be interruptible. An interrupt would close the
+    // channel and with it the lock, e.g. between deleting and marking the file in deleteLockFile.
+    FileChannels.setUninterruptible(channel);
     FileLock lock;
     try {
-      lock = channel.tryLock(0, Long.MAX_VALUE, mode == LockMode.SHARED);
+      try {
+        lock = channel.tryLock(0, Long.MAX_VALUE, mode == LockMode.SHARED);
+      } catch (IOException e) {
+        throw new LockFailedException(mode, path, e);
+      }
       if (lock == null) {
         throw new LockAlreadyHeldException(mode, path);
       }
@@ -95,7 +133,7 @@ public final class FileSystemLock implements AutoCloseable {
       closeAfterFailure(channel, e);
       throw e;
     }
-    return new FileSystemLock(channel, lock);
+    return new FileSystemLock(path, channel, lock);
   }
 
   /**
@@ -106,7 +144,7 @@ public final class FileSystemLock implements AutoCloseable {
   @ThreadSafety.ThreadHostile
   public static FileSystemLock get(Path path, LockMode mode)
       throws IOException, InterruptedException {
-    FileChannel channel = prepareChannel(path);
+    FileChannel channel = prepareChannel(path, mode);
     FileLock lock;
     try {
       lock = channel.lock(0, Long.MAX_VALUE, mode == LockMode.SHARED);
@@ -118,7 +156,7 @@ public final class FileSystemLock implements AutoCloseable {
       closeAfterFailure(channel, e);
       throw e;
     }
-    return new FileSystemLock(channel, lock);
+    return new FileSystemLock(path, channel, lock);
   }
 
   /**
@@ -134,6 +172,29 @@ public final class FileSystemLock implements AutoCloseable {
     } catch (IOException closeException) {
       e.addSuppressed(closeException);
     }
+  }
+
+  /**
+   * Deletes the lock file while this lock is held exclusively, and marks the deleted file so that
+   * {@link #isLockFileDeleted} returns true for a lock acquired on it later.
+   *
+   * <p>A process that opened the lock file before it was deleted can still lock it afterwards, but
+   * such a lock excludes nobody who opens the path later. Callers that delete lock files this way
+   * must check {@link #isLockFileDeleted} after acquiring a lock on them. This only works for lock
+   * files that are otherwise empty, and only on filesystems that free the path of a file when it is
+   * deleted while open, which Windows doesn't. The lock must have been acquired with {@link
+   * #tryGet}, so that an interrupt can't close it between deleting and marking the file.
+   */
+  public void deleteLockFile() throws IOException {
+    path.delete();
+    // Marked after it is deleted, so that a marked file is never found at the path, even if this
+    // process dies in between. Other processes can only lock the file once this lock is released.
+    channel.write(ByteBuffer.wrap(new byte[] {1}), 0);
+  }
+
+  /** Returns whether the locked file was deleted with {@link #deleteLockFile}. */
+  public boolean isLockFileDeleted() throws IOException {
+    return channel.size() > 0;
   }
 
   @VisibleForTesting

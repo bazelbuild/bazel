@@ -21,6 +21,7 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.common.options.BoolOrEnumConverter;
 import com.google.devtools.common.options.Converter;
 import com.google.devtools.common.options.Converters;
+import com.google.devtools.common.options.Converters.ByteSizeConverter;
 import com.google.devtools.common.options.Converters.DurationConverter;
 import com.google.devtools.common.options.EnumConverter;
 import com.google.devtools.common.options.Option;
@@ -54,6 +55,42 @@ public abstract class RepositoryOptions extends OptionsBase {
           otherwise the default of `{--output_user_root}/cache/repos/v1` is used.
           """)
   public abstract PathFragment getRepositoryCache();
+
+  @Option(
+      name = "experimental_repository_cache_gc_max_size",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      metadataTags = {OptionMetadataTag.EXPERIMENTAL},
+      converter = ByteSizeConverter.class,
+      help =
+          """
+          If set to a positive value, the downloaded files in the repository cache will be
+          periodically garbage collected to stay under this size, deleting the least recently used
+          ones first. If set in conjunction with `--experimental_repository_cache_gc_max_age`,
+          both criteria are applied. Garbage collection occurs in the background once the server
+          has become idle, as determined by `--repo_contents_cache_gc_idle_delay`. This does not
+          affect the repo contents cache, which has its own limits.
+          """)
+  public abstract long getRepositoryCacheGcMaxSize();
+
+  @Option(
+      name = "experimental_repository_cache_gc_max_age",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      metadataTags = {OptionMetadataTag.EXPERIMENTAL},
+      converter = DurationConverter.class,
+      help =
+          """
+          If set to a positive value, the downloaded files in the repository cache will be
+          periodically garbage collected to remove those that have not been used for longer than
+          this age. If set in conjunction with `--experimental_repository_cache_gc_max_size`, both
+          criteria are applied. Garbage collection occurs in the background once the server has
+          become idle, as determined by `--repo_contents_cache_gc_idle_delay`. This does not affect
+          the repo contents cache, which has its own limits.
+          """)
+  public abstract Duration getRepositoryCacheGcMaxAge();
 
   @Option(
       name = "repo_contents_cache",
@@ -95,7 +132,9 @@ public abstract class RepositoryOptions extends OptionsBase {
       help =
           """
           Specifies the amount of time the server must remain idle before garbage collection happens
-          to the repo contents cache.
+          to the repo contents cache, and to the downloaded files in the repository cache if
+          `--experimental_repository_cache_gc_max_size` or
+          `--experimental_repository_cache_gc_max_age` is set.
           """)
   public abstract Duration getRepoContentsCacheGcIdleDelay();
 
