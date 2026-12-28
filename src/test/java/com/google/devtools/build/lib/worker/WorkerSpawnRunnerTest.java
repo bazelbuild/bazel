@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -62,6 +63,9 @@ import com.google.devtools.build.lib.exec.local.LocalEnvProvider;
 import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
+import com.google.devtools.build.lib.shell.JavaSubprocessFactory;
+import com.google.devtools.build.lib.shell.SubprocessBuilder;
+import com.google.devtools.build.lib.shell.SubprocessFactory;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
@@ -84,6 +88,7 @@ import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
@@ -146,6 +151,34 @@ public class WorkerSpawnRunnerTest {
     verify(resourceHandle).close();
     verify(resourceHandle, times(0)).invalidateAndClose(any());
     verify(context).lockOutputFiles(eq(0), eq("out"), ArgumentMatchers.isNull());
+  }
+
+  @Test
+  public void testExecInWorker_waitsForStartInProgressBeforeSendingRequest() throws Exception {
+    WorkerSpawnRunner runner = createWorkerSpawnRunner(Options.getDefaults(WorkerOptions.class));
+    WorkerKey key = createWorkerKey(fs, "mnem", false);
+    when(worker.getResponse(0)).thenReturn(WorkResponse.getDefaultInstance());
+    SubprocessFactory subprocessFactory = mock(SubprocessFactory.class);
+
+    SubprocessBuilder.setDefaultSubprocessFactory(subprocessFactory);
+    try {
+      runner.execInWorker(
+          spawn,
+          key,
+          context,
+          new SandboxInputs(ImmutableMap.of(), ImmutableMap.of(), ImmutableMap.of()),
+          SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+          ImmutableList.of(),
+          inputFileCache,
+          spawnMetrics);
+    } finally {
+      SubprocessBuilder.setDefaultSubprocessFactory(JavaSubprocessFactory.INSTANCE);
+    }
+
+    InOrder inOrder = inOrder(worker, subprocessFactory);
+    inOrder.verify(worker).prepareExecution(any(), any(), any(), any());
+    inOrder.verify(subprocessFactory).awaitStartInProgress();
+    inOrder.verify(worker).putRequest(any());
   }
 
   @Test
