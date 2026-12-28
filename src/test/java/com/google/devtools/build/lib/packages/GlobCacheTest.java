@@ -34,6 +34,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -54,6 +55,7 @@ public class GlobCacheTest {
   private Path buildFile;
   private ExecutorService cacheThreadPool;
   private GlobCache cache;
+  private final AtomicInteger packageLookups = new AtomicInteger();
 
   @Before
   public final void createFiles() throws Exception  {
@@ -114,6 +116,7 @@ public class GlobCacheTest {
             new CachingPackageLocator() {
               @Override
               public Path getBuildFileForPackage(PackageIdentifier packageId) {
+                packageLookups.incrementAndGet();
                 String packageName = packageId.getPackageFragment().getPathString();
                 if (packageName.equals("isolated")) {
                   return scratch.resolve("isolated/BUILD");
@@ -385,6 +388,28 @@ public class GlobCacheTest {
   public void testSubpackages_doubleStarWithTrailingPattern() throws Exception {
     assertThat(cache.globUnsorted(list("**/bar"), list(), Globber.Operation.SUBPACKAGES, true))
         .isEmpty();
+  }
+
+  @Test
+  public void overlappingRecursiveGlobs_reusePackageLookups() throws Exception {
+    createCache(PathFragment.create("isolated/foo"));
+    assertThat(cache.getGlobUnsorted("**/first.js", Globber.Operation.FILES))
+        .containsExactly("first.js", "bar/first.js");
+    int initialLookups = packageLookups.get();
+
+    assertThat(cache.getGlobUnsorted("**/*.js", Globber.Operation.FILES))
+        .containsExactly("first.js", "second.js", "bar/first.js", "bar/second.js");
+    assertThat(packageLookups.get()).isEqualTo(initialLookups);
+  }
+
+  @Test
+  public void literalPaths_doNotRegisterAnExtraDirectoryRead() throws Exception {
+    assertThat(cache.getGlobUnsorted("foo/first.js")).containsExactly("foo/first.js");
+    // Root, foo, foo/first.js. None of these paths require readdir.
+    assertThat(cache.getGlobFilesystemOperationCost()).isEqualTo(3L);
+    assertThat(cache.getGlobUnsorted("foo/*.js")).containsExactly("foo/first.js", "foo/second.js");
+    // The stat set is unchanged. One directory read and two entries are added.
+    assertThat(cache.getGlobFilesystemOperationCost()).isEqualTo(6L);
   }
 
   private void assertEmpty(Collection<?> glob) {
