@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.bugreport.BugReporter;
+import com.google.devtools.build.lib.buildeventstream.BuildCompletingEvent;
 import com.google.devtools.build.lib.buildeventstream.BuildToolLogs.LogFileEntry;
 import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.events.Event;
@@ -65,6 +66,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.ref.WeakReference;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -620,6 +622,63 @@ public final class BlazeCommandDispatcherTest {
     BlazeCommandResult result = dispatch.exec(
         asList("foo", "--not_a_valid_option"), "test", outErr);
     assertThat(result.getExitCode()).isEqualTo(ExitCode.COMMAND_LINE_ERROR);
+  }
+
+  /** Records the failure details of the events that finish the build event stream. */
+  private static final class FinishedEventRecorder extends BlazeModule {
+    private final List<FailureDetail> failureDetails = new ArrayList<>();
+
+    @Override
+    public void beforeCommand(CommandEnvironment env) {
+      env.getEventBus().register(this);
+    }
+
+    @Subscribe
+    public void buildCompleting(BuildCompletingEvent event) {
+      failureDetails.add(event.asStreamProto(null).getFinished().getFailureDetail());
+    }
+  }
+
+  @Test
+  public void illegalOption_postsOneFinishedEventWithFailureDetail() throws Exception {
+    FinishedEventRecorder recorder = new FinishedEventRecorder();
+    initializeRuntimeInternal(recorder);
+    runtime.overrideCommands(ImmutableList.of(foo));
+    BlazeCommandDispatcher dispatch = new BlazeCommandDispatcher(runtime);
+
+    BlazeCommandResult result =
+        dispatch.exec(asList("foo", "--not_a_valid_option"), "test", outErr);
+
+    assertThat(result.getFailureDetail().getCommand().getCode())
+        .isEqualTo(FailureDetails.Command.Code.OPTIONS_PARSE_FAILURE);
+    assertThat(recorder.failureDetails).containsExactly(result.getFailureDetail());
+  }
+
+  @Test
+  public void failingModule_postsOneFinishedEventWithFailureDetail() throws Exception {
+    FailureDetail failureDetail =
+        FailureDetail.newBuilder()
+            .setMessage("module failed")
+            .setCommand(
+                FailureDetails.Command.newBuilder()
+                    .setCode(FailureDetails.Command.Code.INVOCATION_POLICY_INVALID))
+            .build();
+    FinishedEventRecorder recorder = new FinishedEventRecorder();
+    initializeRuntimeInternal(
+        recorder,
+        new BlazeModule() {
+          @Override
+          public void beforeCommand(CommandEnvironment env) throws AbruptExitException {
+            throw new AbruptExitException(DetailedExitCode.of(failureDetail));
+          }
+        });
+    runtime.overrideCommands(ImmutableList.of(foo));
+    BlazeCommandDispatcher dispatch = new BlazeCommandDispatcher(runtime);
+
+    BlazeCommandResult result = dispatch.exec(ImmutableList.of("foo"), "test", outErr);
+
+    assertThat(result.getFailureDetail()).isEqualTo(failureDetail);
+    assertThat(recorder.failureDetails).containsExactly(failureDetail);
   }
 
   @Command(

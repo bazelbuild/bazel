@@ -20,7 +20,6 @@ import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.protobuf.util.Timestamps;
 import java.util.Collection;
-import javax.annotation.Nullable;
 
 /**
  * Class all events completing a build inherit from.
@@ -29,34 +28,24 @@ import javax.annotation.Nullable;
  * However, subclasses do not have to implement anything.
  */
 public abstract class BuildCompletingEvent implements BuildEvent {
-  @Nullable private final DetailedExitCode detailedExitCode;
-  private final ExitCode exitCode;
+  private final DetailedExitCode detailedExitCode;
   private final long finishTimeMillis;
 
   private final Collection<BuildEventId> children;
 
   public BuildCompletingEvent(
-      ExitCode exitCode, long finishTimeMillis, Collection<BuildEventId> children) {
-    this.detailedExitCode = null;
-    this.exitCode = exitCode;
-    this.finishTimeMillis = finishTimeMillis;
-    this.children = children;
-  }
-
-  public BuildCompletingEvent(
       DetailedExitCode detailedExitCode, long finishTimeMillis, Collection<BuildEventId> children) {
     this.detailedExitCode = detailedExitCode;
-    this.exitCode = detailedExitCode.getExitCode();
     this.finishTimeMillis = finishTimeMillis;
     this.children = children;
   }
 
-  public BuildCompletingEvent(ExitCode exitCode, long finishTimeMillis) {
-    this(exitCode, finishTimeMillis, ImmutableList.of());
+  public BuildCompletingEvent(DetailedExitCode detailedExitCode, long finishTimeMillis) {
+    this(detailedExitCode, finishTimeMillis, ImmutableList.of());
   }
 
   public ExitCode getExitCode() {
-    return exitCode;
+    return detailedExitCode.getExitCode();
   }
 
   @Override
@@ -71,6 +60,7 @@ public abstract class BuildCompletingEvent implements BuildEvent {
 
   @Override
   public BuildEventStreamProtos.BuildEvent asStreamProto(BuildEventContext converters) {
+    ExitCode exitCode = getExitCode();
     BuildEventStreamProtos.BuildFinished.ExitCode protoExitCode =
         BuildEventStreamProtos.BuildFinished.ExitCode.newBuilder()
             .setName(exitCode.name())
@@ -84,7 +74,7 @@ public abstract class BuildCompletingEvent implements BuildEvent {
             .setFinishTime(Timestamps.fromMillis(finishTimeMillis))
             .setFinishTimeMillis(finishTimeMillis);
 
-    if (detailedExitCode != null && detailedExitCode.getFailureDetail() != null) {
+    if (detailedExitCode.getFailureDetail() != null) {
       finished.setFailureDetail(detailedExitCode.getFailureDetail());
     }
 

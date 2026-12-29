@@ -749,8 +749,9 @@ public final class UiEventHandler implements EventHandler {
     stopUpdateThread();
     synchronized (this) {
       try {
-        // If a progress bar is currently present, clean it and redraw it.
-        boolean progressBarPresent = numLinesProgressBar > 0;
+        // If a progress bar is currently present, clean it and redraw it. Without cursor control, it
+        // can't be cleaned, so redrawing it would only repeat the line.
+        boolean progressBarPresent = cursorControl && numLinesProgressBar > 0;
         if (progressBarPresent) {
           clearProgressBar();
         }

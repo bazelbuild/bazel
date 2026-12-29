@@ -15,7 +15,7 @@ package com.google.devtools.build.lib.buildtool.buildevent;
 
 import com.google.devtools.build.lib.buildeventstream.BuildCompletingEvent;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId;
-import com.google.devtools.build.lib.util.ExitCode;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import java.util.Collection;
 
 /**
@@ -29,11 +29,13 @@ import java.util.Collection;
 public class RunBuildCompleteEvent extends BuildCompletingEvent {
 
   public RunBuildCompleteEvent(
-      ExitCode exitCode, long finishTimeMillis, Collection<BuildEventId> children) {
-    super(exitCode, finishTimeMillis, children);
+      DetailedExitCode detailedExitCode,
+      long finishTimeMillis,
+      Collection<BuildEventId> children) {
+    super(detailedExitCode, finishTimeMillis, children);
   }
 
-  public RunBuildCompleteEvent(ExitCode exitCode, long finishTimeMillis) {
-    super(exitCode, finishTimeMillis);
+  public RunBuildCompleteEvent(DetailedExitCode detailedExitCode, long finishTimeMillis) {
+    super(detailedExitCode, finishTimeMillis);
   }
 }

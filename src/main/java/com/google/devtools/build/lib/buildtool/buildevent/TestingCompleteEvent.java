@@ -17,7 +17,7 @@ package com.google.devtools.build.lib.buildtool.buildevent;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.buildeventstream.BuildCompletingEvent;
 import com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil;
-import com.google.devtools.build.lib.util.ExitCode;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 
 /**
  * Event triggered after testing has completed.
@@ -30,12 +30,12 @@ public class TestingCompleteEvent extends BuildCompletingEvent {
   /**
    * Creates a new {@link TestingCompleteEvent}.
    *
-   * @param exitCode the overall exit code of "bazel test".
+   * @param detailedExitCode the overall exit code of "bazel test".
    * @param finishTimeMillis the finish time in milliseconds since the epoch.
    */
-  public TestingCompleteEvent(ExitCode exitCode, long finishTimeMillis) {
+  public TestingCompleteEvent(DetailedExitCode detailedExitCode, long finishTimeMillis) {
     super(
-        exitCode,
+        detailedExitCode,
         finishTimeMillis,
         ImmutableList.of(BuildEventIdUtil.buildToolLogs(), BuildEventIdUtil.buildMetrics()));
   }
