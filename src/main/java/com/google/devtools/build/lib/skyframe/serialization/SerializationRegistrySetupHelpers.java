@@ -155,6 +155,32 @@ public final class SerializationRegistrySetupHelpers {
   }
 
   /**
+   * Instantiates the generated {@code @AutoCodec} for {@code classForValueSharing} reflectively and
+   * wraps it in a {@link ValueSharingAdapter}.
+   *
+   * <p>The caller must reference {@code classForValueSharing} directly so its target stays in
+   * {@code deps} and the generated {@code _AutoCodec} class is present in the same jar.
+   */
+  public static ObjectCodec<?> createValueSharingAutoCodec(Class<?> classForValueSharing) {
+    try {
+      // Looks up the AutoCodec implementation with reflection. Since the autocodec-plugin is not
+      // marked with generates_api = True (to avoid build time impact) the actual AutoCodec classes
+      // are not visible as imports. The dependency on the respective class ensures that the
+      // required target dependency exists. The corresponding AutoCodec class will be in the same
+      // jar file.
+      Constructor<?> autoCodecConstructor =
+          // AutoCodec generated codecs for inner classes use '_' as a separator in the generated
+          // class name.
+          Class.forName(classForValueSharing.getName().replace('$', '_') + "_AutoCodec")
+              .getDeclaredConstructor();
+      autoCodecConstructor.setAccessible(true);
+      return new ValueSharingAdapter<>((DeferredObjectCodec<?>) autoCodecConstructor.newInstance());
+    } catch (ReflectiveOperationException e) {
+      throw new ExceptionInInitializerError(e);
+    }
+  }
+
+  /**
    * Holder to ensure codecs are not loaded unless {@link #analysisCachingCodecs} is called.
    *
    * <p>This class is loaded on-demand, which is especially important for
@@ -210,24 +236,7 @@ public final class SerializationRegistrySetupHelpers {
               .add(new ValueSharingAdapter<>(new BuildConfigurationKeyBaselineDiffCodec()));
 
       for (Class<?> classForValueSharing : AUTOCODEC_CLASSES_FOR_VALUE_SHARING) {
-        try {
-          // Looks up the AutoCodec implementations with reflection. Since the autocodec-plugin is
-          // not marked with generates_api = True (to avoid build time impact) the actual AutoCodec
-          // classes are not visible as imports. The dependency on the respective class ensures that
-          // the required target dependency exists. The corresponding AutoCodec class will be in the
-          // same jar file.
-          Constructor<?> autoCodecConstructor =
-              // AutoCodec generated codecs for inner classes use '_' as a separator in the
-              // generated class name.
-              Class.forName(classForValueSharing.getName().replace('$', '_') + "_AutoCodec")
-                  .getDeclaredConstructor();
-          autoCodecConstructor.setAccessible(true);
-          builder.add(
-              new ValueSharingAdapter<>(
-                  (DeferredObjectCodec<?>) autoCodecConstructor.newInstance()));
-        } catch (ReflectiveOperationException e) {
-          throw new ExceptionInInitializerError(e);
-        }
+        builder.add(createValueSharingAutoCodec(classForValueSharing));
       }
       INSTANCE = builder.build();
     }
