@@ -166,6 +166,68 @@ public class FileOutErrTest {
   }
 
   @Test
+  public void clear_unusedOutput_doesNotDeleteFiles() throws Exception {
+    FileSystem fs =
+        new InMemoryFileSystem(DigestHashFunction.SHA256) {
+          @Override
+          public boolean delete(PathFragment path) throws IOException {
+            throw new AssertionError("Unexpected deletion: " + path);
+          }
+        };
+    FileOutErr outErr = new FileOutErr(fs.getPath("/stdout"), fs.getPath("/stderr"));
+
+    assertThat(outErr.hasRecordedOutput()).isFalse();
+    outErr.clearOut();
+    outErr.clearErr();
+
+    assertThat(outErr.hasRecordedOutput()).isFalse();
+  }
+
+  @Test
+  public void clear_emptyFileCreatedOutOfBand_deletesFile() throws Exception {
+    FileRecordingOutputStream os = newFileRecordingOutputStream("/some-file.txt");
+    Path path = os.getFile();
+    path.getOutputStream().close();
+    // Caches the size 0, although the file exists.
+    assertThat(os.hasRecordedOutput()).isFalse();
+
+    os.clear();
+
+    assertThat(path.exists()).isFalse();
+  }
+
+  @Test
+  public void clear_fileCreatedAgainThroughSamePath_deletesFile() throws Exception {
+    FileRecordingOutputStream os = newFileRecordingOutputStream("/some-file.txt");
+    Path path = os.getFile();
+    os.clear();
+    path.getOutputStream().close();
+
+    os.clear();
+
+    assertThat(path.exists()).isFalse();
+  }
+
+  @Test
+  public void clear_unusedOutputWithFileFromEarlierRun_isNotRead() throws Exception {
+    // Left behind, for example by a server that was killed while it downloaded stderr.
+    Path staleFile = fs.getPath("/stderr");
+    try (OutputStream writer = staleFile.getOutputStream()) {
+      writer.write("stale".getBytes(StandardCharsets.ISO_8859_1));
+    }
+    FileOutErr outErr = new FileOutErr(fs.getPath("/stdout"), staleFile);
+    outErr.clearErr();
+    outErr.getOutputStream().write("fresh".getBytes(StandardCharsets.ISO_8859_1));
+    FileOutErr target = new FileOutErr(fs.getPath("/target-out"), fs.getPath("/target-err"));
+
+    FileOutErr.dump(outErr, target);
+
+    assertThat(target.outAsLatin1()).isEqualTo("fresh");
+    assertThat(target.errAsLatin1()).isEmpty();
+    assertThat(outErr.errAsLatin1()).isEmpty();
+  }
+
+  @Test
   public void testFileRecordingOutputStream_errorDuringSizeCheck() throws Exception {
     fs.getPath("/dir").createDirectory();
     FileRecordingOutputStream os = newFileRecordingOutputStream("/dir/some-file.txt");
