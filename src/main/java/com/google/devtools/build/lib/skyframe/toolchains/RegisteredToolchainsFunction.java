@@ -357,7 +357,7 @@ public class RegisteredToolchainsFunction implements SkyFunction {
 
     @Override
     public void ruleWarning(String message) {
-      eventHandler.handle(Event.warn(rule.getLocation(), prefixRuleMessage(message)));
+      warn(prefixRuleMessage(message));
     }
 
     @Override
@@ -368,8 +368,7 @@ public class RegisteredToolchainsFunction implements SkyFunction {
 
     @Override
     public void attributeWarning(String attrName, String message) {
-      eventHandler.handle(
-          Event.warn(rule.getLocation(), prefixAttributeMessage(attrName, message)));
+      warn(prefixAttributeMessage(attrName, message));
     }
 
     @Override
@@ -382,6 +381,12 @@ public class RegisteredToolchainsFunction implements SkyFunction {
     @Override
     public boolean hasErrors() {
       return hasErrors;
+    }
+
+    /** Reports a warning that --output_filter matches against the label of the rule. */
+    private void warn(String message) {
+      eventHandler.handle(
+          Event.warn(rule.getLocation(), message).withTag(Label.print(rule.getLabel())));
     }
 
     private String prefixRuleMessage(String message) {

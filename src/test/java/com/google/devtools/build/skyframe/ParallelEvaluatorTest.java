@@ -770,6 +770,32 @@ public class ParallelEvaluatorTest {
   }
 
   @Test
+  public void warningWithTag_keepsTag() throws Exception {
+    graph = new InMemoryGraphImpl();
+    SkyKey key = skyKey("a");
+    tester
+        .getOrCreate(key)
+        .setBuilder(
+            new SkyFunction() {
+              @Override
+              public SkyValue compute(SkyKey skyKey, Environment env) {
+                env.getListener().handle(Event.warn("tagged").withTag("explicit tag"));
+                env.getListener().handle(Event.warn("untagged"));
+                return new StringValue("a");
+              }
+
+              @Override
+              public String extractTag(SkyKey skyKey) {
+                return "key tag";
+              }
+            });
+    eval(false, key);
+    assertThat(Iterables.transform(reportedEvents.getEvents(), Event::getTag))
+        .containsExactly("explicit tag", "key tag")
+        .inOrder();
+  }
+
+  @Test
   public void errorOfTopLevelTargetReported() throws Exception {
     graph = new InMemoryGraphImpl();
     SkyKey a = skyKey("a");

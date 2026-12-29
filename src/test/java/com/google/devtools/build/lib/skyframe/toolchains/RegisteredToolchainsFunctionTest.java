@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo;
 import com.google.devtools.build.lib.analysis.platform.ToolchainTypeInfo;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.rules.platform.ToolchainTestCase;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.vfs.Path;
@@ -1571,8 +1572,11 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
 
     assertToolchainLabels(requestToolchains("-c", "opt"))
         .contains(Label.parseCanonicalUnchecked("//extra:extra_toolchain_impl"));
-    assertContainsEvent(
-        "target '//extra:extra_toolchain' depends on deprecated target '//deprecated:optimized':"
-            + " Use something else");
+    Event event =
+        assertContainsEvent(
+            "target '//extra:extra_toolchain' depends on deprecated target"
+                + " '//deprecated:optimized': Use something else");
+    // --output_filter applies to the warning as if it came from the analysis of the toolchain.
+    assertThat(event.getTag()).isEqualTo("//extra:extra_toolchain");
   }
 }
