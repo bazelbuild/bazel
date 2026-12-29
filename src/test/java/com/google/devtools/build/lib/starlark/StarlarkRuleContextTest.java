@@ -21,11 +21,14 @@ import static com.google.devtools.build.lib.packages.BuildType.LABEL_LIST;
 import static com.google.devtools.build.lib.packages.DeclaredExecGroup.DEFAULT_EXEC_GROUP_NAME;
 import static com.google.devtools.build.lib.packages.Type.STRING;
 import static com.google.devtools.build.lib.skyframe.BzlLoadValue.keyForBuild;
+import static com.google.devtools.build.lib.skyframe.serialization.ModuleCodec.moduleCodec;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.util.stream.Collectors.joining;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.base.Joiner;
 import com.google.common.base.Splitter;
+import com.google.common.collect.ImmutableClassToInstanceMap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -47,7 +50,10 @@ import com.google.devtools.build.lib.analysis.RuleDefinition;
 import com.google.devtools.build.lib.analysis.TransitiveInfoCollection;
 import com.google.devtools.build.lib.analysis.actions.BuildInfoFileWriteAction;
 import com.google.devtools.build.lib.analysis.actions.FileWriteAction;
+import com.google.devtools.build.lib.analysis.actions.ParameterFileWriteAction;
 import com.google.devtools.build.lib.analysis.actions.StarlarkAction;
+import com.google.devtools.build.lib.analysis.config.BuildOptions.MapBackedChecksumCache;
+import com.google.devtools.build.lib.analysis.config.BuildOptions.OptionsChecksumCache;
 import com.google.devtools.build.lib.analysis.configuredtargets.FileConfiguredTarget;
 import com.google.devtools.build.lib.analysis.starlark.Args;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkExecGroupCollection;
@@ -68,6 +74,7 @@ import com.google.devtools.build.lib.packages.Types;
 import com.google.devtools.build.lib.rules.java.JavaInfo;
 import com.google.devtools.build.lib.rules.java.JavaSourceJarsProvider;
 import com.google.devtools.build.lib.skyframe.BzlLoadValue;
+import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
 import com.google.devtools.build.lib.starlark.util.BazelEvaluationTestCase;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.testutil.TestRuleClassProvider;
@@ -3631,13 +3638,14 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
   }
 
   @Test
-  public void testArgsMapEachFunctionMustBeGlobal() throws Exception {
-    // lambda
+  public void testArgsMapEachFunctionMustNotCapture() throws Exception {
+    // lambda using a local variable
     scratch.file(
         "p/inc.bzl",
         """
         def _impl(ctx):
-          ctx.actions.args().add_all([], map_each=lambda x: x)  # error
+          name = ctx.label.name
+          ctx.actions.args().add_all([], map_each=lambda x: name)  # error
         r = rule(implementation=_impl)
         """);
     scratch.file(
@@ -3650,15 +3658,15 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
     assertThat(ex)
         .hasMessageThat()
         .contains(
-            "map_each function (declared at /workspace/p/inc.bzl:2:43) must be "
-                + "declared by a top-level def statement");
+            "a nested map_each function (declared at /workspace/p/inc.bzl:3:43) must neither"
+                + " capture local variables nor have default values");
 
-    // non-global def
+    // nested def with a default value
     scratch.file(
         "q/inc.bzl",
         """
         def _impl(ctx):
-          def id(x): return x
+          def id(x, y = None): return x
           ctx.actions.args().add_all([], map_each=id)  # error
         r = rule(implementation=_impl)
         """);
@@ -3672,8 +3680,88 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
     assertThat(ex)
         .hasMessageThat()
         .contains(
-            "map_each function (declared at /workspace/q/inc.bzl:2:7) must be "
-                + "declared by a top-level def statement");
+            "a nested map_each function (declared at /workspace/q/inc.bzl:2:7) must neither"
+                + " capture local variables nor have default values");
+  }
+
+  @Test
+  public void testArgsMapEachNonCapturingFunctions() throws Exception {
+    scratch.file("test/helpers.bzl", "def loaded_fn(x): return 'loaded:%s' % x");
+    scratch.file(
+        "test/rules.bzl",
+        "load(':helpers.bzl', 'loaded_fn')",
+        "_file_level = lambda x='': 'file_level:' + x",
+        getSimpleUnderTestDefinition(
+            "def local_fn(x): return 'local:%s' % x",
+            "args = ctx.actions.args()",
+            "args.add_all(['a', 'b'], map_each=lambda x: 'lambda:%s' % x)",
+            "args.add_all(['c'], map_each=lambda x: loaded_fn(x))",
+            "args.add_joined(['d', 'e'], join_with=';', map_each=local_fn)",
+            "args.add_all(['f'], map_each=_file_level)",
+            "args.set_param_file_format('multiline')",
+            "ctx.actions.write(output=out, content=args)"),
+        testingRuleDefinition);
+    scratch.file("test/BUILD", simpleBuildDefinition);
+    StarlarkRuleContext ruleContext = createRuleContext("//test:testing");
+    setRuleContext(ruleContext);
+    ev.update("file", ev.eval("ruleContext.attr.dep[DefaultInfo].files.to_list()[0]"));
+    ev.update("action", ev.eval("ruleContext.attr.dep[Actions].by_file[file]"));
+
+    assertThat(ev.eval("action.content"))
+        .isEqualTo("lambda:a\nlambda:b\nloaded:c\nlocal:d;local:e\nfile_level:f\n");
+  }
+
+  @Test
+  public void testArgsMapEachNonCapturingFunctionsSerializedIndependentlyOfOtherTargets()
+      throws Exception {
+    // The packages only differ in their names, which have the same length.
+    for (var pkg : ImmutableList.of("alone", "after")) {
+      scratch.file(pkg + "/helpers.bzl", "def path(x): return x");
+      scratch.file(
+          pkg + "/defs.bzl",
+          """
+          load(":helpers.bzl", "path")
+
+          def _impl(ctx):
+              out = ctx.actions.declare_file(ctx.label.name)
+              render = lambda x: path(x)
+              args = ctx.actions.args()
+              args.add_all(["a"], map_each = render)
+              # Retains the original function in addition to the shared one.
+              args.add_all(["b"], map_each = lambda x: "-I" + render(x), allow_closure = True)
+              ctx.actions.write(out, args)
+              return DefaultInfo(files = depset([out]))
+
+          my_rule = rule(implementation = _impl)
+          """);
+      scratch.file(
+          pkg + "/BUILD",
+          """
+          load(":defs.bzl", "my_rule")
+
+          my_rule(name = "first")
+
+          my_rule(name = "second")
+          """);
+    }
+
+    var alone = serializeCommandLineOfWriteAction("alone", "second");
+    getConfiguredTarget("//after:first");
+    var after = serializeCommandLineOfWriteAction("after", "second");
+
+    assertThat(alone).contains("alone");
+    assertThat(after).isEqualTo(alone.replace("alone", "after"));
+  }
+
+  private String serializeCommandLineOfWriteAction(String pkg, String name) throws Exception {
+    var target = getConfiguredTarget("//%s:%s".formatted(pkg, name));
+    var action = (ParameterFileWriteAction) getGeneratingAction(target, pkg + "/" + name);
+    return new ObjectCodecs(
+            ImmutableClassToInstanceMap.of(
+                OptionsChecksumCache.class, new MapBackedChecksumCache()))
+        .withCodecOverridesForTesting(ImmutableList.of(moduleCodec()))
+        .serializeMemoized(action.getCommandLine())
+        .toString(ISO_8859_1);
   }
 
   @Test
@@ -3682,9 +3770,11 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
     scratch.file(
         "test/rules.bzl",
         getSimpleUnderTestDefinition(
-            "def local_fn(x): return 'local:%s' % x",
+            "lambda_prefix = 'lambda:'",
+            "local_prefix = 'local:'",
+            "def local_fn(x): return local_prefix + x",
             "args = ctx.actions.args()",
-            "args.add_all(['a', 'b'], allow_closure=True, map_each=lambda x: 'lambda:%s' % x)",
+            "args.add_all(['a', 'b'], allow_closure=True, map_each=lambda x: lambda_prefix + x)",
             "args.add_joined(['c', 'd'], join_with=';', allow_closure=True, map_each=local_fn)",
             "args.set_param_file_format('multiline')",
             "ctx.actions.write(output=out, content=args)"),
@@ -5130,13 +5220,14 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
   }
 
   @Test
-  public void testTemplateExpansionComputedSubstitutionMapEachMustBeTopLevel() throws Exception {
+  public void testTemplateExpansionComputedSubstitutionMapEachMustNotCapture() throws Exception {
     scratch.file(
         "test/rules.bzl",
         "def _undertest_impl(ctx):",
         "",
+        "  prefix = ctx.label.name",
         "  def file_to_shortpath(file):",
-        "    return file.short_path",
+        "    return prefix + file.short_path",
         "",
         "  template_dict = ctx.actions.template_dict()",
         "  template_dict.add_joined('%files%', depset(ctx.files.template),",
@@ -5168,7 +5259,7 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
         )
         """);
 
-    checkError("//test:testing", "must be declared by a top-level def statement");
+    checkError("//test:testing", "must neither capture local variables nor have default values");
   }
 
   @Test

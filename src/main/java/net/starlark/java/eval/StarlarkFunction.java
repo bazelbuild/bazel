@@ -23,6 +23,8 @@ import com.google.common.collect.Maps;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import javax.annotation.Nullable;
 import net.starlark.java.annot.StarlarkBuiltin;
 import net.starlark.java.eval.StarlarkThread.Frame;
@@ -41,13 +43,7 @@ import net.starlark.java.syntax.Types;
 public sealed class StarlarkFunction implements StarlarkCallable {
 
   final Resolver.Function rfn;
-  // Types of functions with annotated signatures in this module (and therefore always excluding
-  // <toplevel> or <expr>), indexed by their Resolver.Function#getFunctionId(). The size of the
-  // array may be smaller than the number of functions in the file. Any function whose ID is not
-  // represented in the array, or whose entry is null, should be considered to have all parameters
-  // and return type as Any (see Types#allAnyFunction). The array itself is null if type tagging was
-  // not enabled; and empty if no function in the module has a signature with type annotations.
-  @Nullable private final Types.CallableType[] annotatedFunctionTypes;
+  private final Evaluation evaluation;
   private final Module module; // a function closes over its defining module
 
   // Index in Module.globals of ith Program global (Resolver.Binding(GLOBAL).index).
@@ -79,7 +75,7 @@ public sealed class StarlarkFunction implements StarlarkCallable {
     checkState(!rfn.isToplevel());
     return new StarlarkFunction(
         rfn,
-        outerFn.annotatedFunctionTypes,
+        outerFn.evaluation,
         outerFn.module,
         outerFn.globalIndex,
         defaultValues,
@@ -100,14 +96,14 @@ public sealed class StarlarkFunction implements StarlarkCallable {
 
   private StarlarkFunction(
       Resolver.Function rfn,
-      @Nullable Types.CallableType[] annotatedFunctionTypes,
+      Evaluation evaluation,
       Module module,
       int[] globalIndex,
       Tuple defaultValues,
       Tuple freevars,
       SymbolGenerator.Symbol<?> token) {
     this.rfn = rfn;
-    this.annotatedFunctionTypes = annotatedFunctionTypes;
+    this.evaluation = evaluation;
     this.module = module;
     this.globalIndex = globalIndex;
     this.defaultValues = defaultValues;
@@ -139,9 +135,53 @@ public sealed class StarlarkFunction implements StarlarkCallable {
     return module.getGlobal(getName()) == this;
   }
 
+  /**
+   * Returns whether this function holds values from the call of an enclosing function, either as
+   * free variables or as default parameter values. Functions defined at the top level of a file
+   * never do.
+   */
+  public boolean dependsOnEnclosingCall() {
+    return rfn.dependsOnEnclosingCall();
+  }
+
+  /**
+   * Returns an instance shared by all functions created from the same definition during the same
+   * evaluation of a file, or this function if it has default values. Must not be called on a
+   * function that {@link #dependsOnEnclosingCall}.
+   *
+   * <p>Such functions behave identically, but each one is only equal to itself. The identity token
+   * of the shared instance refers to the definition rather than to the call that happened to create
+   * the first function.
+   */
+  public StarlarkFunction canonicalize() {
+    checkState(!dependsOnEnclosingCall(), "%s depends on an enclosing call", this);
+    // All functions created from this definition during the same evaluation capture the same cells,
+    // but their default values can differ if the definition is part of a top-level comprehension.
+    if (!defaultValues.isEmpty()) {
+      return this;
+    }
+    return evaluation
+        .getCanonicalFunctions()
+        .computeIfAbsent(
+            rfn,
+            unused ->
+                new StarlarkFunction(
+                    rfn,
+                    evaluation,
+                    module,
+                    globalIndex,
+                    Tuple.empty(),
+                    // Copied since tuples are serialized by identity: sharing one with this
+                    // function, which may itself be retained, would make the serialized form depend
+                    // on which function is canonicalized first.
+                    Tuple.wrap(freevars.toArray()),
+                    SymbolGenerator.DefinitionSymbol.create(
+                        evaluation.token, rfn.getFunctionId())));
+  }
+
   @Override
   public StarlarkType getStarlarkType(StarlarkSemantics semantics) {
-    if (annotatedFunctionTypes == null) {
+    if (evaluation.annotatedFunctionTypes == null) {
       return Types.ANY;
     }
     Types.CallableType annotated = getAnnotatedFunctionType();
@@ -151,6 +191,7 @@ public sealed class StarlarkFunction implements StarlarkCallable {
   @Nullable
   private Types.CallableType getAnnotatedFunctionType() {
     int id = rfn.getFunctionId();
+    var annotatedFunctionTypes = evaluation.annotatedFunctionTypes;
     return annotatedFunctionTypes != null && id < annotatedFunctionTypes.length
         ? annotatedFunctionTypes[id]
         : null;
@@ -170,7 +211,7 @@ public sealed class StarlarkFunction implements StarlarkCallable {
   @Nullable
   @VisibleForTesting
   Types.CallableType[] getAnnotatedFunctionTypes() {
-    return annotatedFunctionTypes;
+    return evaluation.annotatedFunctionTypes;
   }
 
   // TODO(adonovan): many functions would be simpler if
@@ -629,6 +670,52 @@ public sealed class StarlarkFunction implements StarlarkCallable {
     }
   }
 
+  /**
+   * State shared by all functions created during a single evaluation of a file or expression.
+   *
+   * <p>Deserialized functions belong to an existing module, but have their own copies of both this
+   * state and the values they capture. They are thus not interchangeable with the functions created
+   * by the evaluation of that module, only with each other.
+   */
+  private static final class Evaluation {
+    // Types of functions with annotated signatures in this module (and therefore always excluding
+    // <toplevel> or <expr>), indexed by their Resolver.Function#getFunctionId(). The size of the
+    // array may be smaller than the number of functions in the file. Any function whose ID is not
+    // represented in the array, or whose entry is null, should be considered to have all parameters
+    // and return type as Any (see Types#allAnyFunction). The array itself is null if type tagging
+    // was not enabled; and empty if no function in the module has a signature with type
+    // annotations.
+    @Nullable private final Types.CallableType[] annotatedFunctionTypes;
+
+    // The identity token of the <toplevel> or <expr> function.
+    private final SymbolGenerator.Symbol<?> token;
+
+    // The instances returned by canonicalize(), or null if there are none yet.
+    @Nullable
+    private transient volatile ConcurrentMap<Resolver.Function, StarlarkFunction>
+        canonicalFunctions;
+
+    Evaluation(
+        @Nullable Types.CallableType[] annotatedFunctionTypes, SymbolGenerator.Symbol<?> token) {
+      this.annotatedFunctionTypes = annotatedFunctionTypes;
+      this.token = token;
+    }
+
+    ConcurrentMap<Resolver.Function, StarlarkFunction> getCanonicalFunctions() {
+      var result = canonicalFunctions;
+      if (result == null) {
+        synchronized (this) {
+          result = canonicalFunctions;
+          if (result == null) {
+            result = new ConcurrentHashMap<>();
+            canonicalFunctions = result;
+          }
+        }
+      }
+      return result;
+    }
+  }
+
   private static final class Toplevel extends StarlarkFunction {
     @Nullable private final TypeTable typeTable;
 
@@ -641,7 +728,7 @@ public sealed class StarlarkFunction implements StarlarkCallable {
       checkArgument(rfn.isToplevel());
       super(
           rfn,
-          typeTable == null ? null : typeTable.getAnnotatedFunctionTypes(),
+          new Evaluation(typeTable == null ? null : typeTable.getAnnotatedFunctionTypes(), token),
           module,
           globalIndex,
           /* defaultValues= */ Tuple.empty(),

@@ -17,9 +17,15 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Maps;
+import com.google.common.testing.GcFinalization;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import net.starlark.java.syntax.ParserInput;
+import net.starlark.java.syntax.Program;
+import net.starlark.java.syntax.StarlarkFile;
 import net.starlark.java.syntax.SyntaxError;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -667,6 +673,170 @@ public final class FunctionTest {
                     x = lambda v: v + 2
                     """));
     assertThat(thrown).hasMessageThat().contains("'x' redeclared at top level");
+  }
+
+  @Test
+  public void dependsOnEnclosingCall() throws Exception {
+    ev.exec(
+        """
+        _y = 10
+
+        def top(x, z = _y):
+          return x * _y
+
+        def outer(a):
+          def nested(x):
+            return x * _y
+
+          def with_default(x, y = 1):
+            return x
+
+          def middle(b):
+            return {
+                "middle_none": lambda c: c,
+                "middle_local": lambda c: c + b,
+                "middle_outer": lambda c: c + a,
+            }
+
+          result = {"nested": nested, "local": lambda x: x * a, "default": with_default}
+          result.update(middle(1))
+          return result
+
+        fns = outer(2)
+        fns["top"] = top
+        fns["top_lambda"] = lambda x: x
+        fns["comprehension_inner"] = [lambda: (lambda: i) for i in range(1)][0]()
+        # The middle lambda depends on the call of the outer one, but the first innermost lambda
+        # only captures the comprehension variable through it.
+        via_middle = [(lambda a: lambda: (lambda: i, lambda: a))(0)() for i in range(1)][0]
+        fns["via_middle_none"] = via_middle[0]
+        fns["via_middle_local"] = via_middle[1]
+        """);
+
+    var fns = Dict.cast(ev.lookup("fns"), String.class, StarlarkFunction.class, "fns");
+    assertThat(Maps.transformValues(fns, StarlarkFunction::dependsOnEnclosingCall))
+        .containsExactly(
+            "nested", false,
+            "local", true,
+            "default", true,
+            "middle_none", false,
+            "middle_local", true,
+            "middle_outer", true,
+            "top", false,
+            "top_lambda", false,
+            "comprehension_inner", false,
+            "via_middle_none", false,
+            "via_middle_local", true);
+  }
+
+  @Test
+  public void canonicalize_sharesInstancePerDefinition() throws Exception {
+    ev.exec(
+        """
+        def make(a):
+          return (lambda x: x, lambda x: [x], lambda x: x + a)
+
+        first = make(1)
+        second = make(2)
+        defaults = [lambda x = i: x for i in range(2)]
+        """);
+    var first = Sequence.cast(ev.lookup("first"), StarlarkFunction.class, "first");
+    var second = Sequence.cast(ev.lookup("second"), StarlarkFunction.class, "second");
+
+    var canonical = first.get(0).canonicalize();
+    assertThat(second.get(0)).isNotEqualTo(first.get(0));
+    assertThat(second.get(0).canonicalize()).isSameInstanceAs(canonical);
+    assertThat(first.get(1).canonicalize()).isNotEqualTo(canonical);
+    assertThrows(IllegalStateException.class, () -> first.get(2).canonicalize());
+
+    var defaults = Sequence.cast(ev.lookup("defaults"), StarlarkFunction.class, "defaults");
+    assertThat(defaults.get(0).canonicalize()).isNotEqualTo(defaults.get(1).canonicalize());
+  }
+
+  @Test
+  public void canonicalize_tokenDoesNotReferToCaller() throws Exception {
+    var file = StarlarkFile.parse(ParserInput.fromLines("def f(): return lambda x: x"));
+    var f = execAndGetF(Program.compileFile(file, Module.create()));
+
+    try (var mu = Mutability.create("test")) {
+      var thread =
+          StarlarkThread.create(
+              mu,
+              StarlarkSemantics.DEFAULT,
+              /* contextDescription= */ "",
+              SymbolGenerator.create("caller"));
+      var lambda = (StarlarkFunction) Starlark.positionalOnlyCall(thread, f);
+
+      assertThat(lambda.getToken().getOwner()).isEqualTo("caller");
+      assertThat(lambda.canonicalize().getToken().getOwner()).isEqualTo("evaluation");
+    }
+  }
+
+  @Test
+  public void canonicalize_doesNotShareInstanceBetweenModulesWithEqualOwners() throws Exception {
+    var file = StarlarkFile.parse(ParserInput.fromLines("f = lambda x: x"));
+    var program = Program.compileFile(file, Module.create());
+
+    var canonical1 = execAndGetF(program).canonicalize();
+    var canonical2 = execAndGetF(program).canonicalize();
+
+    assertThat(canonical1).isEqualTo(canonical2);
+    assertThat(canonical1).isNotSameInstanceAs(canonical2);
+  }
+
+  @Test
+  public void canonicalize_doesNotShareInstanceBetweenEvaluationsInSameModule() throws Exception {
+    try (var mu = Mutability.create("test")) {
+      var thread = StarlarkThread.createTransient(mu, StarlarkSemantics.DEFAULT);
+      var module =
+          Module.withPredeclared(
+              StarlarkSemantics.DEFAULT,
+              ImmutableMap.of("suffixes", StarlarkList.of(mu, "red", "blue")));
+      var file =
+          StarlarkFile.parse(
+              ParserInput.fromLines("[lambda x: x + s for s in [suffixes.pop(0)]][0]"));
+      var program = Program.compileFile(file, module);
+
+      var red = (StarlarkFunction) Starlark.execFileProgram(program, module, thread);
+      var canonicalRed = red.canonicalize();
+      var blue = (StarlarkFunction) Starlark.execFileProgram(program, module, thread);
+      var canonicalBlue = blue.canonicalize();
+      var green =
+          (StarlarkFunction)
+              Starlark.eval(ParserInput.fromLines("lambda x: x + 'green'"), module, thread);
+      var canonicalGreen = green.canonicalize();
+
+      assertThat(Starlark.positionalOnlyCall(thread, canonicalRed, "file.")).isEqualTo("file.red");
+      assertThat(Starlark.positionalOnlyCall(thread, canonicalBlue, "file."))
+          .isEqualTo("file.blue");
+      assertThat(Starlark.positionalOnlyCall(thread, canonicalGreen, "file."))
+          .isEqualTo("file.green");
+      assertThat(ImmutableSet.of(canonicalRed, canonicalBlue, canonicalGreen)).hasSize(3);
+    }
+  }
+
+  @Test
+  public void canonicalize_doesNotRetainModule() throws Exception {
+    var file = StarlarkFile.parse(ParserInput.fromLines("f = lambda x: x"));
+    var program = Program.compileFile(file, Module.create());
+
+    var moduleRef = new WeakReference<>(execAndGetF(program).canonicalize().getModule());
+
+    GcFinalization.awaitClear(moduleRef);
+  }
+
+  private static StarlarkFunction execAndGetF(Program program) throws Exception {
+    var module = Module.create();
+    try (var mu = Mutability.create("test")) {
+      var thread =
+          StarlarkThread.create(
+              mu,
+              StarlarkSemantics.DEFAULT,
+              /* contextDescription= */ "",
+              SymbolGenerator.create("evaluation"));
+      Starlark.execFileProgram(program, module, thread);
+    }
+    return (StarlarkFunction) module.getGlobal("f");
   }
 
   // Regression test for b/385394075
