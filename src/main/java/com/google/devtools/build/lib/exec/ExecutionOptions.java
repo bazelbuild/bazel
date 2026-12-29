@@ -648,12 +648,12 @@ public abstract class ExecutionOptions extends OptionsBase {
       effectTags = {OptionEffectTag.EXECUTION},
       metadataTags = {OptionMetadataTag.EXPERIMENTAL},
       help =
-          "If set, local actions get each resource in the order in which they asked for it. An"
-              + " action that needs several CPUs, for example, is no longer passed by actions that"
-              + " need only one, for as long as there are any. Actions that don't need the"
-              + " missing resource can still start. The cost: CPUs and other resources can be idle"
-              + " until enough running actions have ended for the action whose turn it is, even if"
-              + " other waiting actions could use them. This can make a build slower.")
+          "If set, the oldest waiting local action that is missing a resource, such as memory or"
+              + " CPUs, is only passed by others that don't make it wait longer for that resource."
+              + " Otherwise, an action that needs several CPUs, for example, can wait for as long"
+              + " as there are actions that need only one. The cost: CPUs and other resources can"
+              + " be idle until enough running actions have ended for the action whose turn it is,"
+              + " even if other waiting actions could use them. This can make a build slower.")
   public abstract boolean getPreventLocalActionStarvation();
 
   /**
