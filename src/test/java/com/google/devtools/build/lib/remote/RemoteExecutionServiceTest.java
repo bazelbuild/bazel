@@ -78,6 +78,8 @@ import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.ActionInputMap;
+import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Priority;
+import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Reason;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionOutputDirectoryHelper;
 import com.google.devtools.build.lib.actions.ActionUploadFinishedEvent;
@@ -181,6 +183,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.random.RandomGeneratorFactory;
@@ -258,7 +261,7 @@ public class RemoteExecutionServiceTest {
     remoteOptions = Options.getDefaults(RemoteOptions.class);
     executionOptions = Options.getDefaults(ExecutionOptions.class);
 
-    fs = new InMemoryFileSystem(new JavaClock(), DigestHashFunction.SHA256);
+    fs = spy(new InMemoryFileSystem(new JavaClock(), DigestHashFunction.SHA256));
 
     execRoot = fs.getPath("/execroot/_main");
     execRoot.createDirectoryAndParents();
@@ -1363,6 +1366,61 @@ public class RemoteExecutionServiceTest {
     assertThat(path.isSymbolicLink()).isTrue();
     assertThat(path.readSymbolicLink()).isEqualTo(PathFragment.create("../../foo"));
     assertThat(context.isLockOutputFilesCalled()).isTrue();
+  }
+
+  @Test
+  public void downloadOutputs_outputSymlinkToFileBeingPrefetched_waitsForMove() throws Exception {
+    Artifact target = ActionsTestUtil.createArtifact(artifactRoot, "target");
+    Digest digest = cache.addContents(remoteActionExecutionContext, "target-contents");
+    var targetMetadata =
+        FileArtifactValue.createForRemoteFile(
+            DigestUtil.toBinaryDigest(digest), digest.getSizeBytes(), /* locationIndex= */ 1);
+    ActionResult.Builder builder = ActionResult.newBuilder();
+    builder.addOutputSymlinksBuilder().setPath("outputs/link").setTarget("target");
+    RemoteActionResult result =
+        RemoteActionResult.createFromCache(CachedActionResult.remote(builder.build()));
+    Spawn spawn = newSpawnFromResult(result);
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+    createOutputDirectories(spawn);
+    var downloadThread = new TestThread(() -> service.downloadOutputs(action, result));
+    // Without native support for symlinks, a symlink to a file is a copy of it. On Windows, the
+    // file can't be read while the handle that was used to move it into place is still open.
+    var handleOpen = new AtomicBoolean();
+    doReturn(false).when(fs).supportsSymbolicLinksNatively(any());
+    doAnswer(
+            invocation -> {
+              handleOpen.set(true);
+              var renamed = invocation.callRealMethod();
+              downloadThread.start();
+              ActionInputPrefetcherTestBase.awaitFinishedOrWaitingForLock(downloadThread);
+              handleOpen.set(false);
+              return renamed;
+            })
+        .when(fs)
+        .renameTo(any(), eq(target.getPath().asFragment()));
+    Path link = execRoot.getRelative("outputs/link");
+    doAnswer(
+            invocation -> {
+              if (handleOpen.get()) {
+                throw new IOException("The file is being used by another process");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(fs)
+        .createSymbolicLink(eq(link.asFragment()), any(), any());
+
+    getFromFuture(
+        newActionInputFetcher()
+            .prefetchFilesInterruptibly(
+                /* action= */ null,
+                ImmutableList.of(target),
+                unused -> targetMetadata,
+                Priority.MEDIUM,
+                Reason.INPUTS));
+
+    downloadThread.joinAndAssertState(WAIT_TIMEOUT_MILLISECONDS);
+    assertThat(readContent(link, UTF_8)).isEqualTo("target-contents");
   }
 
   @Test
@@ -3668,28 +3726,29 @@ public class RemoteExecutionServiceTest {
   }
 
   private FakeSpawnExecutionContext newSpawnExecutionContext(Spawn spawn, FileOutErr outErr) {
-    var actionInputFetcher =
-        new RemoteActionInputFetcher(
-            new Reporter(EventBusEventHandler.createWithNewEventBus()),
-            "none",
-            "none",
-            cache,
-            execRoot,
-            tempPathGenerator,
-            remoteOutputChecker,
-            ActionOutputDirectoryHelper.createForTesting(),
-            OutputPermissions.READONLY);
-
     var actionFileSystem =
         new RemoteActionFileSystem(
             fs,
             execRoot.asFragment(),
             artifactRoot.getRoot().asPath().relativeTo(execRoot).getPathString(),
             new ActionInputMap(0),
-            actionInputFetcher);
+            newActionInputFetcher());
 
     return new FakeSpawnExecutionContext(
         spawn, fakeFileCache, execRoot, outErr, ImmutableClassToInstanceMap.of(), actionFileSystem);
+  }
+
+  private RemoteActionInputFetcher newActionInputFetcher() {
+    return new RemoteActionInputFetcher(
+        new Reporter(EventBusEventHandler.createWithNewEventBus()),
+        "none",
+        "none",
+        cache,
+        execRoot,
+        tempPathGenerator,
+        remoteOutputChecker,
+        ActionOutputDirectoryHelper.createForTesting(),
+        OutputPermissions.READONLY);
   }
 
   private RemoteExecutionService newRemoteExecutionService() {

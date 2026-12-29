@@ -506,6 +506,7 @@ java_library(
         "//src/tools/remote:__subpackages__",
     ],
     deps = [
+        ":abstract_action_input_prefetcher",
         ":path_canonicalizer",
         ":remote_action_input_fetcher",
         "//src/main/java/com/google/devtools/build/lib/actions",
@@ -1312,6 +1313,7 @@ java_library(
         ":ExecutionStatusException",
         ":ReferenceCountedChannel",
         ":Retrier",
+        ":abstract_action_input_prefetcher",
         ":api_version",
         ":client_api_version",
         ":combined_cache",

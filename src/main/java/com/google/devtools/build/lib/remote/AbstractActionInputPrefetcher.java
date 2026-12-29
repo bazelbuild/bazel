@@ -64,6 +64,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.SymlinkTargetType;
 import io.reactivex.rxjava3.core.Completable;
 import java.io.IOException;
 import java.io.InputStream;
@@ -90,8 +91,10 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
   // Excludes opening a file while a download is being moved to its path. The file is visible at the
   // path as soon as it has been renamed, but Windows only closes the handle used to rename it
   // afterwards. Until then, opening the file through java.io, which doesn't share it for deletion,
-  // fails since it is "being used by another process". Keyed by paths on the host file system,
-  // which all prefetchers share. No other lock is acquired while holding one of these.
+  // fails since it is "being used by another process". The same goes for a file that is being
+  // copied to the path in place of a symlink. Keyed by paths on the host file system, which all
+  // prefetchers share. No other lock is acquired while holding one of these, except by
+  // lockForSymlink, which acquires two of them in the order defined by Striped#bulkGet.
   private static final Striped<ReadWriteLock> downloadedFileLocks =
       Striped.lazyWeakReadWriteLock(Integer.MAX_VALUE);
 
@@ -948,13 +951,71 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
                 // exist yet.
                 checkNotNull(linkPath.getParentDirectory()).createDirectoryAndParents();
               }
-              // Delete the link path if it already exists. This is the case for tree artifacts,
-              // whose root directory is created before the action runs.
-              linkPath.delete();
-              linkPath.createSymbolicLink(symlink.targetPath());
+              var locks = lockForSymlink(linkPath, symlink.targetPath());
+              try {
+                // Delete the link path if it already exists. This is the case for tree artifacts,
+                // whose root directory is created before the action runs.
+                linkPath.delete();
+                linkPath.createSymbolicLink(symlink.targetPath());
+              } finally {
+                locks.forEach(Lock::unlock);
+              }
               return Completable.complete();
             }),
         forceRefetch(linkPath));
+  }
+
+  /**
+   * Creates a symlink on the host file system whose target may be an input that is being prefetched
+   * for another action.
+   *
+   * <p>Without native support for symlinks, as on Windows by default, a symlink to an existing file
+   * is a copy of it, which must not be made while the target is being put in place.
+   */
+  static void createSymbolicLink(Path linkPath, PathFragment target, SymlinkTargetType type)
+      throws IOException {
+    if (linkPath.getFileSystem().supportsSymbolicLinksNatively(linkPath.asFragment())) {
+      linkPath.createSymbolicLink(target, type);
+      return;
+    }
+    var locks = lockForSymlink(linkPath, target);
+    try {
+      linkPath.createSymbolicLink(target, type);
+    } finally {
+      locks.forEach(Lock::unlock);
+    }
+  }
+
+  /**
+   * Acquires the locks needed to create a symlink on the host file system: the write lock of the
+   * link and, if the symlink may be a copy of its target, the read lock of the target.
+   */
+  private static List<Lock> lockForSymlink(Path linkPath, PathFragment target) {
+    var paths = new ArrayList<PathFragment>(2);
+    paths.add(linkPath.asFragment());
+    if (!linkPath.getFileSystem().supportsSymbolicLinksNatively(linkPath.asFragment())) {
+      Path targetPath = checkNotNull(linkPath.getParentDirectory()).getRelative(target);
+      Path targetParent = targetPath.getParentDirectory();
+      if (targetParent != null) {
+        // Downloads into external repos follow the symlinks to directories, so their locks do too.
+        try {
+          targetPath = targetParent.resolveSymbolicLinks().getChild(targetPath.getBaseName());
+        } catch (IOException e) {
+          // The target doesn't exist, so there is nothing to copy.
+        }
+      }
+      paths.add(targetPath.asFragment());
+    }
+    ReadWriteLock linkLock = downloadedFileLocks.get(linkPath.asFragment());
+    var locks = new ArrayList<Lock>(2);
+    // The target may itself be a symlink that is being replaced, so always locking the link first
+    // could deadlock. If both paths share a lock, it has to be the write lock.
+    for (ReadWriteLock pathLock : downloadedFileLocks.bulkGet(paths)) {
+      Lock lock = pathLock == linkLock ? pathLock.writeLock() : pathLock.readLock();
+      lock.lock();
+      locks.add(lock);
+    }
+    return locks;
   }
 
   /**
