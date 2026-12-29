@@ -1037,6 +1037,30 @@ public final class ProfilerTest {
   }
 
   @Test
+  public void remoteExecutionOmitsCorrelationByDefault() throws Exception {
+    var buffer = start(getAllProfilerTasks(), JSON_TRACE_FILE_FORMAT);
+    try (SilentCloseable c =
+        profiler.profileRemoteExecution(
+            "execute remotely",
+            "TestRunner",
+            () -> {
+              throw new AssertionError("Unexpected primary output lookup");
+            },
+            "action-id")) {
+      clock.advanceMillis(1);
+    }
+    profiler.stop();
+
+    var profile = new JsonProfile(new ByteArrayInputStream(buffer.toByteArray()));
+    var event =
+        profile.getTraceEvents().stream()
+            .filter(e -> e.name().equals("execute remotely"))
+            .collect(onlyElement());
+    assertThat(event.primaryOutputPath()).isNull();
+    assertThat(event.args()).isNull();
+  }
+
+  @Test
   public void testPrimaryOutputForAction() throws Exception {
     ByteArrayOutputStream buffer = new ByteArrayOutputStream();
 

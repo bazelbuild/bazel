@@ -622,7 +622,8 @@ public final class Profiler {
                   description,
                   primaryOutput,
                   targetLabel,
-                  configuration);
+                  configuration,
+                  /* remoteActionId= */ null);
           if (currentWriter != null) {
             currentWriter.enqueue(data);
           }
@@ -793,6 +794,25 @@ public final class Profiler {
   }
 
   /**
+   * Profiles a remote spawn with its REAPI action ID when primary outputs are requested. The
+   * supplier may return null for a synthetic spawn without a primary output.
+   */
+  public SilentCloseable profileRemoteExecution(
+      String description, String mnemonic, Supplier<String> primaryOutput, String actionId) {
+    if (!includePrimaryOutput || !isProfiling(ProfilerTask.REMOTE_EXECUTION)) {
+      return profile(ProfilerTask.REMOTE_EXECUTION, description);
+    }
+    return profileAction(
+        ProfilerTask.REMOTE_EXECUTION,
+        mnemonic,
+        description,
+        primaryOutput.get(),
+        /* targetLabel= */ null,
+        /* configuration= */ null,
+        actionId);
+  }
+
+  /**
    * Similar to {@link #profile}, but specific to action-related events. Takes an extra argument:
    * primaryOutput.
    */
@@ -803,6 +823,24 @@ public final class Profiler {
       String primaryOutput,
       String targetLabel,
       String configuration) {
+    return profileAction(
+        type,
+        mnemonic,
+        description,
+        primaryOutput,
+        targetLabel,
+        configuration,
+        /* remoteActionId= */ null);
+  }
+
+  private SilentCloseable profileAction(
+      ProfilerTask type,
+      String mnemonic,
+      String description,
+      @Nullable String primaryOutput,
+      @Nullable String targetLabel,
+      @Nullable String configuration,
+      @Nullable String remoteActionId) {
     checkNotNull(description);
     if (isActive() && isProfiling(type)) {
       final long startTimeNanos = clock.nanoTime();
@@ -817,7 +855,8 @@ public final class Profiler {
               mnemonic,
               includePrimaryOutput ? primaryOutput : null,
               includeTargetLabel ? targetLabel : null,
-              includeConfiguration ? configuration : null);
+              includeConfiguration ? configuration : null,
+              remoteActionId);
         } finally {
           releaseLane(lane);
         }
@@ -887,7 +926,8 @@ public final class Profiler {
       String mnemonic,
       @Nullable String primaryOutput,
       @Nullable String targetLabel,
-      @Nullable String configuration) {
+      @Nullable String configuration,
+      @Nullable String remoteActionId) {
     if (isActive()) {
       long endTimeNanos = clock.nanoTime();
       long duration = endTimeNanos - startTimeNanos;
@@ -903,7 +943,8 @@ public final class Profiler {
                 description,
                 primaryOutput,
                 targetLabel,
-                configuration));
+                configuration,
+                remoteActionId));
       }
     }
   }
