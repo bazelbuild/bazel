@@ -22,10 +22,14 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId;
 import com.google.devtools.build.lib.buildeventstream.GenericBuildEvent;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import java.util.Collection;
+import javax.annotation.Nullable;
 
 /** Event indicating that a package couldn't be loaded, or was loaded with errors. */
-record PackageFailedEvent(PackageIdentifier packageId, String message) implements BuildEvent {
+record PackageFailedEvent(
+    PackageIdentifier packageId, String message, @Nullable FailureDetail failureDetail)
+    implements BuildEvent {
 
   @Override
   public BuildEventId getEventId() {
@@ -39,12 +43,14 @@ record PackageFailedEvent(PackageIdentifier packageId, String message) implement
 
   @Override
   public BuildEventStreamProtos.BuildEvent asStreamProto(BuildEventContext context) {
-    return GenericBuildEvent.protoChaining(this)
-        .setAborted(
-            BuildEventStreamProtos.Aborted.newBuilder()
-                .setReason(BuildEventStreamProtos.Aborted.AbortReason.LOADING_FAILURE)
-                .setDescription(message))
-        .build();
+    BuildEventStreamProtos.Aborted.Builder aborted =
+        BuildEventStreamProtos.Aborted.newBuilder()
+            .setReason(BuildEventStreamProtos.Aborted.AbortReason.LOADING_FAILURE)
+            .setDescription(message);
+    if (failureDetail != null) {
+      aborted.setFailureDetail(failureDetail);
+    }
+    return GenericBuildEvent.protoChaining(this).setAborted(aborted).build();
   }
 
   /** The error stays in Skyframe, so a later command that needs the package must report it too. */

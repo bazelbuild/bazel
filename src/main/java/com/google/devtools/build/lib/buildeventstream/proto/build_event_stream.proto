@@ -514,6 +514,11 @@ message Aborted {
   // A human readable description with more details about there reason, where
   // available and useful.
   string description = 2;
+
+  // Machine-readable details of the failure, such as its code, subject and
+  // location. Only set for some loading failures. The event of a missing target
+  // has no location, since several targets can refer to it.
+  failure_details.FailureDetail failure_detail = 3;
 }
 
 // Payload of an event indicating the beginning of a new build. Usually, events

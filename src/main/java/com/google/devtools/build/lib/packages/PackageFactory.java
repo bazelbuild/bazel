@@ -41,7 +41,6 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
-import com.google.devtools.build.lib.server.FailureDetails.PackageLoading.Code;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
@@ -548,9 +547,7 @@ public final class PackageFactory {
       try (var updater = pkgBuilder.updateStartedThreadComputationSteps(thread)) {
         Starlark.execFileProgram(buildFileProgram, module, thread);
       } catch (EvalException ex) {
-        pkgBuilder
-            .getLocalEventHandler()
-            .handle(Package.error(null, ex.getMessageWithStack(), Code.STARLARK_EVAL_ERROR));
+        pkgBuilder.getLocalEventHandler().handle(Package.evalError(ex));
         pkgBuilder.setContainsErrors();
       } catch (InterruptedException ex) {
         if (pkgBuilder.containsErrors()) {

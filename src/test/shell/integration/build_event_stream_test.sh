@@ -1926,4 +1926,107 @@ EOF
   expect_log 'code: GLOB_IO_EXCEPTION'
 }
 
+# Logs the failure detail of the Aborted events that have the given line, such
+# as 'name: "//foo"', in their id.
+function log_failure_detail_of_aborted() {
+  awk -v line="$1" '
+      /^id \{/ { in_id = 1; matches = 0 }
+      in_id && index($0, line) { matches = 1 }
+      /^\}/ { in_id = 0; in_aborted = 0 }
+      /^aborted \{/ { in_aborted = matches }
+      in_aborted && /^  failure_detail \{/ { in_detail = 1 }
+      in_detail { print }
+      /^  \}/ { in_detail = 0 }' bep.txt > "$TEST_log"
+}
+
+function test_failure_detail_of_aborted_package() {
+  mkdir -p eval_error syntax_error wrong_label/sub missing_dep
+  cat > eval_error/defs.bzl <<'EOF'
+def my_macro():
+    fail("not today")
+EOF
+  cat > eval_error/BUILD <<'EOF'
+load(":defs.bzl", "my_macro")
+
+my_macro()
+EOF
+  cat > syntax_error/BUILD <<'EOF'
+filegroup(name = "ok")
+this is not Starlark
+EOF
+  touch wrong_label/sub/BUILD
+  cat > wrong_label/BUILD <<'EOF'
+filegroup(name = "ok")
+filegroup(name = "sub/bad")
+EOF
+  cat > missing_dep/BUILD <<'EOF'
+filegroup(name = "bad", srcs = ["//missing/pkg:lib"])
+EOF
+
+  local -r packages="//eval_error:all + //syntax_error:all + //wrong_label:all"
+  # The second run gets the errors from the warm server.
+  for _ in 1 2; do
+    rm -f bep.txt
+    bazel query --keep_going --build_event_text_file=bep.txt \
+      "deps($packages + //missing_dep:all)" >& "$TEST_log" \
+      && fail "query succeeded"
+
+    # The location is that of the innermost call.
+    log_failure_detail_of_aborted 'name: "//eval_error"'
+    expect_log 'code: STARLARK_EVAL_ERROR'
+    expect_log 'subject: "eval_error"'
+    expect_log 'file: ".*/eval_error/defs.bzl"'
+    expect_log 'line: 2'
+
+    log_failure_detail_of_aborted 'name: "//syntax_error"'
+    expect_log 'code: SYNTAX_ERROR'
+    expect_log 'subject: "syntax_error"'
+    expect_log 'file: ".*/syntax_error/BUILD"'
+    expect_log 'line: 2'
+
+    log_failure_detail_of_aborted 'name: "//wrong_label"'
+    expect_log 'code: LABEL_CROSSES_PACKAGE_BOUNDARY'
+    expect_log 'subject: "wrong_label"'
+    expect_log 'file: ".*/wrong_label/BUILD"'
+    expect_log 'line: 2'
+
+    log_failure_detail_of_aborted 'name: "//missing/pkg"'
+    expect_log 'code: BUILD_FILE_MISSING'
+    expect_log 'subject: "missing/pkg"'
+  done
+}
+
+function test_failure_detail_of_aborted_missing_target() {
+  mkdir -p failing
+  cat > failing/BUILD <<'EOF'
+filegroup(name = "one", srcs = ["//pkg:nope"])
+filegroup(name = "two", srcs = ["//pkg:nope"])
+EOF
+
+  bazel build --keep_going --build_event_text_file=bep.txt //failing:all \
+    >& "$TEST_log" && fail "build succeeded"
+
+  # Two targets have the reference, so the event doesn't have a location.
+  log_failure_detail_of_aborted 'unconfigured_label {'
+  expect_log_once 'failure_detail'
+  expect_log 'code: TARGET_MISSING'
+  expect_log 'subject: "//pkg:nope"'
+  expect_not_log 'location'
+}
+
+function test_failure_detail_of_aborted_pattern() {
+  bazel build --keep_going --nobuild --build_event_text_file=bep.txt \
+    //pkg:nope //missing/pkg:all //pkg::wrong >& "$TEST_log" \
+    && fail "build succeeded"
+
+  log_failure_detail_of_aborted 'pattern: "//pkg:nope"'
+  expect_log 'code: TARGET_MISSING'
+  expect_log 'subject: "//pkg:nope"'
+  log_failure_detail_of_aborted 'pattern: "//missing/pkg:all"'
+  expect_log 'code: BUILD_FILE_MISSING'
+  expect_log 'subject: "missing/pkg"'
+  log_failure_detail_of_aborted 'pattern: "//pkg::wrong"'
+  expect_log 'target_patterns'
+}
+
 run_suite "Integration tests for the build event stream"

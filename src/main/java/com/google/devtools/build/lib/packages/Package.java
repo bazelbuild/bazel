@@ -759,14 +759,30 @@ public class Package extends Packageoid {
    * Returns an error {@link Event} with {@link Location} and {@link DetailedExitCode} properties.
    */
   public static Event error(Location location, String message, Code code) {
+    return errorWithDetailedExitCode(location, message, createDetailedExitCode(message, code));
+  }
+
+  private static DetailedExitCode createDetailedExitCode(String message, Code code) {
+    return DetailedExitCode.of(
+        FailureDetail.newBuilder()
+            .setMessage(message)
+            .setPackageLoading(PackageLoading.newBuilder().setCode(code))
+            .build());
+  }
+
+  /**
+   * Returns an error {@link Event} for an error in the evaluation of a BUILD file.
+   *
+   * <p>The message has the stack, so the event itself has no location. The failure detail has the
+   * innermost one.
+   */
+  public static Event evalError(EvalException e) {
+    String message = e.getMessageWithStack();
     return errorWithDetailedExitCode(
-        location,
+        /* location= */ null,
         message,
-        DetailedExitCode.of(
-            FailureDetail.newBuilder()
-                .setMessage(message)
-                .setPackageLoading(PackageLoading.newBuilder().setCode(code))
-                .build()));
+        createDetailedExitCode(message, Code.STARLARK_EVAL_ERROR)
+            .withLocationIfAbsent(e.getInnermostLocation()));
   }
 
   /** Similar to {@link #error} but with a custom {@link DetailedExitCode}. */

@@ -378,7 +378,14 @@ public abstract class PackageFunction implements SkyFunction {
     try {
       value = computePackageoid(key, env);
     } catch (PackageFunctionException e) {
-      env.getListener().post(new PackageFailedEvent(packageId, e.getCause().getMessage()));
+      Exception cause = e.getCause();
+      DetailedExitCode detailedExitCode = DetailedException.getDetailedExitCode(cause);
+      env.getListener()
+          .post(
+              new PackageFailedEvent(
+                  packageId,
+                  cause.getMessage(),
+                  detailedExitCode != null ? detailedExitCode.getFailureDetail() : null));
       throw e;
     }
     if (value instanceof PackageValue packageValue && packageValue.getPackage().containsErrors()) {
@@ -387,7 +394,12 @@ public abstract class PackageFunction implements SkyFunction {
           .post(
               new PackageFailedEvent(
                   packageId,
-                  failureDetail != null ? failureDetail.getMessage() : "package contains errors"));
+                  failureDetail != null ? failureDetail.getMessage() : "package contains errors",
+                  failureDetail != null
+                      ? DetailedExitCode.of(failureDetail)
+                          .withSubjectIfAbsent(packageId.toString())
+                          .getFailureDetail()
+                      : null));
     }
     return value;
   }
@@ -1267,9 +1279,7 @@ public abstract class PackageFunction implements SkyFunction {
               ((Package.Builder) pkgBuilder)
                   .expandAllRemainingMacros(starlarkBuiltinsValue.starlarkSemantics);
             } catch (EvalException ex) {
-              pkgBuilder
-                  .getLocalEventHandler()
-                  .handle(Package.error(null, ex.getMessageWithStack(), Code.STARLARK_EVAL_ERROR));
+              pkgBuilder.getLocalEventHandler().handle(Package.evalError(ex));
               pkgBuilder.setContainsErrors();
             }
           }

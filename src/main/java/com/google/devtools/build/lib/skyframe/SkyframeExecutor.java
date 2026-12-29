@@ -3516,7 +3516,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
         cyclesReporter.reportCycles(errorInfo.getCycleInfo(), key, eventHandler);
         // Fallback: we don't know which patterns failed, specifically, so we report the entire
         // set as being in error.
-        eventHandler.post(PatternExpandingError.failed(targetPatterns, exc.getMessage()));
+        eventHandler.post(PatternExpandingError.failed(targetPatterns, exc));
       } else {
         exc = constructNoCycleTargetParsingException(eventHandler, targetPatterns, errorInfo);
       }
@@ -3528,24 +3528,23 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       ExtendedEventHandler eventHandler, List<String> targetPatterns, ErrorInfo errorInfo) {
     Exception e = checkNotNull(errorInfo.getException());
     DetailedExitCode detailedExitCode = traverseExceptionChain(e);
-    if (!(e instanceof TargetParsingException)) {
-      // If it's a TargetParsingException, then the TargetPatternPhaseFunction has already
-      // reported the error, so we don't need to report it again.
-      eventHandler.post(PatternExpandingError.failed(targetPatterns, e.getMessage()));
-    }
-
     // Following SkyframeTargetPatternEvaluator, we create with a new TargetParsingException either
     // with an existing DetailedExitCode, or with a FailureDetail Code.
     Throwable cause = e instanceof TargetParsingException ? e.getCause() : e;
-    TargetParsingException result =
+    TargetParsingException exc =
         detailedExitCode != null
             ? new TargetParsingException(e.getMessage(), cause, detailedExitCode)
             : new TargetParsingException(
                 e.getMessage(), cause, TargetPatterns.Code.TARGET_PATTERN_PARSE_FAILURE);
-    if (e instanceof TargetParsingException tpe && tpe.getTargetPattern() != null) {
-      result = result.withTargetPattern(tpe.getTargetPattern());
+    if (!(e instanceof TargetParsingException)) {
+      // If it's a TargetParsingException, then the TargetPatternPhaseFunction has already
+      // reported the error, so we don't need to report it again.
+      eventHandler.post(PatternExpandingError.failed(targetPatterns, exc));
     }
-    return result;
+    if (e instanceof TargetParsingException tpe && tpe.getTargetPattern() != null) {
+      exc = exc.withTargetPattern(tpe.getTargetPattern());
+    }
+    return exc;
   }
 
   @Nullable

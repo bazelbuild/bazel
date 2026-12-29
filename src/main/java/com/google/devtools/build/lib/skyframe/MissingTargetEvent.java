@@ -36,9 +36,16 @@ import java.util.Collection;
  * a target.
  *
  * <p>This can be posted several times for a label, but the build event stream only has the first of
- * these events. So the message must not name the target that has the reference.
+ * these events. So the message and the failure detail must not name the target that has the
+ * reference.
  */
-public record MissingTargetEvent(Label label, String message) implements BuildEvent {
+public record MissingTargetEvent(Label label, String message, FailureDetail failureDetail)
+    implements BuildEvent {
+
+  public MissingTargetEvent {
+    // The location, if there is one, is that of a target that has the reference.
+    failureDetail = failureDetail.toBuilder().clearLocation().build();
+  }
 
   /**
    * Posts an event if {@code e}, the error for a reference to a label, or one of its causes says
@@ -54,7 +61,11 @@ public record MissingTargetEvent(Label label, String message) implements BuildEv
           && !(cause instanceof TargetNotInScopeException)
           && !noSuchTarget.hasTarget()
           && noSuchTarget.getLabel() != null) {
-        handler.post(new MissingTargetEvent(noSuchTarget.getLabel(), noSuchTarget.getMessage()));
+        handler.post(
+            new MissingTargetEvent(
+                noSuchTarget.getLabel(),
+                noSuchTarget.getMessage(),
+                noSuchTarget.getDetailedExitCode().getFailureDetail()));
         return;
       }
       if (cause instanceof ConfiguredValueCreationException configuredTargetError) {
@@ -63,7 +74,7 @@ public record MissingTargetEvent(Label label, String message) implements BuildEv
           if (rootCause instanceof LoadingFailedCause
               && detail != null
               && detail.getPackageLoading().getCode() == PackageLoading.Code.TARGET_MISSING) {
-            handler.post(new MissingTargetEvent(rootCause.getLabel(), detail.getMessage()));
+            handler.post(new MissingTargetEvent(rootCause.getLabel(), detail.getMessage(), detail));
           }
         }
         return;
@@ -88,7 +99,8 @@ public record MissingTargetEvent(Label label, String message) implements BuildEv
         .setAborted(
             BuildEventStreamProtos.Aborted.newBuilder()
                 .setReason(BuildEventStreamProtos.Aborted.AbortReason.LOADING_FAILURE)
-                .setDescription(message))
+                .setDescription(message)
+                .setFailureDetail(failureDetail))
         .build();
   }
 
