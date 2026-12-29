@@ -14,11 +14,14 @@
 
 package com.google.devtools.build.lib.packages;
 
-import com.google.auto.value.AutoValue;
+import static java.util.Objects.requireNonNull;
+
 import com.google.common.base.Preconditions;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
+import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
+import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import javax.annotation.Nullable;
@@ -149,27 +152,48 @@ public class InputFile extends FileTarget {
 
   @Override
   public TargetData reduceForSerialization() {
-    return new AutoValue_InputFile_InputFileData(getLocation(), getLabel(), getInputPath());
+    return new InputFileData(getLocation(), getLabel(), getInputPath());
   }
 
-  @AutoValue
-  abstract static class InputFileData implements TargetData {
+  /** Serialized {@link TargetData} representation of an {@link InputFile}. */
+  @AutoCodec
+  @VisibleForSerialization
+  public record InputFileData(Location location, Label label, Path inputPath)
+      implements TargetData {
+    public InputFileData {
+      requireNonNull(location, "location");
+      requireNonNull(label, "label");
+      requireNonNull(inputPath, "inputPath");
+    }
+
     @Override
-    public final String getTargetKind() {
+    public String getTargetKind() {
       return targetKind();
     }
 
     @Override
-    public final boolean isFile() {
+    public Location getLocation() {
+      return location;
+    }
+
+    @Override
+    public Label getLabel() {
+      return label;
+    }
+
+    @Override
+    public boolean isFile() {
       return true;
     }
 
     @Override
-    public final boolean isInputFile() {
+    public boolean isInputFile() {
       return true;
     }
 
     @Override
-    public abstract Path getInputPath();
+    public Path getInputPath() {
+      return inputPath;
+    }
   }
 }

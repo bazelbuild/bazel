@@ -23,6 +23,7 @@ import com.google.devtools.build.lib.skyframe.serialization.AsyncDeserialization
 import com.google.devtools.build.lib.skyframe.serialization.DeferredObjectCodec;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationContext;
 import com.google.devtools.build.lib.skyframe.serialization.SerializationException;
+import com.google.devtools.build.lib.skyframe.serialization.ValueSharingAdapter;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import java.io.IOException;
@@ -37,12 +38,23 @@ import net.starlark.java.syntax.Location;
  * <p>For Starlark rules, {@link RuleClassData} is reduced to {@link
  * RuleDataCodec.StarlarkRuleClassData}.
  */
-final class RuleDataCodec extends DeferredObjectCodec<RuleData> {
+public final class RuleDataCodec extends DeferredObjectCodec<RuleData> {
+  private static final ValueSharingAdapter<RuleData> VALUE_SHARING_CODEC =
+      new ValueSharingAdapter<>(new RuleDataCodec());
+
   private static final byte RULE_CLASS_IS_STARLARK = 0b0000_0001;
   private static final byte RULE_TAGS_MASK = 0b0000_0010;
   private static final byte DEPRECATION_WARNING_MASK = 0b0000_0100;
   private static final byte IS_TEST_ONLY_MASK = 0b0000_1000;
   private static final byte TEST_TIMEOUT_MASK = 0b0001_0000;
+
+  /** Returns a value-sharing codec for {@link RuleData}. */
+  public static DeferredObjectCodec<RuleData> valueSharingCodec() {
+    return VALUE_SHARING_CODEC;
+  }
+
+  // Narrows constructor visibility; callers should use AutoRegistry or valueSharingCodec().
+  private RuleDataCodec() {}
 
   @Override
   public Class<RuleData> getEncodedClass() {

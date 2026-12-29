@@ -14,13 +14,16 @@
 
 package com.google.devtools.build.lib.packages;
 
-import com.google.auto.value.AutoValue;
+import static java.util.Objects.requireNonNull;
+
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.packages.PackageSpecification.PackageGroupContents;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading.Code;
+import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
+import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import java.util.Collection;
 import java.util.List;
 import javax.annotation.Nullable;
@@ -168,14 +171,31 @@ public class PackageGroup implements Target {
 
   @Override
   public TargetData reduceForSerialization() {
-    return new AutoValue_PackageGroup_PackageGroupData(getLocation(), getLabel());
+    return new PackageGroupData(getLocation(), getLabel());
   }
 
-  @AutoValue
-  abstract static class PackageGroupData implements TargetData {
+  /** Serialized {@link TargetData} representation of a {@link PackageGroup}. */
+  @AutoCodec
+  @VisibleForSerialization
+  public record PackageGroupData(Location location, Label label) implements TargetData {
+    public PackageGroupData {
+      requireNonNull(location, "location");
+      requireNonNull(label, "label");
+    }
+
     @Override
-    public final String getTargetKind() {
+    public String getTargetKind() {
       return targetKind();
+    }
+
+    @Override
+    public Location getLocation() {
+      return location;
+    }
+
+    @Override
+    public Label getLabel() {
+      return label;
     }
   }
 }

@@ -14,7 +14,8 @@
 
 package com.google.devtools.build.lib.packages;
 
-import com.google.auto.value.AutoValue;
+import static java.util.Objects.requireNonNull;
+
 import com.google.common.base.Predicate;
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.ImmutableSortedSet;
@@ -25,6 +26,8 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading.Code;
+import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
+import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -321,14 +324,31 @@ public class EnvironmentGroup implements Target {
 
   @Override
   public TargetData reduceForSerialization() {
-    return new AutoValue_EnvironmentGroup_EnvironmentGroupData(getLocation(), getLabel());
+    return new EnvironmentGroupData(getLocation(), getLabel());
   }
 
-  @AutoValue
-  abstract static class EnvironmentGroupData implements TargetData {
+  /** Serialized {@link TargetData} representation of an {@link EnvironmentGroup}. */
+  @AutoCodec
+  @VisibleForSerialization
+  public record EnvironmentGroupData(Location location, Label label) implements TargetData {
+    public EnvironmentGroupData {
+      requireNonNull(location, "location");
+      requireNonNull(label, "label");
+    }
+
     @Override
-    public final String getTargetKind() {
+    public String getTargetKind() {
       return targetKind();
+    }
+
+    @Override
+    public Location getLocation() {
+      return location;
+    }
+
+    @Override
+    public Label getLabel() {
+      return label;
     }
   }
 }

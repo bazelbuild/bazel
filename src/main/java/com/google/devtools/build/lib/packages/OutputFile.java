@@ -16,6 +16,8 @@ package com.google.devtools.build.lib.packages;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
+import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
 import java.util.List;
 import javax.annotation.Nullable;
 import net.starlark.java.syntax.Location;
@@ -233,13 +235,17 @@ public abstract class OutputFile extends FileTarget {
     }
   }
 
-  private static class OutputFileData implements TargetData {
+  /** Serialized {@link TargetData} representation of an {@link OutputFile}. */
+  @AutoCodec
+  @VisibleForSerialization
+  public static final class OutputFileData implements TargetData {
     private final Location location;
     private final Label label;
     // TODO(b/297857068): ensure this is not duplicated on deserialization.
     private final TargetData generatingRuleData;
 
-    private OutputFileData(Location location, Label label, TargetData generatingRuleData) {
+    @VisibleForSerialization
+    OutputFileData(Location location, Label label, TargetData generatingRuleData) {
       this.location = location;
       this.label = label;
       this.generatingRuleData = generatingRuleData;
@@ -286,7 +292,7 @@ public abstract class OutputFile extends FileTarget {
     }
 
     @Override
-    public final boolean satisfies(RequiredProviders required) {
+    public boolean satisfies(RequiredProviders required) {
       return generatingRuleData.satisfies(required);
     }
 

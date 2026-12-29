@@ -902,8 +902,9 @@ public class Rule extends RuleOrMacroInstance implements Target {
         getOnlyTagsAttribute());
   }
 
-  @VisibleForSerialization // (private) allows RuleDataCodec visibility
-  static class RuleData implements TargetData {
+  /** Serialized {@link TargetData} representation of a {@link Rule}. */
+  @VisibleForSerialization // (private) allows RuleDataCodec and analysis caching visibility
+  public static final class RuleData implements TargetData {
     private final RuleClassData ruleClassData;
     private final Location location;
     // TODO(b/297857068): this is only used to report TargetCompletion, so it should never be
