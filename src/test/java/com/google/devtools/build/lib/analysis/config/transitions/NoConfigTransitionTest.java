@@ -298,6 +298,49 @@ public class NoConfigTransitionTest extends BuildViewTestCase {
   }
 
   @Test
+  public void checkVisibility_doesNotAffectOutputDirectory() throws Exception {
+    // Skycache reuses entries uploaded with --check_visibility in builds with --nocheck_visibility,
+    // so the output directory of the no-config configuration must not depend on it.
+    scratch.file(
+        "foo/defs.bzl",
+        """
+        def _gen_impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name + ".txt")
+            ctx.actions.write(out, "constant")
+            return [DefaultInfo(files = depset([out]))]
+
+        gen = rule(implementation = _gen_impl)
+
+        consumer = rule(
+            implementation = lambda ctx: [],
+            attrs = {"dep": attr.label(cfg = config.none())},
+        )
+        """);
+    scratch.file(
+        "foo/BUILD",
+        """
+        load(":defs.bzl", "consumer", "gen")
+
+        gen(name = "gen")
+
+        consumer(
+            name = "consumer",
+            dep = ":gen",
+        )
+        """);
+    useConfiguration("--nocheck_visibility");
+
+    ConfiguredTarget gen =
+        getDirectPrerequisite(getConfiguredTarget("//foo:consumer"), "//foo:gen");
+
+    assertThat(gen.getConfigurationKey().getOptions().get(CoreOptions.class).getCheckVisibility())
+        .isFalse();
+    Artifact out = getOnlyElement(getFilesToBuild(gen).toList());
+    assertThat(out.getRoot().getExecPath().getParentDirectory().getBaseName())
+        .isEqualTo("fastbuild-noconfig");
+  }
+
+  @Test
   public void checkVisibility_appliesWithoutConfiguration() throws Exception {
     scratch.file(
         "private/BUILD",
