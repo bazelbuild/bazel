@@ -24,6 +24,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -37,7 +38,7 @@ final class WorkerExecRoot {
 
   private final boolean useInMemoryTracking;
   @Nullable private SandboxContents sandboxContents;
-  private long sandboxContentsTimestamp;
+  private boolean lastRequestPrepared = false;
 
   /**
    * Creates a new WorkerExecRoot.
@@ -52,7 +53,10 @@ final class WorkerExecRoot {
     this.workDir = workDir;
     this.execRoot = execRoot;
     this.extraDirs = extraDirs;
-    this.useInMemoryTracking = useInMemoryTracking;
+    // Copies are not tracked, as a copy that is kept can be older than its source.
+    this.useInMemoryTracking =
+        useInMemoryTracking
+            && workDir.getFileSystem().supportsSymbolicLinksNatively(workDir.asFragment());
   }
 
   public void createFileSystem(
@@ -78,8 +82,28 @@ final class WorkerExecRoot {
     // filesystem changes that have happened in the interim, to speed up the cleanup process below.
     // TODO(tjgq): Consider doing this asynchronously in between worker invocations.
     if (sandboxContents != null) {
+      if (!lastRequestPrepared) {
+        // It may have recorded a directory's change time without cleaning everything below it.
+        sandboxContents.takeChangeTimes(null);
+      }
+      lastRequestPrepared = false;
+      // Taken before the first read, so that a late write of the worker is found at the next
+      // request if it is missed now.
+      long timestamp = takeTimestamp();
+      Set<PathFragment> neededDirs = new HashSet<>();
+      for (PathFragment dir : dirsToCreate) {
+        for (var parent = dir; parent != null && neededDirs.add(parent); ) {
+          parent = parent.getParentDirectory();
+        }
+      }
       SandboxHelpers.updateContentMap(
-          workDir.getParentDirectory(), execRoot, sandboxContentsTimestamp, sandboxContents);
+          workDir.getParentDirectory(),
+          workDir,
+          execRoot,
+          timestamp,
+          sandboxContents,
+          /* isNeededDir= */ dir ->
+              dir.startsWith(workDir) && neededDirs.contains(dir.relativeTo(workDir)));
     }
 
     // Then do a full traversal of the parent directory of `workDir`. This will use what we computed
@@ -104,11 +128,22 @@ final class WorkerExecRoot {
 
     // Track the sandbox contents in memory. This makes the cleanup faster in subsequent runs.
     if (useInMemoryTracking) {
-      sandboxContents = SandboxHelpers.createContentMap(workDir, execRoot, inputs, outputs);
-      sandboxContentsTimestamp =
-          SandboxHelpers.takeContentMapTimestamp(
-              workDir.getParentDirectory().getParentDirectory());
+      SandboxContents contents =
+          SandboxHelpers.createContentMap(workDir, execRoot, inputs, outputs);
+      if (sandboxContents == null) {
+        // The worker process hasn't been started yet.
+        SandboxHelpers.recordChangeTimes(workDir.getParentDirectory(), contents, takeTimestamp());
+      } else {
+        contents.takeChangeTimes(sandboxContents);
+      }
+      sandboxContents = contents;
+      lastRequestPrepared = true;
     }
+  }
+
+  private long takeTimestamp() throws IOException {
+    return SandboxHelpers.takeContentMapTimestamp(
+        workDir.getParentDirectory().getParentDirectory());
   }
 
   static void createInputs(Iterable<PathFragment> inputsToCreate, SandboxInputs inputs, Path dir)
