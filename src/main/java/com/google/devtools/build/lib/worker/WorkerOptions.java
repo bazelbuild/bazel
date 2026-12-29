@@ -343,16 +343,29 @@ public abstract class WorkerOptions extends OptionsBase {
 
   @Option(
       name = "experimental_worker_sandbox_inmemory_tracking",
+      converter = MnemonicBooleanConverter.class,
       defaultValue = "null",
       allowMultiple = true,
       documentationCategory = OptionDocumentationCategory.EXECUTION_STRATEGY,
       effectTags = {OptionEffectTag.EXECUTION},
       help =
-          "A worker key mnemonic for which the contents of the sandbox directory are tracked in"
-              + " memory. This may improve build performance at the cost of additional memory"
-              + " usage. Only affects sandboxed workers. May be specified multiple times for"
-              + " different mnemonics.")
-  public abstract List<String> getWorkerSandboxInMemoryTracking();
+          "Whether the contents of the sandbox directory are tracked in memory. This usually"
+              + " improves build performance at the cost of additional memory usage. Only affects"
+              + " sandboxed workers that are not multiplex workers. Has no effect where inputs are"
+              + " copied into the sandbox, as is the default on Windows. May be set as"
+              + " [mnemonic=]value to enable or disable it per worker-key mnemonic; a value with no"
+              + " mnemonic applies to all mnemonics. Later values override earlier ones for the"
+              + " mnemonics they affect. Enabled by default.")
+  public abstract List<Map.Entry<String, Boolean>> getWorkerSandboxInMemoryTracking();
+
+  public boolean tracksWorkerSandboxInMemory(String mnemonic) {
+    for (Map.Entry<String, Boolean> entry : getWorkerSandboxInMemoryTracking().reversed()) {
+      if (entry.getKey().isEmpty() || entry.getKey().equals(mnemonic)) {
+        return entry.getValue();
+      }
+    }
+    return true;
+  }
 
   @Option(
       name = "experimental_worker_allowlist",
