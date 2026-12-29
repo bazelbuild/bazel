@@ -158,6 +158,9 @@ public class RemoteExecutionServiceTest {
   @Rule public final MockitoRule mockito = MockitoJUnit.rule();
   @Rule public final RxNoGlobalErrorsRule rxNoGlobalErrorsRule = new RxNoGlobalErrorsRule();
 
+  private static final ImmutableList<String> INVALID_PATH_COMPONENTS =
+      ImmutableList.of("..", ".", "/", "a/b", "");
+
   @Mock private RemoteOutputChecker remoteOutputChecker; // download nothing by default.
 
   @Mock private OutputService outputService;
@@ -559,6 +562,12 @@ public class RemoteExecutionServiceTest {
     // arrange
     Digest fooDigest = cache.addContents(remoteActionExecutionContext, "foo-contents");
     Digest barDigest = cache.addContents(remoteActionExecutionContext, "bar-contents");
+    Directory subdir =
+        Directory.newBuilder()
+            .addFiles(
+                FileNode.newBuilder().setName("bar").setDigest(barDigest).setIsExecutable(true))
+            .build();
+    Digest subdirDigest = digestUtil.compute(subdir);
     Tree tree =
         Tree.newBuilder()
             .setRoot(
@@ -568,11 +577,9 @@ public class RemoteExecutionServiceTest {
                             .setName("foo")
                             .setDigest(fooDigest)
                             .setIsExecutable(true))
-                    .addFiles(
-                        FileNode.newBuilder()
-                            .setName("subdir/bar")
-                            .setDigest(barDigest)
-                            .setIsExecutable(true)))
+                    .addDirectories(
+                        DirectoryNode.newBuilder().setName("subdir").setDigest(subdirDigest)))
+            .addChildren(subdir)
             .build();
     Digest treeDigest = cache.addContents(remoteActionExecutionContext, tree.toByteArray());
     ActionResult.Builder builder = ActionResult.newBuilder();
@@ -891,6 +898,34 @@ public class RemoteExecutionServiceTest {
     assertThat(path.isSymbolicLink()).isTrue();
     assertThat(path.readSymbolicLink()).isEqualTo(PathFragment.create("../../foo"));
     assertThat(context.isLockOutputFilesCalled()).isTrue();
+  }
+
+  @Test
+  public void downloadOutputs_outputSymlinkEscapingExecRoot_isRejected() throws Exception {
+    // An output symlink whose resolved local path is outside the exec root must be rejected,
+    // mirroring
+    // the containment enforced for output files (file.path.relativeTo(execRoot) throws in
+    // downloadOutputs). The escaping symlink is present only in the result passed to
+    // downloadOutputs;
+    // building the spawn from it would otherwise attempt to create a test artifact for the escaping
+    // path.
+    Spawn spawn =
+        newSpawnFromResult(
+            RemoteActionResult.createFromCache(
+                CachedActionResult.remote(ActionResult.getDefaultInstance())));
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, context);
+    createOutputDirectories(spawn);
+    when(remoteOutputChecker.shouldDownloadOutput(ArgumentMatchers.<PathFragment>any()))
+        .thenReturn(true);
+
+    ActionResult.Builder poisoned = ActionResult.newBuilder();
+    poisoned.addOutputSymlinksBuilder().setPath("outputs/../../../escape/link").setTarget("foo");
+    RemoteActionResult poisonedResult =
+        RemoteActionResult.createFromCache(CachedActionResult.remote(poisoned.build()));
+
+    assertThrows(IOException.class, () -> service.downloadOutputs(action, poisonedResult));
   }
 
   @Test
@@ -2902,5 +2937,150 @@ public class RemoteExecutionServiceTest {
     assertThat(serverLogs.directory).isEqualTo(logDir.getRelative("action-id"));
     assertThat(serverLogs.lastLogPath).isEqualTo(logDir.getRelative("action-id/valid.log"));
     assertThat(readContent(serverLogs.lastLogPath, UTF_8)).isEqualTo("server log content");
+  }
+
+  @Test
+  public void parseActionResultMetadata_invalidDirectoryNames_rejected() throws Exception {
+    for (String invalidName : INVALID_PATH_COMPONENTS) {
+      Directory child = Directory.getDefaultInstance();
+      Digest childDigest = digestUtil.compute(child);
+      Tree tree =
+          Tree.newBuilder()
+              .setRoot(
+                  Directory.newBuilder()
+                      .addDirectories(
+                          DirectoryNode.newBuilder().setName(invalidName).setDigest(childDigest)))
+              .addChildren(child)
+              .build();
+      assertTreeRejected(tree, invalidName);
+    }
+  }
+
+  @Test
+  public void parseActionResultMetadata_invalidFileNames_rejected() throws Exception {
+    for (String invalidName : INVALID_PATH_COMPONENTS) {
+      Tree tree =
+          Tree.newBuilder()
+              .setRoot(
+                  Directory.newBuilder()
+                      .addFiles(
+                          FileNode.newBuilder()
+                              .setName(invalidName)
+                              .setDigest(digestUtil.compute("content".getBytes(UTF_8)))
+                              .setIsExecutable(false)))
+              .build();
+      assertTreeRejected(tree, invalidName);
+    }
+  }
+
+  @Test
+  public void parseActionResultMetadata_invalidSymlinkNames_rejected() throws Exception {
+    for (String invalidName : INVALID_PATH_COMPONENTS) {
+      Tree tree =
+          Tree.newBuilder()
+              .setRoot(
+                  Directory.newBuilder()
+                      .addSymlinks(
+                          SymlinkNode.newBuilder().setName(invalidName).setTarget("target")))
+              .build();
+      assertTreeRejected(tree, invalidName);
+    }
+  }
+
+  private void assertTreeRejected(Tree tree, String expectedName) throws Exception {
+    String treeOut = "outputs/pkg/out.tree";
+    Artifact outputDirectory =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            artifactRoot, PathFragment.create(treeOut));
+    Spawn spawn = newSpawn(ImmutableMap.of(), ImmutableSet.of(outputDirectory));
+    RemoteActionExecutionContext context =
+        RemoteActionExecutionContext.create(
+            spawn,
+            /* spawnExecutionContext= */ null,
+            remoteActionExecutionContext.getRequestMetadata());
+    ActionResult ar =
+        ActionResult.newBuilder()
+            .addOutputDirectories(
+                OutputDirectory.newBuilder()
+                    .setPath(treeOut)
+                    .setTreeDigest(cache.addContents(remoteActionExecutionContext, tree)))
+            .build();
+
+    IOException e =
+        assertThrows(
+            IOException.class,
+            () ->
+                RemoteExecutionService.parseActionResultMetadata(
+                    cache, digestUtil, context, ar, remotePathResolver));
+    assertThat(e).hasMessageThat().contains("Malformed path component: " + expectedName);
+  }
+
+  @Test
+  public void downloadOutputs_undeclaredOutputs_rejected() throws Exception {
+    Spawn spawn = new SpawnBuilder("dummy").withOutput("outputs/declared.out").build();
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+
+    ImmutableList<ActionResult> undeclaredResults =
+        ImmutableList.of(
+            ActionResult.newBuilder()
+                .addOutputFiles(OutputFile.newBuilder().setPath("outputs/undeclared"))
+                .build(),
+            ActionResult.newBuilder()
+                .addOutputDirectories(OutputDirectory.newBuilder().setPath("outputs/undeclared"))
+                .build(),
+            ActionResult.newBuilder()
+                .addOutputSymlinks(
+                    OutputSymlink.newBuilder().setPath("outputs/undeclared").setTarget("target"))
+                .build());
+
+    for (ActionResult result : undeclaredResults) {
+      RemoteActionResult remoteResult =
+          RemoteActionResult.createFromCache(CachedActionResult.remote(result));
+      IOException e =
+          assertThrows(IOException.class, () -> service.downloadOutputs(action, remoteResult));
+      assertThat(e).hasMessageThat().contains("undeclared or colliding output path");
+    }
+    assertThat(execRoot.getRelative("outputs/undeclared").exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void downloadOutputs_symlinkAndDirectoryCollisions_rejected() throws Exception {
+    Path outsideDir = fs.getPath("/outside");
+    outsideDir.createDirectoryAndParents();
+    Artifact declaredDir =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            artifactRoot, PathFragment.create("outputs/dir"));
+    Spawn spawn = newSpawn(ImmutableMap.of(), ImmutableSet.of(declaredDir));
+    RemoteExecutionService service = newRemoteExecutionService();
+    RemoteAction action = service.buildRemoteAction(spawn, newSpawnExecutionContext(spawn));
+    createOutputDirectories(spawn);
+
+    Directory childDir =
+        Directory.newBuilder()
+            .addSymlinks(SymlinkNode.newBuilder().setName("link").setTarget("/outside/target"))
+            .build();
+
+    // OutputDirectory and OutputSymlink with the same declared path in ActionResult.
+    RemoteActionResult topLevelCollision =
+        RemoteActionResult.createFromCache(
+            CachedActionResult.remote(
+                ActionResult.newBuilder()
+                    .addOutputDirectories(
+                        OutputDirectory.newBuilder()
+                            .setPath("outputs/dir")
+                            .setTreeDigest(
+                                cache.addContents(
+                                    remoteActionExecutionContext,
+                                    Tree.newBuilder().setRoot(childDir).build())))
+                    .addOutputSymlinks(
+                        OutputSymlink.newBuilder()
+                            .setPath("outputs/dir")
+                            .setTarget(outsideDir.getPathString()))
+                    .build()));
+    IOException e2 =
+        assertThrows(IOException.class, () -> service.downloadOutputs(action, topLevelCollision));
+    assertThat(e2).hasMessageThat().contains("undeclared or colliding output path");
+    assertThat(outsideDir.getChild("link").exists(Symlinks.NOFOLLOW)).isFalse();
   }
 }
