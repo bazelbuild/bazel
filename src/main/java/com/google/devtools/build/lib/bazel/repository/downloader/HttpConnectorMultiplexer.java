@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.bazel.repository.downloader;
 
 import com.google.auth.Credentials;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Ascii;
 import com.google.common.base.Function;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
@@ -111,7 +112,7 @@ final class HttpConnectorMultiplexer {
     baseHeaders.putAll(REQUEST_HEADERS);
 
     Function<URL, ImmutableMap<String, List<String>>> headerFunction =
-        getHeaderFunction(baseHeaders.buildKeepingLast(), credentials, eventHandler);
+        getHeaderFunction(url, baseHeaders.buildKeepingLast(), credentials, eventHandler);
     URLConnection connection = connector.connect(url, headerFunction);
     return httpStreamFactory.create(
         connection,
@@ -133,13 +134,33 @@ final class HttpConnectorMultiplexer {
 
   @VisibleForTesting
   static Function<URL, ImmutableMap<String, List<String>>> getHeaderFunction(
-      Map<String, List<String>> baseHeaders, Credentials credentials, EventHandler eventHandler) {
+      URL originalUrl,
+      Map<String, List<String>> baseHeaders,
+      Credentials credentials,
+      EventHandler eventHandler) {
+    Preconditions.checkNotNull(originalUrl);
     Preconditions.checkNotNull(baseHeaders);
     Preconditions.checkNotNull(credentials);
 
     return url -> {
       ImmutableMap.Builder<String, List<String>> headers = new ImmutableMap.Builder<>();
-      headers.putAll(baseHeaders);
+      boolean sameOrigin =
+          Ascii.equalsIgnoreCase(originalUrl.getProtocol(), url.getProtocol())
+              && Ascii.equalsIgnoreCase(originalUrl.getHost(), url.getHost())
+              && getEffectivePort(originalUrl) == getEffectivePort(url);
+      if (sameOrigin) {
+        headers.putAll(baseHeaders);
+      } else {
+        for (Map.Entry<String, List<String>> entry : baseHeaders.entrySet()) {
+          String key = entry.getKey();
+          if (!Ascii.equalsIgnoreCase(key, "Authorization")
+              && !Ascii.equalsIgnoreCase(key, "Proxy-Authorization")
+              && !Ascii.equalsIgnoreCase(key, "Cookie")
+              && !Ascii.equalsIgnoreCase(key, "Cookie2")) {
+            headers.put(entry);
+          }
+        }
+      }
       try {
         headers.putAll(credentials.getRequestMetadata(url.toURI()));
       } catch (URISyntaxException | IOException e) {
@@ -151,5 +172,10 @@ final class HttpConnectorMultiplexer {
       }
       return headers.buildKeepingLast();
     };
+  }
+
+  private static int getEffectivePort(URL url) {
+    int port = url.getPort();
+    return port != -1 ? port : url.getDefaultPort();
   }
 }
