@@ -1027,6 +1027,7 @@ public abstract class ObjcRuleTestCase extends BuildViewTestCase {
         "            'platform': platform_info.target_os,",
         "            'architecture': platform_info.target_arch,",
         "            'environment': platform_info.target_environment,",
+        "            'apple_platform_info': platform_info,",
         "            'dsym_binary': dsym_binary,",
         "            'linkmap': linkmap,",
         "        }",
@@ -1090,7 +1091,9 @@ public abstract class ObjcRuleTestCase extends BuildViewTestCase {
         "        apple_env.update(",
         "            apple_common.target_apple_env(",
         "                xcode_config,",
-        "                ctx.fragments.apple.single_arch_platform,",
+        "                _apple_common_platform_from_platform_info(",
+        "                    apple_platform_info = link_result.outputs[0].apple_platform_info,",
+        "                ),",
         "            ),",
         "        )",
         "        args = ctx.actions.args()",
@@ -1126,8 +1129,7 @@ public abstract class ObjcRuleTestCase extends BuildViewTestCase {
         "            providers = [cc_common.CcToolchainInfo, ApplePlatformInfo],",
         "            default = Label('//test_starlark:default_cc_toolchain_forwarder'),),",
         "        '_xcode_config': attr.label(",
-        "            default=configuration_field(",
-        "                fragment='apple', name='xcode_config_label'),),",
+        "            default = Label('@build_bazel_apple_support//xcode:version_config'),),",
         "        '_incompatible_builtin_objc_strip_action': attr.label(",
         "            default = Label('"
             + TestConstants.RULES_CC
@@ -1161,7 +1163,7 @@ public abstract class ObjcRuleTestCase extends BuildViewTestCase {
         "        'string_variables_extension': attr.string_dict(),",
         "        'string_list_variables_extension': attr.string_list_dict(),",
         "    },",
-        "    fragments = ['apple', 'objc', 'cpp']",
+        "    fragments = ['objc', 'cpp']",
         ")");
     scratch.overwriteFile(
         "tools/allowlists/function_transition_allowlist/BUILD",

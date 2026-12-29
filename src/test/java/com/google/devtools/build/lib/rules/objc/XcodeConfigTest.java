@@ -49,6 +49,14 @@ public class XcodeConfigTest extends BuildViewTestCase {
 
   private final BazelEvaluationTestCase ev = new BazelEvaluationTestCase();
 
+  @Override
+  protected Iterable<String> getDefaultsForConfiguration() {
+    return ImmutableList.<String>builder()
+        .addAll(super.getDefaultsForConfiguration())
+        .add("--noincompatible_remove_ctx_apple_fragment")
+        .build();
+  }
+
   @Test
   public void testDefaultVersion() throws Exception {
     BuildFileBuilder fileBuilder = new BuildFileBuilder();
@@ -627,14 +635,13 @@ public class XcodeConfigTest extends BuildViewTestCase {
             return [result(
                 xcode_version = xcode_version.xcode_version(),
                 min_os = xcode_version.minimum_os_for_platform_type(
-                    ctx.fragments.apple.single_arch_platform.platform_type,
+                    apple_common.platform_type.macos,
                 ),
             )]
 
         my_rule = rule(
             _impl,
             attrs = {"dep": attr.label()},
-            fragments = ["apple"],
         )
         """);
     scratch.file(
@@ -1040,7 +1047,6 @@ public class XcodeConfigTest extends BuildViewTestCase {
         r = rule(
             implementation = _impl,
             attrs = {"_xcode": attr.label(default = Label("//test_starlark:a"))},
-            fragments = ["apple"],
         )
         """);
 
@@ -1140,7 +1146,6 @@ public class XcodeConfigTest extends BuildViewTestCase {
         r = rule(
             implementation = _impl,
             attrs = {"_xcode": attr.label(default = Label("//test_starlark:a"))},
-            fragments = ["apple"],
         )
         """);
 
@@ -1228,7 +1233,6 @@ public class XcodeConfigTest extends BuildViewTestCase {
         r = rule(
             implementation = _impl,
             attrs = {"_xcode": attr.label(default = Label("//test_starlark:a"))},
-            fragments = ["apple"],
         )
         """);
 

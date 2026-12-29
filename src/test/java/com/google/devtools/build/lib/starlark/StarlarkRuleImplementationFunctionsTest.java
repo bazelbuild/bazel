@@ -3332,11 +3332,11 @@ public final class StarlarkRuleImplementationFunctionsTest extends BuildViewTest
         """
         load('//myinfo:myinfo.bzl', 'MyInfo')
         def _impl(ctx):
-          return [MyInfo(platform = ctx.fragments.apple.single_arch_platform)]
+          return [MyInfo(copts = ctx.fragments.cpp.copts)]
         main_rule = rule(implementation = _impl,
             attrs = { '_myattr': attr.label(
                 default = configuration_field(
-                fragment = 'apple', name = 'xcode_config_label')),
+                fragment = 'cpp', name = 'custom_malloc')),
             },
             fragments = [],
         )
@@ -3352,7 +3352,7 @@ public final class StarlarkRuleImplementationFunctionsTest extends BuildViewTest
     AssertionError expected =
         assertThrows(AssertionError.class, () -> getConfiguredTarget("//test:main"));
 
-    assertThat(expected).hasMessageThat().contains("has to declare 'apple' as a required fragment");
+    assertThat(expected).hasMessageThat().contains("has to declare 'cpp' as a required fragment");
   }
 
   @Test
@@ -3365,9 +3365,9 @@ public final class StarlarkRuleImplementationFunctionsTest extends BuildViewTest
         main_rule = rule(implementation = _impl,
             attrs = { '_myattr': attr.label(
                 default = configuration_field(
-                fragment = 'apple', name = 'notarealfield')),
+                fragment = 'cpp', name = 'notarealfield')),
             },
-            fragments = ['apple'],
+            fragments = ['cpp'],
         )
         """);
 
@@ -3383,7 +3383,7 @@ public final class StarlarkRuleImplementationFunctionsTest extends BuildViewTest
 
     assertThat(expected)
         .hasMessageThat()
-        .contains("invalid configuration field name 'notarealfield' on fragment 'apple'");
+        .contains("invalid configuration field name 'notarealfield' on fragment 'cpp'");
   }
 
   // Verifies that configuration_field can only be used on 'private' attributes.
@@ -3397,9 +3397,9 @@ public final class StarlarkRuleImplementationFunctionsTest extends BuildViewTest
         main_rule = rule(implementation = _impl,
             attrs = { 'myattr': attr.label(
                 default = configuration_field(
-                fragment = 'apple', name = 'xcode_config_label')),
+                fragment = 'cpp', name = 'custom_malloc')),
             },
-            fragments = ['apple'],
+            fragments = ['cpp'],
         )
         """);
 
@@ -3496,9 +3496,9 @@ public final class StarlarkRuleImplementationFunctionsTest extends BuildViewTest
         main_rule = rule(implementation = _impl,
             attrs = { '_myattr': attr.int(
                 default = configuration_field(
-                fragment = 'apple', name = 'xcode_config_label')),
+                fragment = 'cpp', name = 'custom_malloc')),
             },
-            fragments = ['apple'],
+            fragments = ['cpp'],
         )
         """);
 

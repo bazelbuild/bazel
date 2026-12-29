@@ -439,7 +439,11 @@ public class ObjcStarlarkTest extends ObjcRuleTestCase {
         )
         """);
 
-    useConfiguration("--apple_platform_type=ios", "--ios_multi_cpus=x86_64", "--xcode_version=7.3");
+    useConfiguration(
+        "--noincompatible_remove_ctx_apple_fragment",
+        "--apple_platform_type=ios",
+        "--ios_multi_cpus=x86_64",
+        "--xcode_version=7.3");
     ConfiguredTarget starlarkTarget =
         getConfiguredTarget("//test_starlark/apple_starlark:my_target");
     StructImpl myInfo = getMyInfoFromTarget(starlarkTarget);
@@ -491,7 +495,10 @@ public class ObjcStarlarkTest extends ObjcRuleTestCase {
         )
         """);
 
-    useConfiguration("--ios_multi_cpus=x86_64", "--apple_platform_type=ios");
+    useConfiguration(
+        "--noincompatible_remove_ctx_apple_fragment",
+        "--ios_multi_cpus=x86_64",
+        "--apple_platform_type=ios");
     ConfiguredTarget starlarkTarget =
         getConfiguredTarget("//test_starlark/apple_starlark:my_target");
 
@@ -516,7 +523,6 @@ public class ObjcStarlarkTest extends ObjcRuleTestCase {
 
         swift_binary = rule(
             implementation = swift_binary_impl,
-            fragments = ["apple"],
         )
         """);
 
@@ -599,6 +605,7 @@ swift_binary = rule(
         """);
 
     useConfiguration(
+        "--noincompatible_remove_ctx_apple_fragment",
         "--ios_minimum_os=1.0",
         "--watchos_minimum_os=2.0",
         "--tvos_minimum_os=3.0",
@@ -613,6 +620,7 @@ swift_binary = rule(
     assertThat(myInfo.getValue("visionos_minimum_os")).isEqualTo("5.1");
 
     useConfiguration(
+        "--noincompatible_remove_ctx_apple_fragment",
         "--ios_minimum_os=1.1",
         "--watchos_minimum_os=2.1",
         "--tvos_minimum_os=3.1",
@@ -852,7 +860,6 @@ swift_binary = rule(
 
         swift_binary = rule(
             implementation = swift_binary_impl,
-            fragments = ["apple"],
             attrs = {
                 "deps": attr.label_list(
                     allow_files = False,

@@ -95,7 +95,8 @@ public class AppleFragmentTest extends BuildViewTestCase {
   public void appleFragmentSingleArchCpuOnExtraExecPlatform() throws Exception {
     // Test that ctx.fragments.apple.single_arch_cpu returns the execution
     // platform's cpu in a tool's rule context.
-    useConfiguration("--extra_execution_platforms=//:macos_arm64");
+    useConfiguration(
+        "--noincompatible_remove_ctx_apple_fragment", "--extra_execution_platforms=//:macos_arm64");
     ConfiguredTarget configuredTarget = getConfiguredTarget("//:a");
     Provider.Key key =
         new StarlarkProvider.Key(keyForBuild(Label.parseCanonical("//:rules.bzl")), "MyInfo");

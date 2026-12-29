@@ -128,6 +128,7 @@ public class AppleRulesTest extends AnalysisTestCase {
     ImmutableList<String> flags =
         ImmutableList.<String>builder()
             .addAll(MockObjcSupport.requiredObjcCrosstoolFlagsNoXcodeConfig())
+            .add("--noincompatible_remove_ctx_apple_fragment")
             .add("--xcode_version_config=//xcode:local")
             .build();
     useConfiguration(flags.toArray(new String[1]));

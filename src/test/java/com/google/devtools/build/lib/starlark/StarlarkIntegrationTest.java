@@ -403,8 +403,8 @@ public class StarlarkIntegrationTest extends BuildViewTestCase {
         fake_test = rule(
           implementation = _impl,
           test=True,
-          attrs = {'_xcode_config': attr.label(default = configuration_field(
-          fragment = 'apple', name = "xcode_config_label"))},
+          attrs = {'_custom_malloc': attr.label(default = configuration_field(
+          fragment = 'cpp', name = "custom_malloc"))},
           outputs = {"out": "%{name}.txt"})
         """);
     scratch.file(

@@ -7567,10 +7567,7 @@ cc_toolchain_config = rule(
         "tool_paths": attr.string_dict(),
         "cxx_builtin_include_directories": attr.string_list(),
         "make_variables": attr.string_dict(),
-        "_xcode_config": attr.label(default = configuration_field(
-            fragment = "apple",
-            name = "xcode_config_label",
-        )),
+        "_xcode_config": attr.label(default = "__XCODE_VERSION_CONFIG_ALIAS__"),
     },
     provides = [CcToolchainConfigInfo],
     executable = True,

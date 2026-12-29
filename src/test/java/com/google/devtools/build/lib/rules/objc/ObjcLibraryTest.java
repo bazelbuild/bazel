@@ -1143,7 +1143,7 @@ public class ObjcLibraryTest extends ObjcRuleTestCase {
 
   @Test
   public void testXcodeVersionEnv() throws Exception {
-    useConfiguration("--xcode_version=5.8");
+    useConfiguration("--noincompatible_remove_ctx_apple_fragment", "--xcode_version=5.8");
 
     createLibraryTargetWriter("//objc:lib")
         .setAndCreateFiles("srcs", "a.m", "b.m", "private.h")
@@ -1520,6 +1520,7 @@ public class ObjcLibraryTest extends ObjcRuleTestCase {
         """);
 
     useConfigurationWithCustomXcode(
+        "--noincompatible_remove_ctx_apple_fragment",
         "--xcode_version=10.2.1",
         "--xcode_version_config=//xcode:my_config",
         "--objc_use_dotd_pruning");

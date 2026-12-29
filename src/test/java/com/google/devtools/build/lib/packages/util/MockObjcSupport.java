@@ -53,6 +53,8 @@ public final class MockObjcSupport {
   public static final String XCODE_VERSION_CONFIG =
       TestConstants.TOOLS_REPOSITORY + "//tools/objc:host_xcodes";
 
+  private static final String XCODE_VERSION_CONFIG_ALIAS = "@build_bazel_apple_support//xcode:version_config";
+
   /** The build label for the mock OSX crosstool configuration. */
   public static final String DEFAULT_OSX_CROSSTOOL =
       "//" + DEFAULT_OSX_CROSSTOOL_DIR + ":crosstool";
@@ -125,7 +127,28 @@ public final class MockObjcSupport {
   }
 
   public static void setupXcodeRules(MockToolsConfig config) throws IOException {
-    config.create("build_bazel_apple_support/xcode/BUILD");
+    config.create(
+        "build_bazel_apple_support/xcode/BUILD",
+        String.format(
+            """
+            load("@build_bazel_apple_support//xcode:xcode_config_alias.bzl", "xcode_config_alias")
+
+            package(default_visibility = ["//visibility:public"])
+
+            config_setting(
+                name = "remove_ctx_apple_fragment",
+                values = {"incompatible_remove_ctx_apple_fragment": "true"},
+            )
+
+            xcode_config_alias(
+                name = "version_config",
+                default_xcode_config = select({
+                    ":remove_ctx_apple_fragment": "%s",
+                    "//conditions:default": None,
+                }),
+            )
+            """,
+            XCODE_VERSION_CONFIG));
     config.create(
         "build_bazel_apple_support/xcode/xcode_version.bzl",
         """
@@ -240,7 +263,23 @@ public final class MockObjcSupport {
         unavailable_xcode_message = "'bazel fetch --force --configure' (Bzlmod) or 'bazel sync --configure' (WORKSPACE)"
 
         def _xcode_config_impl(ctx):
-            apple_fragment = ctx.fragments.apple
+            if "apple" in dir(ctx.fragments):
+                apple_fragment = ctx.fragments.apple
+                xcode_version_flag = apple_fragment.xcode_version_flag
+                prefer_mutual_xcode = apple_fragment.prefer_mutual_xcode
+                ios_minimum_os_flag = apple_fragment.ios_minimum_os_flag
+                macos_minimum_os_flag = apple_fragment.macos_minimum_os_flag
+                tvos_minimum_os_flag = apple_fragment.tvos_minimum_os_flag
+                watchos_minimum_os_flag = apple_fragment.watchos_minimum_os_flag
+                include_xcode_exec_requirements = apple_fragment.include_xcode_exec_requirements
+            else:
+                xcode_version_flag = None
+                prefer_mutual_xcode = True
+                ios_minimum_os_flag = None
+                macos_minimum_os_flag = None
+                tvos_minimum_os_flag = None
+                watchos_minimum_os_flag = None
+                include_xcode_exec_requirements = False
             cpp_fragment = ctx.fragments.cpp
 
             explicit_default_version = ctx.attr.default[XcodeVersionRuleInfo] if ctx.attr.default else None
@@ -270,15 +309,15 @@ public final class MockObjcSupport {
                 xcode_version_properties, availability = _resolve_xcode_from_local_and_remote(
                     local_versions,
                     remote_versions,
-                    apple_fragment.xcode_version_flag,
-                    apple_fragment.prefer_mutual_xcode,
+                    xcode_version_flag,
+                    prefer_mutual_xcode,
                     local_default_version,
                 )
             else:
                 xcode_version_properties = _resolve_explicitly_defined_version(
                     explicit_versions,
                     explicit_default_version,
-                    apple_fragment.xcode_version_flag,
+                    xcode_version_flag,
                 )
                 availability = "UNKNOWN"
 
@@ -288,10 +327,10 @@ public final class MockObjcSupport {
             watchos_sdk_version = _dotted_version_or_default(xcode_version_properties.default_watchos_sdk_version, "2.0")
             visionos_sdk_version = _dotted_version_or_default(xcode_version_properties.default_visionos_sdk_version, "1.0")
 
-            ios_minimum_os = apple_fragment.ios_minimum_os_flag or ios_sdk_version
-            macos_minimum_os = apple_fragment.macos_minimum_os_flag or macos_sdk_version
-            tvos_minimum_os = apple_fragment.tvos_minimum_os_flag or tvos_sdk_version
-            watchos_minimum_os = apple_fragment.watchos_minimum_os_flag or watchos_sdk_version
+            ios_minimum_os = ios_minimum_os_flag or ios_sdk_version
+            macos_minimum_os = macos_minimum_os_flag or macos_sdk_version
+            tvos_minimum_os = tvos_minimum_os_flag or tvos_sdk_version
+            watchos_minimum_os = watchos_minimum_os_flag or watchos_sdk_version
             if cpp_fragment.minimum_os_version():
                 visionos_minimum_os = apple_common.dotted_version(cpp_fragment.minimum_os_version())
             else:
@@ -310,8 +349,8 @@ public final class MockObjcSupport {
                 macos_minimum_os_version = str(macos_minimum_os),
                 xcode_version = xcode_version_properties.xcode_version,
                 availability = availability,
-                xcode_version_flag = apple_fragment.xcode_version_flag,
-                include_xcode_execution_info = apple_fragment.include_xcode_exec_requirements,
+                xcode_version_flag = xcode_version_flag,
+                include_xcode_execution_info = include_xcode_exec_requirements,
             )
             return [
                 DefaultInfo(runfiles = ctx.runfiles()),
@@ -555,7 +594,7 @@ public final class MockObjcSupport {
         load(":xcode_version.bzl", "XcodeVersionPropertiesInfo")
 
         def _xcode_config_alias_impl(ctx):
-            xcode_config = ctx.attr._xcode_config
+            xcode_config = ctx.attr._xcode_config or ctx.attr.default_xcode_config
             return [
                 xcode_config[XcodeVersionPropertiesInfo],
                 xcode_config[apple_common.XcodeVersionConfig],
@@ -569,6 +608,7 @@ public final class MockObjcSupport {
                         name = "xcode_config_label",
                     ),
                 ),
+                "default_xcode_config": attr.label(),
             },
             fragments = ["apple"],
             implementation = _xcode_config_alias_impl,
@@ -1348,6 +1388,7 @@ public final class MockObjcSupport {
   }
 
   public static String readCcToolchainConfigFile() throws IOException {
-    return ResourceLoader.readFromResources(MOCK_OSX_TOOLCHAIN_CONFIG_PATH);
+    return ResourceLoader.readFromResources(MOCK_OSX_TOOLCHAIN_CONFIG_PATH)
+        .replace("__XCODE_VERSION_CONFIG_ALIAS__", XCODE_VERSION_CONFIG_ALIAS);
   }
 }

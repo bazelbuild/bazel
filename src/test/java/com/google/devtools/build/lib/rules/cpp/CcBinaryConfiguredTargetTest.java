@@ -123,6 +123,7 @@ public class CcBinaryConfiguredTargetTest extends BuildViewTestCase {
     MockObjcSupport.setupCcToolchainConfig(mockToolsConfig);
     invalidatePackages();
     useConfiguration(
+        "--noincompatible_remove_ctx_apple_fragment",
         "--platforms=" + MockObjcSupport.IOS_X86_64,
         "--ios_multi_cpus=x86_64",
         "--xcode_version=5.0",
@@ -148,6 +149,7 @@ public class CcBinaryConfiguredTargetTest extends BuildViewTestCase {
     MockObjcSupport.setupCcToolchainConfig(mockToolsConfig);
     invalidatePackages();
     useConfiguration(
+        "--noincompatible_remove_ctx_apple_fragment",
         "--platforms=" + MockObjcSupport.DARWIN_X86_64,
         "--cpu=darwin_x86_64",
         "--xcode_version=5.0",
