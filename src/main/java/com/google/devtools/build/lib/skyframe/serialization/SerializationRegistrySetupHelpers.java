@@ -176,6 +176,9 @@ public final class SerializationRegistrySetupHelpers {
             FilesetOutputTree.class,
             RunfilesArtifactValue.class,
             AspectValue.class,
+            // Like AspectValue, clear(true) mutates fields in place; sharing relies on
+            // SkyframeExecutor's partialDiscard guard (b/466388360) avoiding concurrent clears.
+            AspectValue.AspectValueForAlias.class,
             AliasConfiguredTarget.class,
             BuildConfigurationValue.class,
             InlineFileArtifactValue.class,

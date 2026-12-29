@@ -196,7 +196,7 @@ public class AspectValue extends BasicActionLookupValue
    */
   @AutoCodec(deserializedInterface = DeserializedSkyValue.class)
   @VisibleForSerialization
-  static class AspectValueForAlias extends AspectValue {
+  public static class AspectValueForAlias extends AspectValue {
     @Nullable private AspectValue real;
 
     private AspectValueForAlias(Aspect aspect, AspectValue real) {

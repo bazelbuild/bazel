@@ -16,8 +16,10 @@ package com.google.devtools.build.lib.analysis;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.skyframe.serialization.SerializationRegistrySetupHelpers.initializeAnalysisCodecRegistryBuilder;
 import static com.google.devtools.build.lib.skyframe.serialization.SerializationRegistrySetupHelpers.makeReferenceConstants;
+import static com.google.devtools.build.lib.skyframe.serialization.testutils.RoundTripping.fromBytesWithSkyframe;
 import static com.google.devtools.build.lib.skyframe.serialization.testutils.RoundTripping.roundTripMemoized;
 import static com.google.devtools.build.lib.skyframe.serialization.testutils.RoundTripping.roundTripWithSkyframe;
+import static com.google.devtools.build.lib.skyframe.serialization.testutils.RoundTripping.toBytesMemoizedAndBlocking;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableClassToInstanceMap;
@@ -44,10 +46,14 @@ import com.google.devtools.build.lib.skyframe.PrerequisitePackageFunction;
 import com.google.devtools.build.lib.skyframe.serialization.AutoRegistry;
 import com.google.devtools.build.lib.skyframe.serialization.DeserializedSkyValue;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueService;
+import com.google.devtools.build.lib.skyframe.serialization.InMemoryFingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
+import com.google.devtools.build.lib.skyframe.serialization.PackedFingerprint;
 import com.google.devtools.build.lib.skyframe.serialization.PlatformConfigurationProvider;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.skyframe.SkyKey;
+import com.google.devtools.build.skyframe.SkyValue;
+import com.google.protobuf.ByteString;
 import java.util.List;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -252,23 +258,45 @@ public final class AspectValueTest extends AnalysisTestCase {
                 .put(PlatformConfigurationProvider.class, platformConfigurationProvider)
                 .build());
 
+    var store = new InMemoryFingerprintValueStore();
+    var writer = FingerprintValueService.createForTesting(store);
+    // Populate shared entries for the underlying real aspect first; serialized bytes are unused.
+    var _ = toBytesMemoizedAndBlocking(codecs, writer, real);
+    int storeSizeAfterReal = store.fingerprintToContents.size();
+
+    ByteString aliasBytes = toBytesMemoizedAndBlocking(codecs, writer, alias);
+    PackedFingerprint aliasFingerprint = writer.getCachedFingerprintForTesting(alias);
+    assertThat(aliasFingerprint).isNotNull();
+    assertThat(store.fingerprintToContents)
+        .containsKey(ByteString.copyFrom(aliasFingerprint.toBytes()));
+    // AspectValueForAlias itself is stored as a shared value beyond its already-shared target.
+    assertThat(store.fingerprintToContents).hasSize(storeSizeAfterReal + 1);
+    // Codec tag + 16-byte shared-value fingerprint + trailing memo backreference ID.
+    assertThat(aliasBytes.size()).isAtMost(20);
+
+    ByteString chainedAliasBytes = toBytesMemoizedAndBlocking(codecs, writer, chainedAlias);
+    assertThat(chainedAliasBytes).isEqualTo(aliasBytes);
+    assertThat(store.fingerprintToContents).hasSize(storeSizeAfterReal + 1);
+
+    var reader = FingerprintValueService.createForTesting(store);
+    Object standaloneAlias =
+        fromBytesWithSkyframe(codecs, reader, this::getExistingValue, aliasBytes);
+    Object standaloneChainedAlias =
+        fromBytesWithSkyframe(codecs, reader, this::getExistingValue, chainedAliasBytes);
+    assertThat(standaloneChainedAlias).isSameInstanceAs(standaloneAlias);
+
     List<?> deserialized =
         (List<?>)
             roundTripWithSkyframe(
                 codecs,
                 FingerprintValueService.createForTesting(),
-                key -> {
-                  try {
-                    return skyframeExecutor.getEvaluator().getExistingValue(key);
-                  } catch (InterruptedException e) {
-                    throw new IllegalStateException(e);
-                  }
-                },
+                this::getExistingValue,
                 ImmutableList.of(real, alias, chainedAlias));
 
     AspectValue deserializedReal = (AspectValue) deserialized.get(0);
     AspectValue deserializedAlias = (AspectValue) deserialized.get(1);
     AspectValue deserializedChainedAlias = (AspectValue) deserialized.get(2);
+    assertThat(deserializedChainedAlias).isSameInstanceAs(deserializedAlias);
     assertThat(deserializedReal).isInstanceOf(DeserializedSkyValue.class);
     assertThat(deserializedAlias).isInstanceOf(DeserializedSkyValue.class);
     assertThat(deserializedChainedAlias).isInstanceOf(DeserializedSkyValue.class);
@@ -307,6 +335,15 @@ public final class AspectValueTest extends AnalysisTestCase {
     assertThat(alias.isCleared()).isTrue();
     assertThrows(NullPointerException.class, alias::getActionsForStarlark);
     assertThrows(NullPointerException.class, alias::getProviders);
+  }
+
+  private SkyValue getExistingValue(SkyKey key) {
+    try {
+      return skyframeExecutor.getEvaluator().getExistingValue(key);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
   }
 
   private static AspectKey createKey(
