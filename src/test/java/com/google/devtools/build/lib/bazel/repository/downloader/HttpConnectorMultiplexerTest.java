@@ -157,7 +157,7 @@ public class HttpConnectorMultiplexerTest {
     when(credentials.getRequestMetadata(TEST_URL)).thenThrow(credentialFailure);
 
     HttpConnector.RequestHeadersProvider headerFunction =
-        HttpConnectorMultiplexer.getHeaderFunction(ImmutableMap.of(), credentials);
+        HttpConnectorMultiplexer.getHeaderFunction(TEST_URL, ImmutableMap.of(), credentials);
 
     IOException thrown = assertThrows(IOException.class, () -> headerFunction.get(TEST_URL));
 
@@ -173,14 +173,15 @@ public class HttpConnectorMultiplexerTest {
             ImmutableList.of("gzip"),
             "User-Agent",
             ImmutableList.of("Bazel/testing"));
+    URI originalUrl = new URI("http://hosting.example.com/user/foo/file.txt");
     ImmutableMap<URI, Map<String, List<String>>> additionalHeaders =
         ImmutableMap.of(
-            new URI("http://hosting.example.com/user/foo/file.txt"),
+            originalUrl,
             ImmutableMap.of("Authentication", ImmutableList.of("Zm9vOmZvb3NlY3JldA==")));
 
     HttpConnector.RequestHeadersProvider headerFunction =
         HttpConnectorMultiplexer.getHeaderFunction(
-            baseHeaders, new StaticCredentials(additionalHeaders));
+            originalUrl, baseHeaders, new StaticCredentials(additionalHeaders));
 
     // Unrelated URL
     assertThat(headerFunction.get(URI.create("http://example.org/some/path/file.txt")))
@@ -233,11 +234,50 @@ public class HttpConnectorMultiplexerTest {
         ImmutableMap.of("Authentication", ImmutableList.of("YW5vbnltb3VzOmZvb0BleGFtcGxlLm9yZw=="));
     HttpConnector.RequestHeadersProvider combinedHeaders =
         HttpConnectorMultiplexer.getHeaderFunction(
-            annonAuth, new StaticCredentials(additionalHeaders));
+            originalUrl, annonAuth, new StaticCredentials(additionalHeaders));
     assertThat(combinedHeaders.get(URI.create("http://hosting.example.com/user/foo/file.txt")))
         .containsExactly("Authentication", ImmutableList.of("Zm9vOmZvb3NlY3JldA=="));
     assertThat(combinedHeaders.get(URI.create("http://unreleated.example.org/user/foo/file.txt")))
         .containsExactly(
             "Authentication", ImmutableList.of("YW5vbnltb3VzOmZvb0BleGFtcGxlLm9yZw=="));
+  }
+
+  @Test
+  public void testHeaderComputationFunction_crossOriginStripsSensitiveHeaders() throws Exception {
+    ImmutableMap<String, List<String>> baseHeaders =
+        ImmutableMap.of(
+            "Authorization", ImmutableList.of("Bearer token"),
+            "Proxy-Authorization", ImmutableList.of("Basic proxy"),
+            "Cookie", ImmutableList.of("session=123"),
+            "Cookie2", ImmutableList.of("$Version=1"),
+            "User-Agent", ImmutableList.of("Bazel/testing"));
+
+    URI originalUrl = URI.create("http://EXAMPLE.COM/file.txt");
+
+    HttpConnector.RequestHeadersProvider headerFunction =
+        HttpConnectorMultiplexer.getHeaderFunction(
+            originalUrl, baseHeaders, StaticCredentials.EMPTY);
+
+    // Same origin (case-insensitive host matching e.g. EXAMPLE.COM vs example.com and default port
+    // 80 normalization)
+    assertThat(headerFunction.get(URI.create("http://example.com:80/other.txt")))
+        .containsExactly(
+            "Authorization", ImmutableList.of("Bearer token"),
+            "Proxy-Authorization", ImmutableList.of("Basic proxy"),
+            "Cookie", ImmutableList.of("session=123"),
+            "Cookie2", ImmutableList.of("$Version=1"),
+            "User-Agent", ImmutableList.of("Bazel/testing"));
+
+    // Cross origin (host change)
+    assertThat(headerFunction.get(URI.create("http://other.org/file.txt")))
+        .containsExactly("User-Agent", ImmutableList.of("Bazel/testing"));
+
+    // Cross origin (port change)
+    assertThat(headerFunction.get(URI.create("http://example.com:8080/file.txt")))
+        .containsExactly("User-Agent", ImmutableList.of("Bazel/testing"));
+
+    // Cross origin (scheme change)
+    assertThat(headerFunction.get(URI.create("https://example.com/file.txt")))
+        .containsExactly("User-Agent", ImmutableList.of("Bazel/testing"));
   }
 }
