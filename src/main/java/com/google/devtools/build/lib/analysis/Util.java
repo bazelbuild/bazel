@@ -24,7 +24,6 @@ import com.google.devtools.build.lib.packages.AttributeMap;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
-import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.List;
 import java.util.Set;
 
@@ -71,7 +70,9 @@ public abstract class Util {
         maybeImplicitDeps.add(
             ConfiguredTargetKey.builder()
                 .setLabel(platformConfiguration.getTargetPlatform())
-                .setConfigurationKey(BuildConfigurationKey.create(CommonOptions.EMPTY_OPTIONS))
+                .setConfigurationKey(
+                    BuildConfigurationKey.create(
+                        CommonOptions.noConfigOptions(ruleContext.getConfiguration().getOptions())))
                 .build());
       }
     }

@@ -46,7 +46,6 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public final class BuildConfigurationKeyBaselineDiffCodecTest {
 
-
   private static PlatformConfigurationProvider createPlatformConfigurationProvider(
       BuildOptions baselineOptions) {
     return createPlatformConfigurationProvider(baselineOptions, /* topLevelPlatformLabel= */ null);
@@ -235,18 +234,128 @@ public final class BuildConfigurationKeyBaselineDiffCodecTest {
   }
 
   @Test
-  public void testCodec_emptyOptions_serializesDirectly() throws Exception {
-    BuildOptions emptyOptions = CommonOptions.EMPTY_OPTIONS;
-    BuildConfigurationKey key = BuildConfigurationKey.create(emptyOptions);
+  public void testCodec_noConfig_serializesWithoutDiff() throws Exception {
+    var topLevelOptions = BuildOptions.of(ImmutableList.of(CoreOptions.class));
+    var key = BuildConfigurationKey.create(CommonOptions.noConfigOptions(topLevelOptions));
 
-    // EMPTY_OPTIONS carries CoreOptions but no PlatformOptions, so it cannot be diff encoded and is
-    // written out directly. Supplying no dependencies at all is what proves that: the diff encoding
-    // path requires a PlatformConfigurationProvider dependency and would fail without one.
-    ObjectCodecs codecs = new ObjectCodecs(createRegistry(), ImmutableClassToInstanceMap.of());
+    // The no-config configuration carries CoreOptions but no PlatformOptions, so it cannot be diff
+    // encoded. Supplying no PlatformConfigurationProvider is what proves that: the diff encoding
+    // path requires that dependency and would fail without it.
+    var codecs =
+        new ObjectCodecs(
+            createRegistry(), ImmutableClassToInstanceMap.of(BuildOptions.class, topLevelOptions));
 
-    ByteString serialized = codecs.serializeMemoized(key);
-    BuildConfigurationKey deserialized = (BuildConfigurationKey) deserialize(codecs, serialized);
+    var serialized = codecs.serializeMemoized(key);
+    var deserialized = (BuildConfigurationKey) deserialize(codecs, serialized);
     assertThat(deserialized).isEqualTo(key);
+  }
+
+  @Test
+  public void testCodec_noConfig_inheritsAnalysisPhaseFlagsFromReader() throws Exception {
+    // Skycache writers always run with --check_visibility, so they serialize the default no-config
+    // configuration, whereas a reader with --nocheck_visibility uses the variant that inherits that
+    // flag. The flag isn't written: the reader derives it from its own top-level options, so that
+    // it gets cache hits for no-config nodes and reconstructs the key it would compute itself.
+    var writerOptions = BuildOptions.of(ImmutableList.of(CoreOptions.class));
+    var readerOptions =
+        BuildOptions.of(ImmutableList.of(CoreOptions.class), "--nocheck_visibility");
+    var writerKey = BuildConfigurationKey.create(CommonOptions.noConfigOptions(writerOptions));
+    var readerKey = BuildConfigurationKey.create(CommonOptions.noConfigOptions(readerOptions));
+    assertThat(readerKey).isNotEqualTo(writerKey);
+
+    var writerCodecs =
+        new ObjectCodecs(
+            createRegistry(), ImmutableClassToInstanceMap.of(BuildOptions.class, writerOptions));
+    var readerCodecs =
+        new ObjectCodecs(
+            createRegistry(), ImmutableClassToInstanceMap.of(BuildOptions.class, readerOptions));
+
+    var serialized = writerCodecs.serializeMemoized(writerKey);
+    // Both variants serialize to the same bytes.
+    assertThat(readerCodecs.serializeMemoized(readerKey)).isEqualTo(serialized);
+
+    var deserialized = (BuildConfigurationKey) deserialize(readerCodecs, serialized);
+    assertThat(deserialized).isEqualTo(readerKey);
+    assertThat(deserialized.getOptions().get(CoreOptions.class).getCheckVisibility()).isFalse();
+  }
+
+  @Test
+  public void testCodec_noConfig_transitionedAnalysisPhaseFlags_doNotCollideAndRoundTrip()
+      throws Exception {
+    var topLevelOptions =
+        BuildOptions.of(
+            ImmutableList.of(CoreOptions.class),
+            "--verbose_visibility_errors",
+            "--experimental_enforce_transitive_visibility",
+            "--incompatible_check_testonly_for_output_files");
+    var codecs =
+        new ObjectCodecs(
+            createRegistry(), ImmutableClassToInstanceMap.of(BuildOptions.class, topLevelOptions));
+
+    var topLevelKey = BuildConfigurationKey.create(CommonOptions.noConfigOptions(topLevelOptions));
+    var topLevelSerialized = codecs.serializeMemoized(topLevelKey);
+
+    ImmutableList<BuildOptions> transitionedVariants =
+        ImmutableList.of(
+            CommonOptions.noConfigOptions(true, false, true, true),
+            CommonOptions.noConfigOptions(true, true, false, true),
+            CommonOptions.noConfigOptions(true, true, true, false));
+    for (BuildOptions variant : transitionedVariants) {
+      var variantKey = BuildConfigurationKey.create(variant);
+      var serialized = codecs.serializeMemoized(variantKey);
+      assertThat(serialized).isNotEqualTo(topLevelSerialized);
+      assertThat(deserialize(codecs, serialized)).isEqualTo(variantKey);
+    }
+  }
+
+  @Test
+  public void testCodec_noConfig_explicitCheckVisibilityOverride_noCollisionAndRoundTrips()
+      throws Exception {
+    var writerTopLevel = BuildOptions.of(ImmutableList.of(CoreOptions.class));
+    var readerTopLevel =
+        BuildOptions.of(ImmutableList.of(CoreOptions.class), "--nocheck_visibility");
+    var writerCodecs =
+        new ObjectCodecs(
+            createRegistry(), ImmutableClassToInstanceMap.of(BuildOptions.class, writerTopLevel));
+    var readerCodecs =
+        new ObjectCodecs(
+            createRegistry(), ImmutableClassToInstanceMap.of(BuildOptions.class, readerTopLevel));
+
+    var defaultNoConfigKey =
+        BuildConfigurationKey.create(CommonOptions.noConfigOptions(writerTopLevel));
+    var relaxedNoConfigKey =
+        BuildConfigurationKey.create(CommonOptions.noConfigOptions(readerTopLevel));
+
+    var topLevelBytes = writerCodecs.serializeMemoized(defaultNoConfigKey);
+    // Writer (--check_visibility=true) serializing a platform-overridden --nocheck_visibility key.
+    var writerRelaxedBytes = writerCodecs.serializeMemoized(relaxedNoConfigKey);
+    // Reader (--nocheck_visibility) serializing a platform-overridden --check_visibility=true key.
+    var readerStrictBytes = readerCodecs.serializeMemoized(defaultNoConfigKey);
+
+    assertThat(writerRelaxedBytes).isNotEqualTo(topLevelBytes);
+    assertThat(readerStrictBytes).isNotEqualTo(topLevelBytes);
+    assertThat(readerStrictBytes).isNotEqualTo(writerRelaxedBytes);
+
+    assertThat(deserialize(writerCodecs, writerRelaxedBytes)).isEqualTo(relaxedNoConfigKey);
+    assertThat(deserialize(readerCodecs, writerRelaxedBytes)).isEqualTo(relaxedNoConfigKey);
+    assertThat(deserialize(writerCodecs, readerStrictBytes)).isEqualTo(defaultNoConfigKey);
+    assertThat(deserialize(readerCodecs, readerStrictBytes)).isEqualTo(defaultNoConfigKey);
+  }
+
+  @Test
+  public void testCodec_nonCanonicalCoreOptionsOnly_throwsSerializationException()
+      throws Exception {
+    var topLevelOptions = BuildOptions.of(ImmutableList.of(CoreOptions.class));
+    var nonCanonicalOptions = BuildOptions.of(ImmutableList.of(CoreOptions.class), "--features=x");
+    assertThat(nonCanonicalOptions.hasNoConfig()).isTrue();
+    assertThat(CommonOptions.isNoConfigOptions(nonCanonicalOptions)).isFalse();
+
+    var codecs =
+        new ObjectCodecs(
+            createRegistry(), ImmutableClassToInstanceMap.of(BuildOptions.class, topLevelOptions));
+    assertThrows(
+        SerializationException.class,
+        () -> codecs.serializeMemoized(BuildConfigurationKey.create(nonCanonicalOptions)));
   }
 
   @Test
