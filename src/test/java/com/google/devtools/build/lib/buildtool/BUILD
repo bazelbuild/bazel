@@ -39,6 +39,22 @@ java_test(
 )
 
 java_test(
+    name = "ActionFailureLimitTest",
+    srcs = ["ActionFailureLimitTest.java"],
+    shard_count = 8,
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/actions",
+        "//src/main/java/com/google/devtools/build/lib/buildtool:build_result",
+        "//src/main/java/com/google/devtools/build/lib/util:exit_code",
+        "//src/test/java/com/google/devtools/build/lib/buildtool/util",
+        "//third_party/java/guava:eventbus",
+        "//third_party/java/junit",
+        "//third_party/java/testparameterinjector",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "AnalysisPhaseRunnerTest",
     srcs = ["AnalysisPhaseRunnerTest.java"],
     deps = [

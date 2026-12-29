@@ -456,7 +456,10 @@ public class ActionExecutionFunction implements SkyFunction {
       // done it in SkyframeActionExecutor.reportErrorIfNotAbortingMode() method. That method
       // prints the error in the top-level reporter and also dumps the recorded StdErr for the
       // action. Label can be null in the case of, e.g., the SystemActionOwner (for build-info.txt).
-      throw new ActionExecutionFunctionException(new AlreadyReportedActionExecutionException(e));
+      skyframeActionExecutor.countTowardsKeepGoingLimit(e);
+      throw new ActionExecutionFunctionException(
+          new AlreadyReportedActionExecutionException(e),
+          /* haltsKeepGoing= */ skyframeActionExecutor.isKeepGoingLimitReached());
     } finally {
       skyframeActionExecutor.releaseActionExecutionSemaphore();
     }
@@ -589,19 +592,22 @@ public class ActionExecutionFunction implements SkyFunction {
               env,
               actionStartTimeNanos);
     } catch (ActionRewindException rewindingFailedException) {
-      throw new ActionExecutionFunctionException(
-          new AlreadyReportedActionExecutionException(
-              skyframeActionExecutor.processAndGetExceptionToThrow(
-                  env.getListener(),
-                  e.getPrimaryOutputPath(),
+      ActionExecutionException exceptionToThrow =
+          skyframeActionExecutor.processAndGetExceptionToThrow(
+              env.getListener(),
+              e.getPrimaryOutputPath(),
+              action,
+              new ActionExecutionException(
+                  rewindingFailedException,
                   action,
-                  new ActionExecutionException(
-                      rewindingFailedException,
-                      action,
-                      /* catastrophe= */ false,
-                      rewindingFailedException.getDetailedExitCode()),
-                  e.getFileOutErr(),
-                  ErrorTiming.AFTER_EXECUTION)));
+                  /* catastrophe= */ false,
+                  rewindingFailedException.getDetailedExitCode()),
+              e.getFileOutErr(),
+              ErrorTiming.AFTER_EXECUTION);
+      skyframeActionExecutor.countTowardsKeepGoingLimit(exceptionToThrow);
+      throw new ActionExecutionFunctionException(
+          new AlreadyReportedActionExecutionException(exceptionToThrow),
+          /* haltsKeepGoing= */ skyframeActionExecutor.isKeepGoingLimitReached());
     } finally {
       if (e.isActionStartedEventAlreadyEmitted() && rewindPlanResult == null) {
         // Rewinding was unsuccessful. SkyframeActionExecutor's ActionRunner didn't emit an
@@ -1687,19 +1693,30 @@ public class ActionExecutionFunction implements SkyFunction {
   static final class ActionExecutionFunctionException extends SkyFunctionException {
 
     private final ActionExecutionException actionException;
+    private final boolean haltsKeepGoing;
 
     ActionExecutionFunctionException(ActionExecutionException e) {
+      this(e, /* haltsKeepGoing= */ false);
+    }
+
+    ActionExecutionFunctionException(ActionExecutionException e, boolean haltsKeepGoing) {
       // We conservatively assume that the error is transient. We don't have enough information to
       // distinguish non-transient errors (e.g. compilation error from a deterministic compiler)
       // from transient ones (e.g. IO error).
       // TODO(bazel-team): Have ActionExecutionExceptions declare their transience.
       super(e, Transience.TRANSIENT);
       this.actionException = e;
+      this.haltsKeepGoing = haltsKeepGoing;
     }
 
     @Override
     public boolean isCatastrophic() {
       return actionException.isCatastrophe();
+    }
+
+    @Override
+    public boolean haltsKeepGoing() {
+      return haltsKeepGoing;
     }
   }
 

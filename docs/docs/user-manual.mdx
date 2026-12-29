@@ -829,6 +829,22 @@ unless `--keep_going` is specified, in which case the
 build will proceed to the execution phase, but only for the targets
 that were successfully analyzed.
 
+#### `--keep_going_max_action_failures=n` {#keep-going-max-action-failures}
+
+Stops a `--keep_going` build once `n` actions have failed, which avoids spending
+time and resources on a change that is badly broken. The default, `0`, means that
+there is no limit. This option has no effect without `--keep_going`.
+
+*   A failed test counts as one failure per shard and run, once all of its
+    attempts have failed. A flaky test that eventually passes does not count.
+*   A target that cannot be built because one of its dependencies failed does not
+    count, so a broken library is one failure no matter how many targets need it.
+
+When the limit is reached, Bazel starts no new actions, cancels the ones that are
+running, and fails with exit code 1, even if only tests have failed. The limit is a
+threshold rather than an exact cap: actions that fail at the same time may still be
+reported.
+
 #### `--[no]use_ijars` {#use-ijars}
 
 This option changes the way `java_library` targets are

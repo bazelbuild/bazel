@@ -76,6 +76,14 @@ public abstract class SkyFunctionException extends Exception {
     return false;
   }
 
+  /**
+   * Whether this failure halts a keepGoing evaluation without being catastrophic. Irrelevant when
+   * not in keepGoing mode, since every failure halts the evaluation then.
+   */
+  public boolean haltsKeepGoing() {
+    return false;
+  }
+
   @Override
   public synchronized Exception getCause() {
     return (Exception) super.getCause();

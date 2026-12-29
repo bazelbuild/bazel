@@ -23,6 +23,7 @@ import com.google.common.collect.Range;
 import com.google.common.collect.Sets;
 import com.google.devtools.build.lib.actions.ActionCacheChecker;
 import com.google.devtools.build.lib.actions.ActionExecutionStatusReporter;
+import com.google.devtools.build.lib.actions.ActionFailureLimit;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher;
 import com.google.devtools.build.lib.actions.ActionOutputDirectoryHelper;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -228,7 +229,11 @@ public class SkyframeBuilder implements Builder {
       // Run exclusive tests: either tagged as "exclusive" or is run in an invocation with
       // --test_output=streamed.
       isBuildingExclusiveArtifacts.set(true);
+      ActionFailureLimit failureLimit = executor.getContext(ActionFailureLimit.class);
       for (ConfiguredTarget exclusiveTest : exclusiveTests) {
+        if (failureLimit != null && failureLimit.isReached()) {
+          break;
+        }
         // Since only one artifact is being built at a time, we don't worry about an artifact being
         // built and then the build being interrupted.
         result =
@@ -263,7 +268,8 @@ public class SkyframeBuilder implements Builder {
         }
       }
       // Build coverage report
-      if (!coverageReportArtifacts.isEmpty()) {
+      if (!coverageReportArtifacts.isEmpty()
+          && (failureLimit == null || !failureLimit.isReached())) {
         result =
             skyframeExecutor.evaluateSkyKeysWithExecution(
                 reporter,

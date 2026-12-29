@@ -209,7 +209,7 @@ public final class AggregatingTestListener {
     if (result.wasCatastrophe()) {
       blazeHalted = true;
     }
-    skipTargetsOnFailure = result.getStopOnFirstFailure();
+    skipTargetsOnFailure = result.getStopOnFailure();
     buildComplete(
         result.getActualTargets(), result.getSkippedTargets(), result.getSuccessfulTargets());
   }

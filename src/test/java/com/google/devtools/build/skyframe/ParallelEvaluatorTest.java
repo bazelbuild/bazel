@@ -1149,6 +1149,53 @@ public class ParallelEvaluatorTest {
   }
 
   @Test
+  public void haltsKeepGoing_stopsWithoutCatastrophe() throws Exception {
+    graph = new InMemoryGraphImpl();
+    SkyKey firstError = skyKey("firstError");
+    tester.getOrCreate(firstError).setHasError(true);
+    SkyKey firstTop = skyKey("firstTop");
+    tester.getOrCreate(firstTop).addDependency(firstError).setComputedValue(CONCATENATE);
+
+    // Only fails once firstTop is done.
+    SkyKey haltingError = skyKey("haltingError");
+    tester
+        .getOrCreate(haltingError)
+        .setBuilder(
+            (skyKey, env) -> {
+              var unused = env.getValuesAndExceptions(ImmutableList.of(firstTop));
+              if (env.valuesMissing()) {
+                return null;
+              }
+              throw new SkyFunctionException(
+                  new SomeErrorException("halt"), Transience.PERSISTENT) {
+                @Override
+                public boolean haltsKeepGoing() {
+                  return true;
+                }
+              };
+            });
+    SkyKey haltingTop = skyKey("haltingTop");
+    tester.getOrCreate(haltingTop).addDependency(haltingError).setComputedValue(CONCATENATE);
+
+    // Only finishes if it is interrupted.
+    SkyKey unfinished = skyKey("unfinished");
+    tester
+        .getOrCreate(unfinished)
+        .setBuilder(
+            (skyKey, env) -> {
+              new CountDownLatch(1).await();
+              throw new IllegalStateException("can't get here");
+            });
+
+    EvaluationResult<StringValue> result =
+        eval(/* keepGoing= */ true, ImmutableList.of(firstTop, haltingTop, unfinished));
+
+    assertThat(result.getCatastrophe()).isNull();
+    assertThat(result.errorMap().keySet()).containsExactly(firstTop, haltingTop);
+    assertThat(result.keyNames()).isEmpty();
+  }
+
+  @Test
   public void topCatastrophe() throws Exception {
     graph = new InMemoryGraphImpl();
     SkyKey catastropheKey = skyKey("catastrophe");

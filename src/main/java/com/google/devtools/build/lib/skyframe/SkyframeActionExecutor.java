@@ -43,6 +43,7 @@ import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.ActionExecutionContext.LostInputsCheck;
 import com.google.devtools.build.lib.actions.ActionExecutionException;
 import com.google.devtools.build.lib.actions.ActionExecutionStatusReporter;
+import com.google.devtools.build.lib.actions.ActionFailureLimit;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionLogBufferPathGenerator;
@@ -241,6 +242,7 @@ public final class SkyframeActionExecutor {
 
   private OptionsProvider options;
   private final AtomicBoolean hadExecutionError = new AtomicBoolean(false);
+  @Nullable private ActionFailureLimit actionFailureLimit;
   private boolean freeDiscoveredInputsAfterExecution;
   private InputMetadataProvider perBuildFileCache;
   private ActionInputPrefetcher actionInputPrefetcher;
@@ -368,6 +370,8 @@ public final class SkyframeActionExecutor {
     this.rewoundActions = Sets.newConcurrentHashSet();
     this.actionsWithLostOutputs = Sets.newConcurrentHashSet();
     this.hadExecutionError.set(false);
+    // Owned by the executor since it must outlive this evaluation, see ActionFailureLimit.
+    this.actionFailureLimit = executor.getContext(ActionFailureLimit.class);
     this.actionCacheChecker = checkNotNull(actionCacheChecker);
     // Don't cache possibly stale data from the last build.
     this.options = options;
@@ -526,6 +530,7 @@ public final class SkyframeActionExecutor {
     this.reporter = null;
     this.options = null;
     this.executorEngine = null;
+    this.actionFailureLimit = null;
     this.progressEmittingEventHandler = null;
     this.progressSuppressingEventHandler = null;
     this.outputService = null;
@@ -1138,12 +1143,35 @@ public final class SkyframeActionExecutor {
    * to abort.) The builder is winding down iff:
    *
    * <ul>
-   *   <li>we had an execution error
-   *   <li>we are not running with --keep_going
+   *   <li>with --keep_going, we reached --keep_going_max_action_failures
+   *   <li>without --keep_going, we had an execution error
    * </ul>
    */
   private boolean isBuilderAborting() {
-    return hadExecutionError.get() && !options.getOptions(KeepGoingOption.class).getKeepGoing();
+    return options.getOptions(KeepGoingOption.class).getKeepGoing()
+        ? isKeepGoingLimitReached()
+        : hadExecutionError.get();
+  }
+
+  /**
+   * Counts a failed action towards {@code --keep_going_max_action_failures}. Does nothing if there
+   * is no such limit.
+   *
+   * <p>Must be called after the failure has been printed, since reaching the limit suppresses
+   * further output.
+   */
+  void countTowardsKeepGoingLimit(ActionExecutionException e) {
+    ActionFailureLimit limit = actionFailureLimit;
+    // Might be another action, e.g. one generating a discovered input. Those are only counted once.
+    if (limit != null && e.getAction() != null) {
+      limit.recordFailure(e.getAction());
+    }
+  }
+
+  /** Returns whether {@code --keep_going_max_action_failures} was reached in this invocation. */
+  boolean isKeepGoingLimitReached() {
+    ActionFailureLimit limit = actionFailureLimit;
+    return limit != null && limit.isReached();
   }
 
   public void configure(
