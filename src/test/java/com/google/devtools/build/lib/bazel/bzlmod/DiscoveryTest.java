@@ -41,6 +41,7 @@ import com.google.devtools.build.lib.bazel.repository.downloader.Checksum;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.rules.repository.RepositoryDirectoryValue;
+import com.google.devtools.build.lib.server.FailureDetails.ExternalDeps;
 import com.google.devtools.build.lib.skyframe.BazelSkyframeExecutorConstants;
 import com.google.devtools.build.lib.skyframe.ClientEnvironmentFunction;
 import com.google.devtools.build.lib.skyframe.ExternalFilesHelper;
@@ -588,6 +589,62 @@ public class DiscoveryTest extends FoundationTestCase {
                 .addOriginalDep("aaa", createModuleKey("aaa", "2.0"))
                 .setRegistry(registry)
                 .buildEntry());
+  }
+
+  @Test
+  public void testMissingModule_keepsCodeAndShowsDependencyChain() throws Exception {
+    FakeRegistry registry =
+        registryFactory
+            .newFakeRegistry("/foo")
+            .addModule(
+                createModuleKey("bbb", "1.0"),
+                "module(name='bbb', version='1.0');bazel_dep(name='ccc',version='2.0')");
+
+    ExternalDepsException e = discoverWithErrorInDepOfBbb(registry);
+
+    assertThat(e.getDetailedExitCode().getFailureDetail().getExternalDeps().getCode())
+        .isEqualTo(ExternalDeps.Code.MODULE_NOT_FOUND);
+    assertThat(e)
+        .hasMessageThat()
+        .startsWith(
+            "in module dependency chain <root> -> bbb@1.0 -> ccc@2.0: module ccc@2.0 not found in"
+                + " registries:");
+  }
+
+  @Test
+  public void testInvalidModule_keepsCodeAndShowsDependencyChain() throws Exception {
+    FakeRegistry registry =
+        registryFactory
+            .newFakeRegistry("/foo")
+            .addModule(
+                createModuleKey("bbb", "1.0"),
+                "module(name='bbb', version='1.0');bazel_dep(name='ccc',version='2.0')")
+            .addModule(createModuleKey("ccc", "2.0"), "module(name='not_ccc', version='2.0')");
+
+    ExternalDepsException e = discoverWithErrorInDepOfBbb(registry);
+
+    assertThat(e.getDetailedExitCode().getFailureDetail().getExternalDeps().getCode())
+        .isEqualTo(ExternalDeps.Code.BAD_MODULE);
+    assertThat(e)
+        .hasMessageThat()
+        .startsWith("in module dependency chain <root> -> bbb@1.0 -> ccc@2.0: ");
+  }
+
+  /** Runs discovery for a root module that depends on bbb@1.0 and returns the expected error. */
+  private ExternalDepsException discoverWithErrorInDepOfBbb(FakeRegistry registry)
+      throws Exception {
+    scratch.file(
+        workspaceRoot.getRelative("MODULE.bazel").getPathString(),
+        "bazel_dep(name='bbb',version='1.0')");
+    ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+    reporter.removeHandler(failFastHandler);
+
+    EvaluationResult<DiscoveryValue> result =
+        evaluator.evaluate(ImmutableList.of(DiscoveryValue.KEY), evaluationContext);
+
+    assertThat(result.hasError()).isTrue();
+    assertThat(result.getError().getException()).isInstanceOf(ExternalDepsException.class);
+    return (ExternalDepsException) result.getError().getException();
   }
 
   @Test
