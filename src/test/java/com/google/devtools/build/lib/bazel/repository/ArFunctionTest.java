@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.bazel.repository;
 
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.Assert.assertThrows;
 
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.testutil.TestUtils;
@@ -31,6 +32,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.HashMap;
+import org.apache.commons.compress.archivers.ar.ArArchiveEntry;
+import org.apache.commons.compress.archivers.ar.ArArchiveOutputStream;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -131,6 +134,27 @@ public class ArFunctionTest {
     if (size % 2 != 0) {
       out.write('\n');
     }
+  }
+
+  @Test
+  public void testDecompressArWithUpLevelReference() throws IOException {
+    FileSystem fs = FileSystems.getNativeFileSystem();
+    File arFile = folder.newFile("uplevel.ar");
+    try (ArArchiveOutputStream aos = new ArArchiveOutputStream(new FileOutputStream(arFile))) {
+      ArArchiveEntry entry = new ArArchiveEntry("../foo", 3);
+      aos.putArchiveEntry(entry);
+      aos.write("bar".getBytes(UTF_8));
+      aos.closeArchiveEntry();
+    }
+    Path arPath = fs.getPath(arFile.getAbsolutePath());
+
+    DecompressorDescriptor descriptor =
+        DecompressorDescriptor.builder()
+            .setArchivePath(arPath)
+            .setDestinationPath(arPath.getParentDirectory().getRelative("out"))
+            .build();
+    IOException thrown = assertThrows(IOException.class, () -> decompress(descriptor));
+    assertThat(thrown).hasMessageThat().contains("path is escaping the destination directory");
   }
 
   private DecompressorDescriptor.Builder createDescriptorBuilder() throws IOException {
