@@ -617,9 +617,7 @@ public class BuildView {
     // Toolchain resolution provides the label of the actual execution platform to the exec
     // transition, so resolve a possible alias (such as the default --host_platform) as well.
     PlatformValue.Key hostPlatformKey =
-        PlatformValue.key(
-            fromOptions.get(PlatformOptions.class).getHostPlatform(),
-            fromOptions.get(CoreOptions.class).getCommandLineFlagAliasesMap());
+        PlatformValue.key(fromOptions.get(PlatformOptions.class).getHostPlatform(), fromOptions);
     Label resolvedHostPlatform =
         ((PlatformValue) evaluate(hostPlatformKey, eventHandler)).platformInfo().label();
     PatchTransition execTransition;
@@ -646,12 +644,20 @@ public class BuildView {
             coreOptions.getHostFlagAliases());
     StarlarkBuildSettingsDetailsValue details =
         (StarlarkBuildSettingsDetailsValue) evaluate(detailsKey, eventHandler);
+    StarlarkBuildSettingsDetailsValue.Key sourceFlagDetailsKey =
+        StarlarkBuildSettingsDetailsValue.keyForStarlarkOptions(
+            fromOptions.getStarlarkOptions(), coreOptions.getHostFlagAliases());
+    StarlarkBuildSettingsDetailsValue sourceFlagDetails =
+        sourceFlagDetailsKey == null
+            ? StarlarkBuildSettingsDetailsValue.EMPTY
+            : (StarlarkBuildSettingsDetailsValue) evaluate(sourceFlagDetailsKey, eventHandler);
     BuildOptions execOptions;
     try {
       execOptions =
           Iterables.getOnlyElement(
               transitionCache
-                  .computeIfAbsent(fromOptions, execTransition, details, eventHandler)
+                  .computeIfAbsent(
+                      fromOptions, execTransition, details, sourceFlagDetails, eventHandler)
                   .values());
     } catch (TransitionException e) {
       throw new InvalidConfigurationException(e);
