@@ -24,7 +24,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.devtools.build.lib.clock.BlazeClock;
+import com.google.devtools.build.lib.platform.SystemMemoryPressureMonitor.Level;
 import com.google.devtools.build.lib.server.CommandManager.RunningCommand;
+import com.google.devtools.build.lib.server.ServerWatcherRunnable.LowMemoryChecker;
+import com.google.devtools.build.lib.server.ServerWatcherRunnable.MemoryPressureLowMemoryChecker;
 import com.google.devtools.build.lib.server.ServerWatcherRunnable.ProcMeminfoLowMemoryChecker;
 import com.google.devtools.build.lib.testutil.ManualClock;
 import com.google.devtools.build.lib.testutil.TestUtils;
@@ -274,14 +277,58 @@ public class ServerWatcherRunnableTest {
         .isEqualTo(Duration.ofMinutes(10).plusSeconds(20).toMillis());
   }
 
+  @Test
+  public void memoryPressureCheck_normalLevel_doesNotShutdown() throws Exception {
+    assertThat(
+            doesIdleLowMemoryCheckShutdown(
+                new MemoryPressureLowMemoryChecker(() -> Level.NORMAL),
+                /* shutdownOnLowSysMem= */ true))
+        .isFalse();
+  }
+
+  @Test
+  public void memoryPressureCheck_warningLevel_doesNotShutdown() throws Exception {
+    assertThat(
+            doesIdleLowMemoryCheckShutdown(
+                new MemoryPressureLowMemoryChecker(() -> Level.WARNING),
+                /* shutdownOnLowSysMem= */ true))
+        .isFalse();
+  }
+
+  @Test
+  public void memoryPressureCheck_criticalLevel_shutsDown() throws Exception {
+    assertThat(
+            doesIdleLowMemoryCheckShutdown(
+                new MemoryPressureLowMemoryChecker(() -> Level.CRITICAL),
+                /* shutdownOnLowSysMem= */ true))
+        .isTrue();
+  }
+
+  @Test
+  public void memoryPressureCheck_criticalLevelWithFlagDisabled_doesNotShutdown() throws Exception {
+    assertThat(
+            doesIdleLowMemoryCheckShutdown(
+                new MemoryPressureLowMemoryChecker(() -> Level.CRITICAL),
+                /* shutdownOnLowSysMem= */ false))
+        .isFalse();
+  }
+
   private boolean doesIdleLowMemoryCheckShutdown(long freeRamKb, long totalRamKb) throws Exception {
-    return doesIdleLowMemoryCheckShutdown(freeRamKb, totalRamKb, /*shutdownOnLowSysMem=*/ true);
+    return doesIdleLowMemoryCheckShutdown(freeRamKb, totalRamKb, /* shutdownOnLowSysMem= */ true);
   }
 
   private boolean doesIdleLowMemoryCheckShutdown(
       long freeRamKb, long totalRamKb, boolean shutdownOnLowSysMem) throws Exception {
-    CommandManager mockCommandManager = mock(CommandManager.class);
     ProcMeminfoParser mockParser = mock(ProcMeminfoParser.class);
+    when(mockParser.getFreeRamKb()).thenReturn(freeRamKb);
+    when(mockParser.getTotalKb()).thenReturn(totalRamKb);
+    return doesIdleLowMemoryCheckShutdown(
+        new ProcMeminfoLowMemoryChecker(() -> mockParser), shutdownOnLowSysMem);
+  }
+
+  private boolean doesIdleLowMemoryCheckShutdown(
+      LowMemoryChecker lowMemoryChecker, boolean shutdownOnLowSysMem) throws Exception {
+    CommandManager mockCommandManager = mock(CommandManager.class);
     ServerWatcherRunnable underTest =
         new ServerWatcherRunnable(
             mockGrpcCommandServer,
@@ -289,13 +336,11 @@ public class ServerWatcherRunnableTest {
             /* maxIdleSeconds= */ Duration.ofHours(1).toSeconds(),
             shutdownOnLowSysMem,
             mockCommandManager,
-            new ProcMeminfoLowMemoryChecker(() -> mockParser));
+            lowMemoryChecker);
     Thread thread = new Thread(underTest);
     when(mockCommandManager.isEmpty()).thenReturn(true);
     AtomicInteger serverWatcherLoopCounter = new AtomicInteger();
 
-    when(mockParser.getFreeRamKb()).thenReturn(freeRamKb);
-    when(mockParser.getTotalKb()).thenReturn(totalRamKb);
     doAnswer(
             invocation -> {
               serverWatcherLoopCounter.incrementAndGet();
