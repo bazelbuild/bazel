@@ -1523,6 +1523,87 @@ public class RegisteredToolchainsFunctionTest extends ToolchainTestCase {
             + "target '//extra:extra_toolchain'");
   }
 
+  private void writeTransitivelyVisibleTargetSetting() throws Exception {
+    scratch.file(
+        "tv/BUILD",
+        """
+        package(transitive_visibility = ":allowed")
+
+        package_group(
+            name = "allowed",
+            packages = [
+                "//allowed/...",
+                "//extra/...",
+                "//tv/...",
+            ],
+        )
+
+        config_setting(
+            name = "optimized",
+            values = {"compilation_mode": "opt"},
+            visibility = ["//visibility:public"],
+        )
+        """);
+    writeOptimizedToolchain(
+        """
+        toolchain_type = "//toolchain:test_toolchain",
+        target_settings = ["//tv:optimized"],
+        visibility = ["//visibility:public"],
+        """);
+    scratch.file(
+        "allowed/BUILD",
+        """
+        alias(
+            name = "inner",
+            actual = "//extra:extra_toolchain",
+            visibility = ["//visibility:public"],
+        )
+        """);
+    scratch.file(
+        "registered/BUILD",
+        """
+        alias(
+            name = "outer",
+            actual = "//allowed:inner",
+        )
+        """);
+  }
+
+  @Test
+  public void targetSettings_transitiveVisibility_allowedAlias() throws Exception {
+    writeTransitivelyVisibleTargetSetting();
+
+    assertToolchainLabels(
+            requestToolchains(
+                "--extra_toolchains=//allowed:inner",
+                "--experimental_enforce_transitive_visibility",
+                "-c",
+                "opt"))
+        .contains(Label.parseCanonicalUnchecked("//extra:extra_toolchain_impl"));
+  }
+
+  @Test
+  public void targetSettings_transitiveVisibility_disallowedAlias() throws Exception {
+    writeTransitivelyVisibleTargetSetting();
+    useConfiguration(
+        "--extra_toolchains=//registered:outer", "--experimental_enforce_transitive_visibility");
+    reporter.removeHandler(failFastHandler);
+
+    SkyKey key =
+        RegisteredToolchainsValue.key(
+            targetConfigKey, /* debug= */ false, /* restrictToModule= */ null);
+    assertThatEvaluationResult(requestToolchainsFromSkyframe(key))
+        .hasErrorEntryForKeyThat(key)
+        .hasExceptionThat()
+        .hasMessageThat()
+        .containsMatch(
+            "invalid registered toolchain '//registered:outer':\\s+invalid target_settings of"
+                + " //extra:extra_toolchain");
+    assertContainsEvent(
+        "in actual attribute of alias rule //registered:outer: Transitive visibility error:"
+            + " //allowed:inner is not transitively visible from //registered:outer");
+  }
+
   @Test
   public void targetSettings_testonly() throws Exception {
     scratch.file(

@@ -28,12 +28,14 @@ import com.google.common.collect.Table;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.analysis.AliasProvider;
 import com.google.devtools.build.lib.analysis.AliasProvider.TargetMode;
+import com.google.devtools.build.lib.analysis.CommonPrerequisiteValidator;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
 import com.google.devtools.build.lib.analysis.PlatformConfiguration;
 import com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider;
 import com.google.devtools.build.lib.analysis.RuleContext.PrerequisiteValidationContext;
 import com.google.devtools.build.lib.analysis.RuleContext.PrerequisiteValidator;
+import com.google.devtools.build.lib.analysis.TransitiveVisibilityProvider;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.CommonOptions;
 import com.google.devtools.build.lib.analysis.config.ConfigMatchingProvider;
@@ -69,6 +71,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
 /**
@@ -139,18 +142,30 @@ public class RegisteredToolchainsFunction implements SkyFunction {
                     configIndependentToolchains.getOrDefault(
                         label, configDependentToolchains.get(label)))
             .collect(toImmutableList());
+    // With transitive visibility, the aliases through which a toolchain is registered have to be
+    // allowed by its target settings as if they were dependencies of the toolchain.
+    ImmutableMap<Label, ImmutableList<Label>> aliasChains =
+        configuration.enforceTransitiveVisibility()
+            ? getAliasChains(env, key.getConfigurationKey(), configDependentToolchains)
+            : ImmutableMap.of();
+    if (aliasChains == null) {
+      return null;
+    }
 
     // Analyze the target settings in this configuration. These are typically shared by many
     // toolchains.
     Map<Label, ConfiguredTargetAndData> targetSettings =
         analyzeTargetSettings(env, key.getConfigurationKey(), registeredToolchains);
     // The target settings are validated as if they were dependencies of the toolchain, which
-    // requires the toolchain's rule.
+    // requires the toolchain's rule and those of the aliases.
     SkyframeLookupResult toolchainPackages =
         env.getValuesAndExceptions(
-            registeredToolchains.stream()
-                .filter(toolchain -> !toolchain.targetSettings().isEmpty())
-                .map(toolchain -> toolchain.targetLabel().getPackageIdentifier())
+            Stream.concat(
+                    registeredToolchains.stream()
+                        .filter(toolchain -> !toolchain.targetSettings().isEmpty())
+                        .map(DeclaredToolchainInfo::targetLabel),
+                    aliasChains.values().stream().flatMap(ImmutableList::stream))
+                .map(Label::getPackageIdentifier)
                 .collect(toImmutableSet()));
     if (targetSettings == null || env.valuesMissing()) {
       return null;
@@ -169,7 +184,8 @@ public class RegisteredToolchainsFunction implements SkyFunction {
     ImmutableList.Builder<DeclaredToolchainInfo> validToolchains = new ImmutableList.Builder<>();
     // Some toolchains end up with repeated reasons, so use a HashBasedTable to handle duplicates.
     Table<Label, Label, String> rejectedToolchains = key.debug() ? HashBasedTable.create() : null;
-    for (DeclaredToolchainInfo toolchain : registeredToolchains) {
+    for (int i = 0; i < registeredToolchains.size(); i++) {
+      DeclaredToolchainInfo toolchain = registeredToolchains.get(i);
       try {
         Consumer<String> errorHandler =
             key.debug()
@@ -180,7 +196,12 @@ public class RegisteredToolchainsFunction implements SkyFunction {
         if (ConfigMatchingUtil.validate(
             toolchain.targetLabel(),
             validateTargetSettings(
-                toolchain, configuration, targetSettings, toolchainPackages, env.getListener()),
+                toolchain,
+                aliasChains.getOrDefault(declarations.labels().get(i), ImmutableList.of()),
+                configuration,
+                targetSettings,
+                toolchainPackages,
+                env.getListener()),
             errorHandler,
             ToolchainRule.TARGET_SETTING_ATTR)) {
           validToolchains.add(toolchain);
@@ -195,6 +216,44 @@ public class RegisteredToolchainsFunction implements SkyFunction {
         validToolchains.build(),
         rejectedToolchains != null ? ImmutableTable.copyOf(rejectedToolchains) : null,
         toolchainResolutionFlags.build());
+  }
+
+  /**
+   * Returns the chains of aliases through which the given toolchains with target settings are
+   * registered, keyed by registered label, or {@code null} if Skyframe values are missing.
+   */
+  @Nullable
+  private static ImmutableMap<Label, ImmutableList<Label>> getAliasChains(
+      Environment env,
+      BuildConfigurationKey configurationKey,
+      Map<Label, DeclaredToolchainInfo> toolchains)
+      throws InterruptedException {
+    ImmutableList<Label> aliases =
+        toolchains.entrySet().stream()
+            .filter(
+                entry ->
+                    !entry.getValue().targetSettings().isEmpty()
+                        && !entry.getKey().equals(entry.getValue().targetLabel()))
+            .map(Map.Entry::getKey)
+            .collect(toImmutableList());
+    // These targets have already been analyzed by configureRegisteredToolchains.
+    SkyframeLookupResult values =
+        env.getValuesAndExceptions(
+            aliases.stream()
+                .map(label -> configuredTargetKey(label, configurationKey))
+                .collect(toImmutableSet()));
+    ImmutableMap.Builder<Label, ImmutableList<Label>> aliasChains = ImmutableMap.builder();
+    for (Label label : aliases) {
+      var value = (ConfiguredTargetValue) values.get(configuredTargetKey(label, configurationKey));
+      if (value == null) {
+        return null;
+      }
+      AliasProvider aliasProvider = value.getConfiguredTarget().getProvider(AliasProvider.class);
+      if (aliasProvider != null) {
+        aliasChains.put(label, aliasProvider.getAliasChain());
+      }
+    }
+    return aliasChains.buildOrThrow();
   }
 
   /**
@@ -272,6 +331,7 @@ public class RegisteredToolchainsFunction implements SkyFunction {
    */
   private ImmutableList<ConfigMatchingProvider> validateTargetSettings(
       DeclaredToolchainInfo toolchain,
+      ImmutableList<Label> aliasChain,
       BuildConfigurationValue configuration,
       Map<Label, ConfiguredTargetAndData> targetSettings,
       SkyframeLookupResult toolchainPackages,
@@ -307,6 +367,34 @@ public class RegisteredToolchainsFunction implements SkyFunction {
           new InvalidToolchainLabelException(
               toolchain.targetLabel(), "invalid " + ToolchainRule.TARGET_SETTING_ATTR),
           Transience.PERSISTENT);
+    }
+
+    // Each alias depends on the next one in the chain, the last one on the toolchain.
+    for (int i = aliasChain.size() - 1; i >= 0; i--) {
+      Label alias = aliasChain.get(i);
+      Label actual = i + 1 < aliasChain.size() ? aliasChain.get(i + 1) : toolchain.targetLabel();
+      for (Label label : toolchain.targetSettings()) {
+        String error =
+            CommonPrerequisiteValidator.getTransitiveVisibilityError(
+                targetSettings
+                    .get(label)
+                    .getConfiguredTarget()
+                    .getProvider(TransitiveVisibilityProvider.class),
+                alias,
+                actual);
+        if (error != null) {
+          new TargetSettingsValidationContext(
+                  getRule(alias, toolchainPackages), configuration, eventHandler)
+              .attributeError("actual", error);
+          throw new RegisteredToolchainsFunctionException(
+              new InvalidToolchainLabelException(
+                  aliasChain.get(0),
+                  String.format(
+                      "invalid %s of %s",
+                      ToolchainRule.TARGET_SETTING_ATTR, toolchain.targetLabel())),
+              Transience.PERSISTENT);
+        }
+      }
     }
     return matchingProviders.build();
   }

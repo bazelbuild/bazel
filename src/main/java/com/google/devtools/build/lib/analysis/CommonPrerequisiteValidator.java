@@ -719,27 +719,40 @@ public abstract class CommonPrerequisiteValidator implements PrerequisiteValidat
       return;
     }
 
-    TransitiveVisibilityProvider tvProvider =
-        prerequisite.getConfiguredTarget().getProvider(TransitiveVisibilityProvider.class);
-    if (tvProvider == null) {
-      return;
+    String error =
+        getTransitiveVisibilityError(
+            prerequisite.getConfiguredTarget().getProvider(TransitiveVisibilityProvider.class),
+            context.getRule().getLabel(),
+            prerequisite.getTargetLabel());
+    if (error != null) {
+      context.attributeError(attribute.getName(), error);
     }
+  }
 
+  /**
+   * Returns the error for a dependency of {@code label} on {@code prerequisiteLabel} if the
+   * transitive visibility of the prerequisite doesn't allow it, or {@code null} otherwise.
+   */
+  @Nullable
+  public static String getTransitiveVisibilityError(
+      @Nullable TransitiveVisibilityProvider prerequisiteTransitiveVisibility,
+      Label label,
+      Label prerequisiteLabel) {
+    if (prerequisiteTransitiveVisibility == null) {
+      return null;
+    }
     for (TransitiveVisibilityProvider.Requirement requirement :
-        tvProvider.getTransitiveVisibility()) {
+        prerequisiteTransitiveVisibility.getTransitiveVisibility()) {
       if (!Allowlist.isAvailableFor(
-          requirement.getAllowedPackages().getPackageSpecifications(),
-          context.getRule().getLabel())) {
-        context.attributeError(
-            attribute.getName(),
-            String.format(
-                "Transitive visibility error: %2$s is not transitively visible from %1$s. %2$s"
-                    + " inherits a transitive_visibility declaration from its package or one of"
-                    + " its dependencies that does not allow %1$s",
-                context.getRule().getLabel(), prerequisite.getTargetLabel()));
-        return;
+          requirement.getAllowedPackages().getPackageSpecifications(), label)) {
+        return String.format(
+            "Transitive visibility error: %2$s is not transitively visible from %1$s. %2$s"
+                + " inherits a transitive_visibility declaration from its package or one of"
+                + " its dependencies that does not allow %1$s",
+            label, prerequisiteLabel);
       }
     }
+    return null;
   }
 
   private void validateDirectPrerequisiteLocation(
