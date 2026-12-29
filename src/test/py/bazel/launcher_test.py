@@ -95,6 +95,10 @@ if os.name == 'nt':
 
 class LauncherTest(test_base.TestBase):
 
+  def setUp(self):
+    test_base.TestBase.setUp(self)
+    self.UsePrivateRepoContentsCache()
+
   def _buildJavaTargets(self, bazel_bin, binary_suffix):
     self.RunBazel(['build', '//foo'])
     main_binary = os.path.join(bazel_bin, 'foo/foo%s' % binary_suffix)
