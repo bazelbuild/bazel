@@ -51,6 +51,7 @@ java_library(
         ":build_configuration_info",
         ":build_option_details",
         ":build_options",
+        ":common_options",
         ":compilation_mode",
         ":core_options",
         ":execution_info_modifier",
