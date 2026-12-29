@@ -694,26 +694,29 @@ public class BlazeJavacMain {
 
     @Override
     public void close() throws IOException {
-      synchronized (this) {
-        for (ClasspathJarCache.Session session : classPathSessions) {
-          session.close();
-          lostCachedInputs |= session.lostJars();
-        }
-        classPathSessions.clear();
-        resetClassPathSession();
-        if (systemImage != null) {
-          // A read on an interrupted thread can close the image for all compilations.
-          boolean interrupted = Thread.currentThread().isInterrupted();
-          lostCachedInputs |= systemImageCache.release(systemImage, interrupted) && !interrupted;
-          systemImage = null;
-        }
-      }
       try {
-        super.close();
+        synchronized (this) {
+          for (ClasspathJarCache.Session session : classPathSessions) {
+            session.close();
+            lostCachedInputs |= session.lostJars();
+          }
+          classPathSessions.clear();
+          resetClassPathSession();
+          if (systemImage != null) {
+            // A read on an interrupted thread can close the image for all compilations.
+            boolean interrupted = Thread.currentThread().isInterrupted();
+            lostCachedInputs |= systemImageCache.release(systemImage, interrupted) && !interrupted;
+            systemImage = null;
+          }
+        }
       } finally {
-        if (classPathCache != null) {
-          // The jars that javac opened itself are closed now.
-          classPathCache.releaseRoom();
+        try {
+          super.close();
+        } finally {
+          if (classPathCache != null) {
+            // The jars that javac opened itself are closed now.
+            classPathCache.releaseRoom();
+          }
         }
       }
     }
