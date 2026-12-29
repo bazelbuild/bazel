@@ -20,8 +20,6 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSetMultimap;
-import com.google.common.collect.LinkedHashMultimap;
-import com.google.common.collect.SetMultimap;
 import com.google.devtools.build.lib.analysis.config.transitions.NoConfigTransition;
 import com.google.devtools.build.lib.analysis.platform.DeclaredToolchainInfo;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
@@ -32,6 +30,7 @@ import com.google.devtools.build.lib.cmdline.SignedTargetPattern;
 import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.cmdline.TargetPattern;
 import com.google.devtools.build.lib.packages.Attribute;
+import com.google.devtools.build.lib.packages.BuildType;
 import com.google.devtools.build.lib.packages.NoSuchPackageException;
 import com.google.devtools.build.lib.packages.RawAttributeMapper;
 import com.google.devtools.build.lib.packages.Rule;
@@ -47,11 +46,14 @@ import com.google.devtools.build.lib.skyframe.toolchains.RegisteredToolchainsFun
 import com.google.devtools.build.lib.skyframe.toolchains.RegisteredToolchainsFunction.RegisteredToolchainsFunctionException;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.skyframe.SkyFunction;
+import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.SkyframeLookupResult;
-import java.util.LinkedHashSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nullable;
@@ -132,7 +134,7 @@ public class ToolchainDeclarationsFunction implements SkyFunction {
     }
 
     ImmutableSet<Label> configIndependentLabels =
-        findConfigIndependentDeclarations(env, toolchainLabels);
+        findConfigIndependentDeclarations(env, toolchainLabels, env.getState(State::new));
     if (configIndependentLabels == null) {
       return null;
     }
@@ -204,6 +206,26 @@ public class ToolchainDeclarationsFunction implements SkyFunction {
     return toolchains.build();
   }
 
+  /** How a dependency of a toolchain affects whether the toolchain depends on the configuration. */
+  private sealed interface DepKind {
+    /** A target that is analyzed without a configuration. */
+    record NoConfig() implements DepKind {}
+
+    /** An alias that doesn't depend on the configuration itself. */
+    record ConfigIndependentAlias(Label actual) implements DepKind {}
+
+    /** Any other target, which is analyzed in the configuration of the toolchain. */
+    record Configured() implements DepKind {}
+  }
+
+  private static final DepKind NO_CONFIG = new DepKind.NoConfig();
+  private static final DepKind CONFIGURED = new DepKind.Configured();
+
+  /** The kinds of the dependencies of toolchains classified so far in this evaluation. */
+  private static final class State implements SkyKeyComputeState {
+    private final Map<Label, DepKind> depKinds = new HashMap<>();
+  }
+
   /**
    * Returns the subset of {@code labels} that can be analyzed without a target configuration, or
    * {@code null} if Skyframe values are missing.
@@ -214,7 +236,7 @@ public class ToolchainDeclarationsFunction implements SkyFunction {
    */
   @Nullable
   private static ImmutableSet<Label> findConfigIndependentDeclarations(
-      Environment env, ImmutableSet<Label> labels)
+      Environment env, ImmutableSet<Label> labels, State state)
       throws InterruptedException, RegisteredToolchainsFunctionException {
     // These packages have already been loaded during target pattern expansion.
     SkyframeLookupResult toolchainPackages =
@@ -225,66 +247,97 @@ public class ToolchainDeclarationsFunction implements SkyFunction {
     }
 
     // Collect the candidates along with their toolchain type and constraints.
-    Set<Label> candidates = new LinkedHashSet<>();
-    SetMultimap<Label, Label> deps = LinkedHashMultimap.create();
+    Map<Label, ImmutableSet<Label>> candidates = new LinkedHashMap<>();
     for (Label label : labels) {
       if (getTarget(toolchainPackages, label) instanceof Rule rule
           && isNativeRule(rule, ToolchainRule.RULE_NAME)
           && !dependsOnConfiguration(rule, TOOLCHAIN_DEP_ATTRS)) {
-        candidates.add(label);
+        ImmutableSet.Builder<Label> deps = ImmutableSet.builder();
         RawAttributeMapper attributes = RawAttributeMapper.of(rule);
         for (String attribute : TOOLCHAIN_DEP_ATTRS) {
-          attributes.visitLabels(attribute, dep -> deps.put(label, dep));
+          attributes.visitLabels(attribute, deps::add);
         }
+        candidates.put(label, deps.build());
       }
     }
 
-    // Follow the alias chains of all candidates one link at a time. Each candidate visits a label
-    // at most once, so this terminates for cycles, which are reported by the analysis.
-    SetMultimap<Label, Label> unvisitedDeps = LinkedHashMultimap.create(deps);
-    while (!unvisitedDeps.isEmpty()) {
+    // Classify each dependency once, following alias chains one link at a time. Many toolchains
+    // typically share the same dependencies. Each dependency is mapped to the first candidate that
+    // reaches it, which an error in loading its package is reported for.
+    Map<Label, Label> unclassified = new LinkedHashMap<>();
+    for (Map.Entry<Label, ImmutableSet<Label>> entry : candidates.entrySet()) {
+      for (Label dep : entry.getValue()) {
+        if (!state.depKinds.containsKey(dep)) {
+          unclassified.putIfAbsent(dep, entry.getKey());
+        }
+      }
+    }
+    while (!unclassified.isEmpty()) {
       SkyframeLookupResult depPackages =
           env.getValuesAndExceptions(
-              unvisitedDeps.values().stream()
+              unclassified.keySet().stream()
                   .map(Label::getPackageIdentifier)
                   .collect(toImmutableSet()));
       // Report an error for any toolchain before returning due to missing values so that it is
       // attributed to the toolchain even if the loading of other packages is aborted.
-      for (Map.Entry<Label, Label> entry : unvisitedDeps.entries()) {
+      for (Map.Entry<Label, Label> entry : unclassified.entrySet()) {
         try {
           var unused =
               depPackages.getOrThrow(
-                  entry.getValue().getPackageIdentifier(), NoSuchPackageException.class);
+                  entry.getKey().getPackageIdentifier(), NoSuchPackageException.class);
         } catch (NoSuchPackageException e) {
           throw new RegisteredToolchainsFunctionException(
-              new InvalidToolchainLabelException(entry.getKey(), e), Transience.PERSISTENT);
+              new InvalidToolchainLabelException(entry.getValue(), e), Transience.PERSISTENT);
         }
       }
       if (env.valuesMissing()) {
         return null;
       }
 
-      SetMultimap<Label, Label> nextDeps = LinkedHashMultimap.create();
-      for (Map.Entry<Label, Label> entry : unvisitedDeps.entries()) {
-        Label candidate = entry.getKey();
-        Target dep = getTarget(depPackages, entry.getValue());
+      Map<Label, Label> nextUnclassified = new LinkedHashMap<>();
+      for (Map.Entry<Label, Label> entry : unclassified.entrySet()) {
+        Target dep = getTarget(depPackages, entry.getKey());
+        DepKind depKind;
         if (dep instanceof Rule rule && isConfigIndependentAlias(rule)) {
-          RawAttributeMapper.of(rule)
-              .visitLabels(
-                  ALIAS_ACTUAL_ATTR,
-                  actual -> {
-                    if (deps.put(candidate, actual)) {
-                      nextDeps.put(candidate, actual);
-                    }
-                  });
-        } else if (!(dep instanceof Rule rule)
-            || !NoConfigTransition.isInstance(rule.getRuleClassObject().getTransitionFactory())) {
-          candidates.remove(candidate);
+          Label actual = RawAttributeMapper.of(rule).get(ALIAS_ACTUAL_ATTR, BuildType.LABEL);
+          depKind = new DepKind.ConfigIndependentAlias(actual);
+          if (!state.depKinds.containsKey(actual) && !unclassified.containsKey(actual)) {
+            nextUnclassified.putIfAbsent(actual, entry.getValue());
+          }
+        } else if (dep instanceof Rule rule
+            && NoConfigTransition.isInstance(rule.getRuleClassObject().getTransitionFactory())) {
+          depKind = NO_CONFIG;
+        } else {
+          depKind = CONFIGURED;
         }
+        state.depKinds.put(entry.getKey(), depKind);
       }
-      unvisitedDeps = nextDeps;
+      unclassified = nextUnclassified;
     }
-    return ImmutableSet.copyOf(candidates);
+
+    return candidates.entrySet().stream()
+        .filter(
+            entry ->
+                entry.getValue().stream()
+                    .allMatch(dep -> isAnalyzedWithoutConfiguration(dep, state.depKinds)))
+        .map(Map.Entry::getKey)
+        .collect(toImmutableSet());
+  }
+
+  /**
+   * Returns whether the given classified dependency is analyzed without a configuration, following
+   * aliases.
+   */
+  private static boolean isAnalyzedWithoutConfiguration(Label dep, Map<Label, DepKind> depKinds) {
+    Set<Label> visited = new HashSet<>();
+    while (depKinds.get(dep) instanceof DepKind.ConfigIndependentAlias(Label actual)) {
+      if (!visited.add(dep)) {
+        // A cycle, which the analysis reports.
+        return true;
+      }
+      dep = actual;
+    }
+    return depKinds.get(dep) instanceof DepKind.NoConfig;
   }
 
   /**
