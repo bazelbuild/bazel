@@ -284,7 +284,8 @@ public class SymlinkForest {
         Path execPath = execrootDirectory.getRelative(baseName);
         // Create any links that don't exist yet and don't start with bazel- or conflict with
         // external/.
-        if (symlinkShouldBePlanted(prefix, baseName, target) && !execPath.exists()) {
+        if (symlinkShouldBePlanted(prefix, baseName, target)
+            && !execPath.exists(Symlinks.NOFOLLOW)) {
           execPath.createSymbolicLink(target);
           plantedSymlinks.add(execPath);
         }
@@ -526,8 +527,8 @@ public class SymlinkForest {
         // TODO(b/295300378) We technically can go deeper here and try to create the subdirs to try
         // to resolve the conflict, but the complexity isn't worth it at the moment and the
         // non-skymeld code path isn't doing any better. Revisit if necessary.
-        Path existingTarget = link.resolveSymbolicLinks();
-        if (!existingTarget.equals(target)) {
+        PathFragment existingTarget = link.readSymbolicLink();
+        if (!existingTarget.equals(target.asFragment())) {
           message +=
               String.format(
                   ". Found an existing conflicting symlink: %s -> %s", link, existingTarget);

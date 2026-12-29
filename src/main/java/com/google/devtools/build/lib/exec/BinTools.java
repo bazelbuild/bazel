@@ -41,6 +41,8 @@ import javax.annotation.Nullable;
  * various auxiliary binaries used during action execution (alarm. etc).
  */
 public final class BinTools {
+  private static final PathFragment BIN_DIR = PathFragment.create("_bin");
+
   private final Path embeddedBinariesRoot;
   private final ImmutableMap<String, ActionInput> actionInputs;
 
@@ -50,7 +52,7 @@ public final class BinTools {
     ImmutableMap.Builder<String, ActionInput> builder = ImmutableMap.builder();
     for (String toolName : embeddedToolNames) {
       Path path = embeddedBinariesRoot.getRelative(toolName);
-      PathFragment execPath = PathFragment.create("_bin").getRelative(toolName);
+      PathFragment execPath = BIN_DIR.getRelative(toolName);
       builder.put(toolName, new PathActionInput(path, execPath));
     }
     actionInputs = builder.buildOrThrow();

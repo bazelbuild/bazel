@@ -14,7 +14,6 @@
 
 package com.google.devtools.build.lib.analysis.starlark;
 
-import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static java.util.Objects.requireNonNull;
 
 import com.google.common.collect.ImmutableMap;
@@ -48,7 +47,9 @@ import javax.annotation.Nullable;
  *
  * @param buildSettings The (possibly aliased) build settings this value was computed for, including
  *     implicit custom-exec-scoped settings discovered via {@code hostFlags}. Used by {@link
- *     #covers(Set)} and {@link #covers(Set, Set)}.
+ *     #covers(Set)}, {@link #covers(Set, Set)}, and {@link #covers(ImmutableMap)}.
+ * @param featureFlags The (possibly aliased) {@code config_feature_flag} labels in the {@link Key}
+ *     this value was computed for. Used by {@link #covers(ImmutableMap)}.
  * @param hostFlags The host flag aliases in the {@link Key} this value was computed for. Used by
  *     {@link #covers(Set, Set)}.
  * @param buildSettingToDefault Map from each build option to its default value. Does not include
@@ -61,13 +62,15 @@ import javax.annotation.Nullable;
  * @param customExecScopeValues Map from a build setting Label to its custom exec scope value, which
  *     includes the referenced flag's default. Host flag aliases have entries even if neither flag
  *     is set.
- * @param buildSettingToScopeType Map from each build option to its scope type. Does not include
- *     aliases.
+ * @param buildSettingToScopeType Map from each Starlark build setting to its scope type. Does not
+ *     include aliases or {@code config_feature_flag} targets (which are stripped unconditionally in
+ *     exec configurations).
  * @param buildSettingToOnLeaveScopeValue Map from each build option to its on_leave_scope value, if
  *     explicitly set. Does not include aliases.
- * @param projectScopes Map from each build option with {@link Scope.ScopeType#PROJECT} scope to its
- *     {@link Scope}, including the {@link Scope.ScopeDefinition} from the PROJECT.scl file
- *     governing the option's package, if any. Does not include aliases.
+ * @param projectScopes Map from each build option or {@code config_feature_flag} with {@link
+ *     Scope.ScopeType#PROJECT} scope to its {@link Scope}, including the {@link
+ *     Scope.ScopeDefinition} from the PROJECT.scl file governing the option's package, if any. Does
+ *     not include aliases.
  */
 @CheckReturnValue
 @Immutable
@@ -75,6 +78,7 @@ import javax.annotation.Nullable;
 @AutoCodec
 public record StarlarkBuildSettingsDetailsValue(
     ImmutableSet<Label> buildSettings,
+    ImmutableSet<Label> featureFlags,
     ImmutableSet<Label> hostFlags,
     ImmutableMap<Label, Object> buildSettingToDefault,
     ImmutableMap<Label, Type<?>> buildSettingToType,
@@ -87,6 +91,7 @@ public record StarlarkBuildSettingsDetailsValue(
     implements SkyValue {
   public StarlarkBuildSettingsDetailsValue {
     requireNonNull(buildSettings, "buildSettings");
+    requireNonNull(featureFlags, "featureFlags");
     requireNonNull(hostFlags, "hostFlags");
     requireNonNull(buildSettingToDefault, "buildSettingToDefault");
     requireNonNull(buildSettingToType, "buildSettingToType");
@@ -106,6 +111,7 @@ public record StarlarkBuildSettingsDetailsValue(
       create(
           ImmutableSet.of(),
           ImmutableSet.of(),
+          ImmutableSet.of(),
           ImmutableMap.of(),
           ImmutableMap.of(),
           ImmutableSet.of(),
@@ -117,6 +123,7 @@ public record StarlarkBuildSettingsDetailsValue(
 
   public static StarlarkBuildSettingsDetailsValue create(
       Set<Label> buildSettings,
+      Set<Label> featureFlags,
       Set<Label> hostFlags,
       Map<Label, Object> buildSettingDefaults,
       Map<Label, Type<?>> buildSettingToType,
@@ -128,6 +135,7 @@ public record StarlarkBuildSettingsDetailsValue(
       Map<Label, Scope> projectScopes) {
     return new StarlarkBuildSettingsDetailsValue(
         ImmutableSet.copyOf(buildSettings),
+        ImmutableSet.copyOf(featureFlags),
         ImmutableSet.copyOf(hostFlags),
         ImmutableMap.copyOf(buildSettingDefaults),
         ImmutableMap.copyOf(buildSettingToType),
@@ -147,6 +155,7 @@ public record StarlarkBuildSettingsDetailsValue(
     }
     return create(
         Sets.union(buildSettings, other.buildSettings),
+        Sets.union(featureFlags, other.featureFlags),
         Sets.union(hostFlags, other.hostFlags),
         union(buildSettingToDefault, other.buildSettingToDefault),
         union(buildSettingToType, other.buildSettingToType),
@@ -180,30 +189,47 @@ public record StarlarkBuildSettingsDetailsValue(
   @Nullable
   public static Key keyForStarlarkOptions(
       ImmutableMap<Label, Object> starlarkOptions, ImmutableSet<Label> hostFlags) {
-    ImmutableSet<Label> buildSettings = scopedBuildSettings(starlarkOptions);
-    if (buildSettings.isEmpty() && hostFlags.isEmpty()) {
-      return null;
+    if (starlarkOptions.isEmpty()) {
+      return hostFlags.isEmpty()
+          ? null
+          : Key.create(ImmutableSet.of(), ImmutableSet.of(), hostFlags);
     }
-    return Key.create(buildSettings, hostFlags);
-  }
-
-  /**
-   * Returns the labels of the Starlark options in {@code starlarkOptions} that aren't feature
-   * flags, which are the ones with scopes.
-   */
-  public static ImmutableSet<Label> scopedBuildSettings(
-      ImmutableMap<Label, Object> starlarkOptions) {
+    boolean hasBuildSettings = false;
+    boolean hasFeatureFlags = false;
     for (Object value : starlarkOptions.values()) {
       if (value instanceof FeatureFlagValue) {
-        return starlarkOptions.entrySet().stream()
-            .filter(e -> !(e.getValue() instanceof FeatureFlagValue))
-            .map(Map.Entry::getKey)
-            .collect(toImmutableSet());
+        hasFeatureFlags = true;
+      } else {
+        hasBuildSettings = true;
+      }
+      if (hasBuildSettings && hasFeatureFlags) {
+        break;
       }
     }
-    // The map's own key set avoids an allocation and lets covers and the Key interner compare by
-    // reference.
-    return starlarkOptions.keySet();
+    ImmutableSet<Label> buildSettings;
+    ImmutableSet<Label> featureFlags;
+    if (!hasFeatureFlags) {
+      // The map's own key set avoids an allocation and lets covers and the Key interner compare
+      // by reference.
+      buildSettings = starlarkOptions.keySet();
+      featureFlags = ImmutableSet.of();
+    } else if (!hasBuildSettings) {
+      buildSettings = ImmutableSet.of();
+      featureFlags = starlarkOptions.keySet();
+    } else {
+      ImmutableSet.Builder<Label> buildSettingsBuilder = ImmutableSet.builder();
+      ImmutableSet.Builder<Label> featureFlagsBuilder = ImmutableSet.builder();
+      for (Map.Entry<Label, Object> entry : starlarkOptions.entrySet()) {
+        if (entry.getValue() instanceof FeatureFlagValue) {
+          featureFlagsBuilder.add(entry.getKey());
+        } else {
+          buildSettingsBuilder.add(entry.getKey());
+        }
+      }
+      buildSettings = buildSettingsBuilder.build();
+      featureFlags = featureFlagsBuilder.build();
+    }
+    return Key.create(buildSettings, featureFlags, hostFlags);
   }
 
   /**
@@ -226,6 +252,32 @@ public record StarlarkBuildSettingsDetailsValue(
     return covered == requested
         || requested.isEmpty()
         || (covered.size() >= requested.size() && covered.containsAll(requested));
+  }
+
+  /**
+   * Returns whether this value has details for all Starlark build settings and {@code
+   * config_feature_flag} options in {@code starlarkOptions}.
+   */
+  @SuppressWarnings("ReferenceEquality")
+  public boolean covers(ImmutableMap<Label, Object> starlarkOptions) {
+    if (starlarkOptions.isEmpty()) {
+      return true;
+    }
+    // Fast paths: when all options are build settings or all are feature flags,
+    // keyForStarlarkOptions stores starlarkOptions.keySet() directly, so reference equality
+    // succeeds in O(1).
+    ImmutableSet<Label> keySet = starlarkOptions.keySet();
+    if (this.buildSettings == keySet || this.featureFlags == keySet) {
+      return true;
+    }
+    for (Map.Entry<Label, Object> entry : starlarkOptions.entrySet()) {
+      ImmutableSet<Label> expected =
+          entry.getValue() instanceof FeatureFlagValue ? this.featureFlags : this.buildSettings;
+      if (!expected.contains(entry.getKey())) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** Returns whether any build setting in this value has {@link Scope.ScopeType#PROJECT} scope. */
@@ -271,12 +323,16 @@ public record StarlarkBuildSettingsDetailsValue(
   @Immutable
   @ThreadSafe
   @AutoCodec
-  public record Key(ImmutableSet<Label> buildSettings, ImmutableSet<Label> hostFlags)
+  public record Key(
+      ImmutableSet<Label> buildSettings,
+      ImmutableSet<Label> featureFlags,
+      ImmutableSet<Label> hostFlags)
       implements SkyKey {
     private static final SkyKeyInterner<Key> interner = SkyKey.newInterner();
 
     public Key {
       requireNonNull(buildSettings, "buildSettings");
+      requireNonNull(featureFlags, "featureFlags");
       requireNonNull(hostFlags, "hostFlags");
     }
 
@@ -286,8 +342,15 @@ public record StarlarkBuildSettingsDetailsValue(
     }
 
     @AutoCodec.Instantiator
+    public static Key create(
+        ImmutableSet<Label> buildSettings,
+        ImmutableSet<Label> featureFlags,
+        ImmutableSet<Label> hostFlags) {
+      return interner.intern(new Key(buildSettings, featureFlags, hostFlags));
+    }
+
     public static Key create(ImmutableSet<Label> buildSettings, ImmutableSet<Label> hostFlags) {
-      return interner.intern(new Key(buildSettings, hostFlags));
+      return create(buildSettings, ImmutableSet.of(), hostFlags);
     }
 
     @Override

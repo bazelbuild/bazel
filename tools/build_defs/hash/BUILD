@@ -9,16 +9,6 @@ filegroup(
     visibility = ["//tools/build_defs:__pkg__"],
 )
 
-filegroup(
-    name = "embedded_tools",
-    srcs = [
-        "BUILD.tools",
-        "hash.bzl",
-        "sha256.py",
-    ],
-    visibility = ["//tools/build_defs:__pkg__"],
-)
-
 py_binary(
     name = "sha256",
     srcs = ["sha256.py"],

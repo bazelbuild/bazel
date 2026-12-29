@@ -15,11 +15,13 @@
 package com.google.devtools.build.lib.buildeventservice;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.buildeventservice.client.BuildEventServiceProtoUtil;
 import com.google.devtools.build.lib.buildeventservice.client.CommandContext;
 import com.google.devtools.build.lib.buildeventservice.client.LifecycleEvent.InvocationStatus;
+import com.google.devtools.build.lib.buildeventservice.client.StreamEvent;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.testutil.ManualClock;
 import com.google.devtools.build.v1.BuildEvent;
@@ -38,6 +40,7 @@ import com.google.devtools.build.v1.PublishLifecycleEventRequest.ServiceLevel;
 import com.google.devtools.build.v1.StreamId;
 import com.google.devtools.build.v1.StreamId.BuildComponent;
 import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
 import java.time.Instant;
 import org.junit.Test;
@@ -324,6 +327,108 @@ public class BuildEventServiceProtoUtilTest {
                     commandContext, Instant.ofEpochMilli(100), 3, payload)
                 .getCheckPrecedingLifecycleEventsPresent())
         .isFalse();
+  }
+
+  @Test
+  public void commandContext_rejectsNon32BytePublishTokenWithoutLeakingBytes() {
+    String canary = "secret-short-token";
+    CommandContext.Builder builder =
+        CommandContext.builder()
+            .setBuildId(BUILD_REQUEST_ID)
+            .setInvocationId(BUILD_INVOCATION_ID)
+            .setAttemptNumber(ATTEMPT_NUMBER)
+            .setKeywords(KEYWORDS)
+            .setProjectId(PROJECT_ID)
+            .setCheckPrecedingLifecycleEvents(false)
+            .setPublishToken(ByteString.copyFromUtf8(canary));
+
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class, builder::build);
+    assertThat(e).hasMessageThat().contains("32");
+    assertThat(e).hasMessageThat().doesNotContain(canary);
+  }
+
+  @Test
+  public void commandContext_redactsPublishTokenInToString() {
+    ByteString token = ByteString.copyFromUtf8("canary-token-a-0123456789abcdef!");
+    CommandContext withToken =
+        CommandContext.builder()
+            .setBuildId(BUILD_REQUEST_ID)
+            .setInvocationId(BUILD_INVOCATION_ID)
+            .setAttemptNumber(ATTEMPT_NUMBER)
+            .setKeywords(KEYWORDS)
+            .setProjectId(PROJECT_ID)
+            .setCheckPrecedingLifecycleEvents(false)
+            .setPublishToken(token)
+            .build();
+
+    assertThat(withToken.toString()).contains("publishToken=<REDACTED>");
+    assertThat(withToken.toString()).doesNotContain("canary-token-a");
+    assertThat(COMMAND_CONTEXT.toString()).contains("publishToken=null");
+  }
+
+  @Test
+  public void commandContext_valueEqualityIncludesPublishToken() {
+    ByteString tokenA = ByteString.copyFromUtf8("canary-token-a-0123456789abcdef!");
+    ByteString tokenB = ByteString.copyFromUtf8("canary-token-b-fedcba9876543210!");
+    CommandContext ctxA1 = commandContextWithPublishToken(tokenA);
+    CommandContext ctxA2 = commandContextWithPublishToken(tokenA);
+    CommandContext ctxB = commandContextWithPublishToken(tokenB);
+
+    assertThat(ctxA1).isEqualTo(ctxA2);
+    assertThat(ctxA1).isNotEqualTo(ctxB);
+    assertThat(ctxA1).isNotEqualTo(COMMAND_CONTEXT);
+  }
+
+  @Test
+  public void publishBuildToolEventStreamRequest_respectsIncludePublishTokenFlag() {
+    ByteString token = ByteString.copyFromUtf8("canary-token-a-0123456789abcdef!");
+    CommandContext ctx = commandContextWithPublishToken(token);
+    StreamEvent eventSeq1 =
+        new StreamEvent.BazelEvent(
+            Instant.EPOCH,
+            1,
+            BuildEventStreamProtos.BuildEvent.newBuilder()
+                .setProgress(BuildEventStreamProtos.Progress.newBuilder().setStderr("stderr"))
+                .build());
+    StreamEvent eventSeq5 = new StreamEvent.StreamFinished(Instant.EPOCH, 5);
+
+    assertThat(
+            BuildEventServiceProtoUtil.publishBuildToolEventStreamRequest(
+                    ctx, eventSeq1, /* includePublishToken= */ true)
+                .getPublishToken())
+        .isEqualTo(token);
+    assertThat(
+            BuildEventServiceProtoUtil.publishBuildToolEventStreamRequest(
+                    ctx, eventSeq1, /* includePublishToken= */ false)
+                .getPublishToken())
+        .isEmpty();
+    assertThat(
+            BuildEventServiceProtoUtil.publishBuildToolEventStreamRequest(
+                    ctx, eventSeq5, /* includePublishToken= */ true)
+                .getPublishToken())
+        .isEqualTo(token);
+    assertThat(
+            BuildEventServiceProtoUtil.publishBuildToolEventStreamRequest(
+                    ctx, eventSeq5, /* includePublishToken= */ false)
+                .getPublishToken())
+        .isEmpty();
+    assertThat(
+            BuildEventServiceProtoUtil.publishBuildToolEventStreamRequest(
+                    COMMAND_CONTEXT, eventSeq1, /* includePublishToken= */ true)
+                .getPublishToken())
+        .isEmpty();
+  }
+
+  private static CommandContext commandContextWithPublishToken(ByteString token) {
+    return CommandContext.builder()
+        .setBuildId(BUILD_REQUEST_ID)
+        .setInvocationId(BUILD_INVOCATION_ID)
+        .setAttemptNumber(ATTEMPT_NUMBER)
+        .setKeywords(KEYWORDS)
+        .setProjectId(PROJECT_ID)
+        .setCheckPrecedingLifecycleEvents(false)
+        .setPublishToken(token)
+        .build();
   }
 
   private static Timestamp toProtoTimestamp(Instant instant) {

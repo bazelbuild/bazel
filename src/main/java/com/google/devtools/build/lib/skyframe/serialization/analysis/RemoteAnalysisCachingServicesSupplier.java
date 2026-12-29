@@ -19,6 +19,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.concurrent.safeexecutor.SafeExecutor;
 import com.google.devtools.build.lib.skyframe.serialization.FingerprintValueStore;
 import com.google.devtools.build.lib.skyframe.serialization.SkycacheMetadataParams;
+import com.google.devtools.build.lib.skyframe.serialization.analysis.proto.TopLevelTargetsMatchStatus;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.common.options.OptionsProvider;
 import java.util.Map;
@@ -118,6 +119,16 @@ public interface RemoteAnalysisCachingServicesSupplier {
    */
   @Nullable
   default Map<Peer, AtomicLong> getPeers() {
+    return null;
+  }
+
+  /**
+   * Formats a Skycache metadata query result for user-facing output, or returns {@code null} if
+   * none should be reported.
+   */
+  @Nullable
+  default String formatMetadataQueryResult(
+      TopLevelTargetsMatchStatus status, String serverMessage, boolean interactive) {
     return null;
   }
 

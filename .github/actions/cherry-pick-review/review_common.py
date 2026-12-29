@@ -30,7 +30,6 @@ TRUSTED_REPO_PERMISSIONS = frozenset({"admin", "write"})
 
 GEMINI_REVIEW_MARKER = "Gemini Cherry-Pick Review Summary"
 AUTOMATED_DECISION_PREFIX = "> **Automated Review Decision:"
-SELF_REVIEW_REASON_SNIPPET = "reviewer token matches the PR author"
 GUARDRAIL_BANNER_PREFIX = "> ⚠️ **Automated Guardrail:**"
 STEP_SUMMARY_HEADER = "### 🤖 Gemini Cherry-Pick PR Review"
 
@@ -82,24 +81,6 @@ def sanitize_untrusted_multiline(value, max_len=2000):
   if len(text) > max_len:
     return text[:max_len] + "\n..."
   return text
-
-
-def effective_review_state(review_obj):
-  """Returns the effective review state, decoding self-review COMMENT fallbacks."""
-  if not isinstance(review_obj, dict):
-    return ""
-  state = str(review_obj.get("state") or "").strip().upper()
-  if state != "COMMENTED":
-    return state
-  body = str(review_obj.get("body") or "").lstrip()
-  if body.startswith(f"{AUTOMATED_DECISION_PREFIX} `REQUEST_CHANGES`**"):
-    return "CHANGES_REQUESTED"
-  if (
-      body.startswith(f"{AUTOMATED_DECISION_PREFIX} `APPROVE`**")
-      and SELF_REVIEW_REASON_SNIPPET in body[:250]
-  ):
-    return "APPROVED"
-  return state
 
 
 def append_step_summary(lines):

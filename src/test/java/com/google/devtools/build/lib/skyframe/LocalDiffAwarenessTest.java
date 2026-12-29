@@ -495,7 +495,7 @@ public class LocalDiffAwarenessTest {
         // Do a round-trip through PathFragment to deal with Windows path separators.
         .contains(
             PathFragment.create("/notundertestroot/foo.txt is not under ").getPathString()
-                + PathFragment.create(testCaseRoot.getPathString()).getPathString());
+                + testCaseRoot.getPathString());
   }
 
   private void touch(String pathString) throws IOException {

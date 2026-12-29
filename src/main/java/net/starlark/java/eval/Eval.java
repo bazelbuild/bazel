@@ -61,6 +61,7 @@ import net.starlark.java.syntax.TypeAliasStatement;
 import net.starlark.java.syntax.TypeApplication;
 import net.starlark.java.syntax.TypeConstructor;
 import net.starlark.java.syntax.TypeTable;
+import net.starlark.java.syntax.Types;
 import net.starlark.java.syntax.UnaryOperatorExpression;
 import net.starlark.java.syntax.VarStatement;
 
@@ -334,14 +335,15 @@ final class Eval {
   private static TokenKind execTypeAlias(StarlarkThread.Frame fr, TypeAliasStatement node) {
     // The dynamic behavior of the type alias statement is to ignore the RHS, and to assign a
     // StarlarkValue wrapping the statically-computed type constructor (computed by TypeTagger and
-    // saved in the TypeTable) to the LHS.
+    // saved in the TypeTable) to the LHS. If type tagging is disabled, bind a dummy Any-valued type
+    // constructor of the same arity so the alias can still be exported and loaded.
     @Nullable TypeTable typeTable = fn(fr).getTypeTable();
-    // Assign a value to the type alias identifier only if type tagging is enabled.
-    if (typeTable != null) {
-      TypeConstructor typeConstructor =
-          checkNotNull(typeTable.getTypeConstructor(node.getIdentifier().getBinding()));
-      assignIdentifier(fr, node.getIdentifier(), TypeConstructorValue.of(typeConstructor));
-    }
+    TypeConstructor typeConstructor =
+        typeTable != null
+            ? checkNotNull(typeTable.getTypeConstructor(node.getIdentifier().getBinding()))
+            : Types.alwaysAnyConstructor(
+                node.getIdentifier().getName(), node.getParameters().size());
+    assignIdentifier(fr, node.getIdentifier(), TypeConstructorValue.of(typeConstructor));
     return TokenKind.PASS;
   }
 

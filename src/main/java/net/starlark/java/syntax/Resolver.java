@@ -712,11 +712,8 @@ public final class Resolver extends NodeVisitor {
           }
         }
       }
-      case TypeAliasStatement typeStmt -> {
-        if (options.resolveTypeSyntax()) {
+      case TypeAliasStatement typeStmt ->
           bind(typeStmt.getIdentifier(), /* isLoad= */ false, /* docComments= */ null);
-        }
-      }
       // nothing to declare
       case ExpressionStatement _, FlowStatement _, ReturnStatement _ -> {}
     }
@@ -1020,9 +1017,8 @@ public final class Resolver extends NodeVisitor {
       errorf(node, "type alias statement not at top level");
     }
 
+    assertIsBound(node.getIdentifier());
     if (options.resolveTypeSyntax()) {
-      assertIsBound(node.getIdentifier());
-
       ArrayList<Binding> frame = new ArrayList<>();
       pushLocalBlock(node, frame, /* freevars= */ null);
       for (Identifier paramId : node.getParameters()) {

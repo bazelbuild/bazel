@@ -51,15 +51,18 @@ import java.io.IOException;
  * that option on the command line and one that doesn't, even though their output directories for it
  * differ.
  *
- * <p>The wire format is a single {@code byte} of bit flags encoding {@code isEmptyOptions}, {@code
- * isExec}, {@code trimTestOptions}, and {@code isTopLevelPlatform}, followed by:
+ * <p>The wire format is a single {@code byte} of bit flags starting with {@code isNoConfig}:
  *
  * <ul>
- *   <li>if {@code isEmptyOptions}: nothing; the key represents {@link CommonOptions#EMPTY_OPTIONS}
- *       and the other flags are unset
- *   <li>otherwise: the platform {@link Label} (only when {@code !isTopLevelPlatform}), the {@link
- *       OptionsDiff}, and, only when {@code !trimTestOptions}, the {@link OptionsDiff} from the
- *       baseline to the actual baseline, which the reader skips
+ *   <li>if {@code isNoConfig}: nothing follows; the key represents a canonical no-config
+ *       configuration (see {@link CommonOptions#noConfigOptions}). Bits 0-2 encode {@code
+ *       verboseVisibilityErrors}, {@code enforceTransitiveVisibility}, and {@code
+ *       checkTestonlyForOutputFiles} verbatim, while {@code checkVisibility} is elided when it
+ *       matches top-level and stored explicitly in bits 4-5 when it differs.
+ *   <li>otherwise: bits 0-2 encode {@code isExec}, {@code trimTestOptions}, and {@code
+ *       isTopLevelPlatform}, followed by the platform {@link Label} (only when {@code
+ *       !isTopLevelPlatform}), the {@link OptionsDiff}, and, only when {@code !trimTestOptions},
+ *       the {@link OptionsDiff} from the baseline to the actual baseline, which the reader skips
  * </ul>
  */
 public class BuildConfigurationKeyBaselineDiffCodec
@@ -68,10 +71,14 @@ public class BuildConfigurationKeyBaselineDiffCodec
   private static final int IS_EXEC_MASK = 1;
   private static final int TRIM_TEST_OPTIONS_MASK = 2;
   private static final int IS_TOP_LEVEL_PLATFORM_MASK = 4;
-  private static final int IS_EMPTY_OPTIONS_MASK = 8;
+  private static final int IS_NO_CONFIG_MASK = 8;
 
-  private static final DeferredObjectCodec.DeferredValue<BuildConfigurationKey> EMPTY_OPTIONS_KEY =
-      () -> BuildConfigurationKey.create(CommonOptions.EMPTY_OPTIONS);
+  // Bits used when IS_NO_CONFIG_MASK is set (disjoint from the diff-encoding bits above).
+  private static final int NO_CONFIG_VERBOSE_VISIBILITY_ERRORS_MASK = 1;
+  private static final int NO_CONFIG_ENFORCE_TRANSITIVE_VISIBILITY_MASK = 2;
+  private static final int NO_CONFIG_CHECK_TESTONLY_FOR_OUTPUT_FILES_MASK = 4;
+  private static final int NO_CONFIG_EXPLICIT_CHECK_VISIBILITY_MASK = 16;
+  private static final int NO_CONFIG_CHECK_VISIBILITY_VALUE_MASK = 32;
 
   @Override
   public boolean autoRegister() {
@@ -88,12 +95,47 @@ public class BuildConfigurationKeyBaselineDiffCodec
       SerializationContext context, BuildConfigurationKey obj, CodedOutputStream codedOut)
       throws SerializationException, IOException {
     BuildOptions options = obj.getOptions();
-    if (options.equals(CommonOptions.EMPTY_OPTIONS)) {
-      codedOut.writeRawByte((byte) IS_EMPTY_OPTIONS_MASK);
+    if (CommonOptions.isNoConfigOptions(options)) {
+      // The no-config configuration has no PlatformOptions and thus no baseline to diff against.
+      // Encode verboseVisibilityErrors, enforceTransitiveVisibility, and
+      // checkTestonlyForOutputFiles verbatim in bits 0-2: FrontierNodeVersion already covers them
+      // at top level, so encoding them causes no cache misses in the common case while isolating
+      // variants introduced by transitions. For --check_visibility (which FrontierNodeVersion
+      // excludes so --nocheck_visibility readers hit --check_visibility=true Skycache entries),
+      // elide it when it matches top-level and encode it explicitly (using two bits to avoid
+      // symmetric collisions) when a transition or platform overrides it relative to top-level.
+      CoreOptions coreOptions = options.get(CoreOptions.class);
+      BuildOptions topLevelOptions = context.getDependency(BuildOptions.class);
+      CoreOptions topLevelCoreOptions = topLevelOptions.get(CoreOptions.class);
+      boolean actualCheckVisibility = coreOptions.getCheckVisibility();
+      boolean explicitCheckVisibility =
+          topLevelCoreOptions == null
+              || actualCheckVisibility != topLevelCoreOptions.getCheckVisibility();
+      int flags =
+          IS_NO_CONFIG_MASK
+              | (coreOptions.getVerboseVisibilityErrors()
+                  ? NO_CONFIG_VERBOSE_VISIBILITY_ERRORS_MASK
+                  : 0)
+              | (coreOptions.getEnforceTransitiveVisibility()
+                  ? NO_CONFIG_ENFORCE_TRANSITIVE_VISIBILITY_MASK
+                  : 0)
+              | (coreOptions.getCheckTestonlyForOutputFiles()
+                  ? NO_CONFIG_CHECK_TESTONLY_FOR_OUTPUT_FILES_MASK
+                  : 0)
+              | (explicitCheckVisibility
+                  ? NO_CONFIG_EXPLICIT_CHECK_VISIBILITY_MASK
+                      | (actualCheckVisibility ? NO_CONFIG_CHECK_VISIBILITY_VALUE_MASK : 0)
+                  : 0);
+      codedOut.writeRawByte((byte) flags);
       return;
     }
 
-    Label platformLabel = options.get(PlatformOptions.class).computeTargetPlatform();
+    PlatformOptions platformOptions = options.get(PlatformOptions.class);
+    if (platformOptions == null) {
+      throw new SerializationException(
+          "Cannot serialize non-no-config BuildOptions without PlatformOptions: " + options);
+    }
+    Label platformLabel = platformOptions.computeTargetPlatform();
     CoreOptions coreOptions = options.get(CoreOptions.class);
 
     PlatformConfigurationProvider provider =
@@ -142,8 +184,26 @@ public class BuildConfigurationKeyBaselineDiffCodec
       AsyncDeserializationContext context, CodedInputStream codedIn)
       throws SerializationException, IOException {
     byte flags = codedIn.readRawByte();
-    if ((flags & IS_EMPTY_OPTIONS_MASK) != 0) {
-      return EMPTY_OPTIONS_KEY;
+    if ((flags & IS_NO_CONFIG_MASK) != 0) {
+      boolean verboseVisibilityErrors = (flags & NO_CONFIG_VERBOSE_VISIBILITY_ERRORS_MASK) != 0;
+      boolean enforceTransitiveVisibility =
+          (flags & NO_CONFIG_ENFORCE_TRANSITIVE_VISIBILITY_MASK) != 0;
+      boolean checkTestonlyForOutputFiles =
+          (flags & NO_CONFIG_CHECK_TESTONLY_FOR_OUTPUT_FILES_MASK) != 0;
+      boolean checkVisibility;
+      if ((flags & NO_CONFIG_EXPLICIT_CHECK_VISIBILITY_MASK) != 0) {
+        checkVisibility = (flags & NO_CONFIG_CHECK_VISIBILITY_VALUE_MASK) != 0;
+      } else {
+        BuildOptions topLevelOptions = context.getDependency(BuildOptions.class);
+        checkVisibility = topLevelOptions.get(CoreOptions.class).getCheckVisibility();
+      }
+      return () ->
+          BuildConfigurationKey.create(
+              CommonOptions.noConfigOptions(
+                  checkVisibility,
+                  verboseVisibilityErrors,
+                  enforceTransitiveVisibility,
+                  checkTestonlyForOutputFiles));
     }
 
     PlatformConfigurationProvider provider =

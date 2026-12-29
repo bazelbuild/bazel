@@ -82,6 +82,7 @@ import com.google.devtools.build.lib.skyframe.RecursivePkgValueRootPackageExtrac
 import com.google.devtools.build.lib.skyframe.SimplePackageIdentifierBatchingCallback;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
+import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.supplier.InterruptibleSupplier;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
@@ -145,6 +146,9 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
    */
   protected final ImmutableMap<String, BuildConfigurationValue> transitiveConfigurations;
 
+  /** The keys of {@link #transitiveConfigurations}, in the same order. */
+  protected final ImmutableList<BuildConfigurationKey> transitiveConfigurationKeys;
+
   protected RecursivePackageProviderBackedTargetPatternResolver resolver;
 
   public PostAnalysisQueryEnvironment(
@@ -161,6 +165,10 @@ public abstract class PostAnalysisQueryEnvironment<T> extends AbstractBlazeQuery
     super(keepGoing, true, Rule.ALL_LABELS, eventHandler, settings, extraFunctions, labelPrinter);
     this.topLevelConfigurations = topLevelConfigurations;
     this.transitiveConfigurations = transitiveConfigurations;
+    this.transitiveConfigurationKeys =
+        transitiveConfigurations.values().stream()
+            .map(BuildConfigurationValue::getKey)
+            .collect(toImmutableList());
     this.mainRepoTargetParser = mainRepoTargetParser;
     this.pkgPath = pkgPath;
     this.walkableGraphSupplier = walkableGraphSupplier;

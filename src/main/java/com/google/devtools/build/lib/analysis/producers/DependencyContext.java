@@ -40,10 +40,4 @@ public record DependencyContext(
     }
     return unloadedToolchainContexts().asToolchainContexts();
   }
-
-  public static DependencyContext create(
-      @Nullable ToolchainCollection<UnloadedToolchainContext> unloadedToolchainContexts,
-      ConfigConditions configConditions) {
-    return new DependencyContext(unloadedToolchainContexts, configConditions);
-  }
 }

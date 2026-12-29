@@ -4031,4 +4031,18 @@ public class RemoteExecutionServiceTest {
     assertThat(e2).hasMessageThat().contains("undeclared or colliding output path");
     assertThat(outsideDir.getChild("pwned").exists(Symlinks.NOFOLLOW)).isFalse();
   }
+
+  @Test
+  public void onBuildInterrupted_marksInterruptedAndInterruptsOnShutdown() {
+    RemoteExecutionService service = newRemoteExecutionService();
+
+    service.onBuildInterrupted();
+    try {
+      service.shutdown();
+      assertThat(Thread.interrupted()).isTrue();
+      verify(cache).shutdownNow();
+    } finally {
+      Thread.interrupted();
+    }
+  }
 }

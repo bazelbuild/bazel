@@ -18,6 +18,8 @@ package(default_visibility = ["//visibility:public"])
 
 licenses(["notice"])
 
+exports_files(["toolchain_utils.bzl"])
+
 # The toolchain type used to distinguish cc toolchains.
 # buildifier: disable=no-effect
 alias(

@@ -21,6 +21,7 @@ import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
  * memory.
  */
 @ThreadSafe
+@FunctionalInterface
 public interface BatchCallback<T, E extends Exception & QueryExceptionMarkerInterface> {
   /**
    * Called when part of a result has been computed.
@@ -36,17 +37,4 @@ public interface BatchCallback<T, E extends Exception & QueryExceptionMarkerInte
   /** {@link BatchCallback} that doesn't throw. */
   interface SafeBatchCallback<T>
       extends BatchCallback<T, QueryExceptionMarkerInterface.MarkerRuntimeException> {}
-
-  /** {@link SafeBatchCallback} that does precisely nothing. */
-  class NullCallback<T> implements SafeBatchCallback<T> {
-    private static final NullCallback<Object> INSTANCE = new NullCallback<>();
-
-    @Override
-    public void process(Iterable<T> partialResult) {}
-
-    @SuppressWarnings("unchecked")
-    public static <T> NullCallback<T> instance() {
-      return (NullCallback<T>) INSTANCE;
-    }
-  }
 }

@@ -208,7 +208,7 @@ class BazelExternalRepositoryTest(test_base.TestBase):
         'test.py',
         [
             'import sys',
-            'from tools.python.runfiles import runfiles',
+            'from python.runfiles import runfiles',
             'path = runfiles.Create().Rlocation(sys.argv[1])',
             'if open(path, "rb").read() != b"\\0"*1024*1024:',
             '  sys.exit(1)',
@@ -222,10 +222,9 @@ class BazelExternalRepositoryTest(test_base.TestBase):
             '    name = "test",',
             '    srcs = ["test.py"],',
             '    args = ["$(rlocationpath @sparse_archive//:sparse_file)"],',
-            '    data = [',
-            '        "@sparse_archive//:sparse_file",',
-            '        "@bazel_tools//tools/python/runfiles",',
-            '    ],)',
+            '    data = ["@sparse_archive//:sparse_file"],',
+            '    deps = ["@rules_python//python/runfiles"],',
+            ')',
         ],
     )
     self.RunBazel([

@@ -27,6 +27,7 @@ import com.google.devtools.build.lib.unix.ProcMeminfoParser;
 import com.google.devtools.build.lib.util.OS;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.function.Supplier;
 
 /**
  * Runnable that checks to see if a {@link GrpcCommandServer} has been idle for too long and shuts
@@ -55,7 +56,9 @@ class ServerWatcherRunnable implements Runnable {
     static LowMemoryChecker forCurrentOs() {
       return switch (OS.getCurrent()) {
         case LINUX -> new ProcMeminfoLowMemoryChecker(ProcMeminfoParser::new);
-        default -> new MemoryPressureLowMemoryChecker();
+        default ->
+            new MemoryPressureLowMemoryChecker(
+                () -> SystemMemoryPressureMonitor.getInstance().level());
       };
     }
 
@@ -86,13 +89,22 @@ class ServerWatcherRunnable implements Runnable {
    * A low memory conditions checker that relies on memory pressure state.
    *
    * <p>Memory pressure state is provided by the platform-agnostic {@link
-   * SystemMemoryPressureMonitor} class, which may be a no-op for the current platform.
+   * SystemMemoryPressureMonitor} class, which may be a no-op for the current platform. Only {@link
+   * Level#CRITICAL} triggers shutdown; {@link Level#WARNING} is intentionally ignored to avoid
+   * discarding warm server caches under routine macOS memory pressure.
    */
-  private static class MemoryPressureLowMemoryChecker extends LowMemoryChecker {
+  @VisibleForTesting
+  static class MemoryPressureLowMemoryChecker extends LowMemoryChecker {
+
+    private final Supplier<Level> levelSupplier;
+
+    MemoryPressureLowMemoryChecker(Supplier<Level> levelSupplier) {
+      this.levelSupplier = levelSupplier;
+    }
 
     @Override
     boolean check() {
-      return SystemMemoryPressureMonitor.getInstance().level() != Level.NORMAL;
+      return levelSupplier.get() == Level.CRITICAL;
     }
   }
 

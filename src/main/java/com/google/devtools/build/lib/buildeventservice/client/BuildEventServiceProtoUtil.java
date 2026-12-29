@@ -116,14 +116,37 @@ public final class BuildEventServiceProtoUtil {
   /** Creates a {@link PublishBuildToolEventStreamRequest} from a {@link StreamEvent}. */
   public static PublishBuildToolEventStreamRequest publishBuildToolEventStreamRequest(
       CommandContext commandContext, StreamEvent streamEvent) {
+    return publishBuildToolEventStreamRequest(
+        commandContext, streamEvent, /* includePublishToken= */ false);
+  }
+
+  /**
+   * Creates a {@link PublishBuildToolEventStreamRequest} from a {@link StreamEvent}, optionally
+   * attaching the per-build publish token (for the first message of every RPC, including
+   * reconnects).
+   */
+  public static PublishBuildToolEventStreamRequest publishBuildToolEventStreamRequest(
+      CommandContext commandContext, StreamEvent streamEvent, boolean includePublishToken) {
     return switch (streamEvent) {
       case StreamEvent.BazelEvent(
               Instant eventTime,
               long sequenceNumber,
               BuildEventStreamProtos.BuildEvent payload) ->
-          bazelEvent(commandContext, eventTime, sequenceNumber, payload);
+          streamRequest(
+              commandContext,
+              sequenceNumber,
+              toProtoTimestamp(eventTime),
+              BuildEvent.newBuilder().setBazelEvent(Any.pack(payload)),
+              includePublishToken);
       case StreamEvent.StreamFinished(Instant eventTime, long sequenceNumber) ->
-          streamFinished(commandContext, eventTime, sequenceNumber);
+          streamRequest(
+              commandContext,
+              sequenceNumber,
+              toProtoTimestamp(eventTime),
+              BuildEvent.newBuilder()
+                  .setComponentStreamFinished(
+                      BuildComponentStreamFinished.newBuilder().setType(FINISHED)),
+              includePublishToken);
     };
   }
 
@@ -156,6 +179,16 @@ public final class BuildEventServiceProtoUtil {
       long sequenceNumber,
       Timestamp timestamp,
       BuildEvent.Builder besEvent) {
+    return streamRequest(
+        commandContext, sequenceNumber, timestamp, besEvent, /* includePublishToken= */ false);
+  }
+
+  private static PublishBuildToolEventStreamRequest streamRequest(
+      CommandContext commandContext,
+      long sequenceNumber,
+      Timestamp timestamp,
+      BuildEvent.Builder besEvent,
+      boolean includePublishToken) {
     PublishBuildToolEventStreamRequest.Builder builder =
         PublishBuildToolEventStreamRequest.newBuilder()
             .setOrderedBuildEvent(
@@ -168,6 +201,9 @@ public final class BuildEventServiceProtoUtil {
           .addAllNotificationKeywords(commandContext.keywords())
           .setCheckPrecedingLifecycleEventsPresent(commandContext.checkPrecedingLifecycleEvents())
           .addAllStreamMetadata(commandContext.streamMetadata());
+    }
+    if (includePublishToken && commandContext.publishToken() != null) {
+      builder.setPublishToken(commandContext.publishToken());
     }
     if (commandContext.projectId() != null) {
       builder.setProjectId(commandContext.projectId());

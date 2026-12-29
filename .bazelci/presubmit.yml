@@ -255,7 +255,6 @@ tasks:
       - "-//src/test/py/bazel:mod_command_test"
       - "-//src/test/py/bazel:bazel_vendor_test"
       - "-//src/test/py/bazel:bazel_overrides_test"
-      - "-//src/test/shell/integration:target_compatible_with_test"
       - "-//src/test/shell/integration:configured_query_test"
       - "-//src/test/shell/integration:loading_phase_tests"
     include_json_profile:

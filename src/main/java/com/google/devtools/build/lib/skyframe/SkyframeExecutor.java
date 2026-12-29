@@ -21,7 +21,6 @@ import static com.google.common.base.Throwables.throwIfUnchecked;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
-import static com.google.devtools.build.lib.analysis.config.CommonOptions.EMPTY_OPTIONS;
 import static com.google.devtools.build.lib.concurrent.Uninterruptibles.callUninterruptibly;
 import static com.google.devtools.build.lib.skyframe.ArtifactConflictFinder.ACTION_CONFLICTS;
 import static com.google.devtools.build.lib.skyframe.ConflictCheckingMode.NONE;
@@ -237,6 +236,7 @@ import com.google.devtools.build.lib.skyframe.toolchains.RegisteredToolchainsCyc
 import com.google.devtools.build.lib.skyframe.toolchains.RegisteredToolchainsFunction;
 import com.google.devtools.build.lib.skyframe.toolchains.SingleToolchainResolutionFunction;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainContextKey;
+import com.google.devtools.build.lib.skyframe.toolchains.ToolchainDeclarationsFunction;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainResolutionFunction;
 import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContext;
 import com.google.devtools.build.lib.util.AbruptExitException;
@@ -480,11 +480,13 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   // This is set once every build and set to null at the end of each.
   @Nullable private Supplier<Boolean> mergedSkyframeAnalysisExecutionSupplier;
 
-  // Reset after each build.
-  @Nullable private IncrementalArtifactConflictFinder incrementalArtifactConflictFinder;
+  // Reset after each build. Volatile because Skymeld clears this on a worker thread when analysis
+  // finishes while other worker threads may still read it.
+  @Nullable private volatile IncrementalArtifactConflictFinder incrementalArtifactConflictFinder;
 
-  // Reset after each build.
-  private ConflictCheckingMode conflictCheckingModeInThisBuild = NONE;
+  // Reset after each build. Volatile because Skymeld resets this to NONE on a worker thread when
+  // analysis finishes while other worker threads may still read it.
+  private volatile ConflictCheckingMode conflictCheckingModeInThisBuild = NONE;
   private ConsumedArtifactsTracker consumedArtifactsTracker;
   // end: Skymeld-only
 
@@ -833,7 +835,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     map.put(
         FileSymlinkInfiniteExpansionUniquenessFunction.NAME,
         new FileSymlinkInfiniteExpansionUniquenessFunction());
-    map.put(SkyFunctions.FILE, new FileFunction(pkgLocator, directories, externalFilesHelper));
+    map.put(SkyFunctions.FILE, new FileFunction(pkgLocator, directories));
     map.put(SkyFunctions.DIRECTORY_LISTING, new DirectoryListingFunction());
     map.put(SkyFunctions.DIRECTORY_TREE_DIGEST, new DirectoryTreeDigestFunction());
     map.put(
@@ -996,6 +998,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     map.put(
         SkyFunctions.REGISTERED_EXECUTION_PLATFORMS, new RegisteredExecutionPlatformsFunction());
     map.put(SkyFunctions.REGISTERED_TOOLCHAINS, new RegisteredToolchainsFunction());
+    map.put(SkyFunctions.TOOLCHAIN_DECLARATIONS, new ToolchainDeclarationsFunction());
     map.put(SkyFunctions.SINGLE_TOOLCHAIN_RESOLUTION, new SingleToolchainResolutionFunction());
     map.put(SkyFunctions.TOOLCHAIN_RESOLUTION, new ToolchainResolutionFunction());
     map.put(SkyFunctions.REPOSITORY_MAPPING, new RepositoryMappingFunction(ruleClassProvider));
@@ -1553,11 +1556,11 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     }
   }
 
-  protected static boolean isEmptyOptionsKey(@Nullable BuildConfigurationKey key) {
+  protected static boolean isNoConfigKey(@Nullable BuildConfigurationKey key) {
     if (key == null) {
       return false;
     }
-    return key.getOptionsChecksum().equals(EMPTY_OPTIONS.checksum());
+    return key.getOptions().hasNoConfig();
   }
 
   /** Signals whether nodes (or some internal node data) can be removed from the analysis cache. */
@@ -1598,9 +1601,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
           // case isn't worth optimizing for.
           return true;
         }
-        if (isEmptyOptionsKey(configuredTarget.getConfigurationKey())) {
+        if (isNoConfigKey(configuredTarget.getConfigurationKey())) {
           // Keep these to avoid the need to re-create them later, they are dependencies of the
-          // empty configuration key and will never change.
+          // no-config configuration key and will never change.
           return false;
         }
         ctValue.clear(!topLevel && !partialDiscard);
@@ -1614,9 +1617,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
         if (!topLevel && !trackIncrementalState && !hasActions(aspectValue)) {
           return true;
         }
-        if (isEmptyOptionsKey(aspectKey.getConfigurationKey())) {
+        if (isNoConfigKey(aspectKey.getConfigurationKey())) {
           // Keep these to avoid the need to re-create them later, they are dependencies of the
-          // empty configuration key and will never change.
+          // no-config configuration key and will never change.
           return false;
         }
         aspectValue.clear(!topLevel && !partialDiscard);
@@ -1729,7 +1732,10 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     try {
       execTransition = getStarlarkExecTransition(buildOptions, eventHandler);
     } catch (StarlarkExecTransitionLoadingException e) {
-      throw new InvalidConfigurationException(e);
+      DetailedExitCode infraExitCode = e.getInfrastructureDetailedExitCode();
+      throw infraExitCode != null
+          ? new InvalidConfigurationException(infraExitCode, e)
+          : new InvalidConfigurationException(e);
     }
     // Get the current target platform and use it as the exec platform.
     // This value isn't actually important as long as it exists and is stable.
@@ -2406,7 +2412,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
                 Map.Entry<SkyKey, ErrorInfo> firstError =
                     Iterables.get(result.errorMap().entrySet(), 0);
                 ErrorInfo error = firstError.getValue();
-                Throwable e = error.getException();
+                Exception e = error.getException();
                 // Wrap loading failed exceptions
                 if (e != null) {
                   // If it's a BzlLoadFailedException, rethrow it directly.
@@ -2491,6 +2497,10 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       // implements DetailedException).
       if (e instanceof DetailedException detailedException) {
         throw new InvalidConfigurationException(detailedException.getDetailedExitCode(), e);
+      }
+      DetailedExitCode infraExitCode = DetailedException.findInfrastructureDetailedExitCode(e);
+      if (infraExitCode != null) {
+        throw new InvalidConfigurationException(infraExitCode, e);
       }
       // If we get here, e is non-null and not a DetailedException, so wrap it and throw.
       throw new InvalidConfigurationException(Code.PLATFORM_MAPPING_EVALUATION_FAILURE, e);
@@ -2900,13 +2910,13 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
   /** Clear the incremental conflict finding states to save memory. */
   public void clearIncrementalArtifactConflictFindingStates() {
+    conflictCheckingModeInThisBuild = NONE;
     // Create a local ref for shutting down, in case there's a race.
     IncrementalArtifactConflictFinder localRef = incrementalArtifactConflictFinder;
+    incrementalArtifactConflictFinder = null;
     if (localRef != null) {
       localRef.shutdown();
     }
-    incrementalArtifactConflictFinder = null;
-    conflictCheckingModeInThisBuild = NONE;
   }
 
   @Nullable
@@ -4313,7 +4323,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       if (externalDirtinessChecker != null) {
         recordingDiffer.invalidate(
             externalFilesHelper.getExtraKeysToInvalidate(
-                externalDirtinessChecker.getDirtyExternalRepos(), eventHandler));
+                externalDirtinessChecker.getDirtyExternalRepos(),
+                externalDirtinessChecker.getDirtyLinkedRepos(),
+                eventHandler));
       }
       handleChangedFiles(
           diffPackageRootsUnderWhichToCheck,
@@ -4552,8 +4564,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
           // a non-ActionLookupKey depending on an ActionLookupKey. So we can skip any other
           // non-ActionLookupKeys in the traversal as an optimization.
           if (dep.functionName().equals(SkyFunctions.PLATFORM)) {
-            var platformLabel = ((PlatformValue.Key) dep.argument()).label();
-            dep = PlatformFunction.configuredTargetDep(platformLabel);
+            dep = PlatformFunction.configuredTargetDep((PlatformValue.Key) dep.argument());
           }
           if (!(dep instanceof ActionLookupKey depKey)) {
             continue;

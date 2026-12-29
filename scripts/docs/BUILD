@@ -79,6 +79,14 @@ py_library(
     srcs = ["mdx_fixes.py"],
 )
 
+py_test(
+    name = "mdx_fixes_test",
+    srcs = ["mdx_fixes_test.py"],
+    deps = [
+        ":mdx_fixes",
+    ],
+)
+
 py_binary(
     name = "docs2mdx",
     srcs = ["docs2mdx.py"],

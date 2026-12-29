@@ -42,6 +42,9 @@ import javax.annotation.Nullable;
  */
 public final class SymlinkTreeHelper {
 
+  private static final PathFragment MAIN_REPO_DIR_NAME_FRAGMENT =
+      PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME);
+
   private final Path inputManifest;
   private final Path outputManifest;
   private final Path symlinkTreeRoot;
@@ -212,7 +215,7 @@ public final class SymlinkTreeHelper {
    */
   static ImmutableMap<PathFragment, PathFragment> processFilesetLinks(
       ImmutableList<FilesetOutputSymlink> links) {
-    PathFragment root = PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME);
+    PathFragment root = MAIN_REPO_DIR_NAME_FRAGMENT;
     var symlinks = ImmutableMap.<PathFragment, PathFragment>builderWithExpectedSize(links.size());
     for (FilesetOutputSymlink symlink : links) {
       symlinks.put(root.getRelative(symlink.name()), symlink.target().getPath().asFragment());

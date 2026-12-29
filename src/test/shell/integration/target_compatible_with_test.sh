@@ -182,7 +182,13 @@ add_to_bazelrc "test --nocache_test_results"
 add_to_bazelrc "build --incompatible_merge_genfiles_directory=true"
 
 function tear_down() {
-  bazel shutdown
+  # Tests often `cd target_skipping` in this subshell; leave it before `rm -rf`
+  # since Windows refuses to delete a process's current working directory.
+  cd "${WORKSPACE_DIR}"
+  rm -rf "${WORKSPACE_DIR}/target_skipping" \
+         "${WORKSPACE_DIR}/build_bazel_apple_support" \
+         "${WORKSPACE_DIR}/missing_toolchain" \
+         "${WORKSPACE_DIR}/MODULE.bazel"
 }
 
 function set_up_custom_toolchain() {
@@ -426,9 +432,6 @@ function test_console_log_for_builds() {
 # tests.
 function test_console_log_for_tests() {
   cd target_skipping || fail "couldn't cd into workspace"
-
-  # Get repeatable results from this test.
-  bazel clean --expunge
 
   # Skipped tests are counted in the final summary line, but not listed with the
   # default --test_summary=short.

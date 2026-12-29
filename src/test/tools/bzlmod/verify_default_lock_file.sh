@@ -38,6 +38,7 @@ expected_modules=(
   abseil-py
   apple_support
   bazel_features
+  bazel_lib
   bazel_skylib
   bazel_worker_api
   bazel_worker_java
@@ -46,14 +47,12 @@ expected_modules=(
   googletest
   jsoncpp
   libxml2
-  nlohmann_json
   package_metadata
   platforms
   protobuf
   pybind11_bazel
   re2
   rules_android
-  rules_apple
   rules_cc
   rules_go
   rules_java
@@ -64,10 +63,9 @@ expected_modules=(
   rules_proto
   rules_python
   rules_robolectric
+  rules_rust
   rules_shell
-  rules_swift
-  stardoc
-  swift_argument_parser
+  toml.bzl
   zlib
 )
 

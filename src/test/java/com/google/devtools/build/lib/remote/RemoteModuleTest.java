@@ -25,6 +25,7 @@ import build.bazel.remote.asset.v1.FetchGrpc.FetchImplBase;
 import build.bazel.remote.execution.v2.ActionCacheUpdateCapabilities;
 import build.bazel.remote.execution.v2.CacheCapabilities;
 import build.bazel.remote.execution.v2.CapabilitiesGrpc.CapabilitiesImplBase;
+import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.DigestFunction.Value;
 import build.bazel.remote.execution.v2.ExecutionCapabilities;
 import build.bazel.remote.execution.v2.GetCapabilitiesRequest;
@@ -48,10 +49,15 @@ import com.google.devtools.build.lib.authandtls.StaticCredentials;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperEnvironment;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModule;
 import com.google.devtools.build.lib.authandtls.credentialhelper.GetCredentialsResponse;
+import com.google.devtools.build.lib.buildtool.BuildRequest;
+import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.events.EventBusEventHandler;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.exec.BinTools;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
+import com.google.devtools.build.lib.exec.ExecutorBuilder;
+import com.google.devtools.build.lib.exec.ModuleActionContextRegistry;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
 import com.google.devtools.build.lib.remote.circuitbreaker.FailureCircuitBreaker;
 import com.google.devtools.build.lib.remote.disk.DiskCacheGarbageCollector.CollectionPolicy;
@@ -75,6 +81,7 @@ import com.google.devtools.build.lib.runtime.proto.InvocationPolicyOuterClass.In
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.AbruptExitException;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
@@ -1203,5 +1210,53 @@ public final class RemoteModuleTest {
             "--remote_instance_name=instance1",
             "--remote_proxy=unix:/socket2");
     assertThat(RemoteModule.computeActionExecutionSalt(changedRemoteProxy)).isEqualTo(baseSalt);
+  }
+
+  @Test
+  public void buildComplete_clearsKnownMissingCasDigestsAndForwardsInterruption() throws Exception {
+    remoteOptions.setDiskCache(PathFragment.EMPTY_FRAGMENT);
+    var env = beforeCommand();
+    try {
+      Digest missingDigest = Digest.newBuilder().setHash("abc").setSizeBytes(3).build();
+      remoteModule.getKnownMissingCasDigests().add(missingDigest);
+
+      BuildResult successResult = new BuildResult(/* startTimeMillis= */ 0);
+      successResult.setDetailedExitCode(DetailedExitCode.success());
+      BuildResult interruptedResult = new BuildResult(/* startTimeMillis= */ 0);
+      interruptedResult.setInterrupted();
+
+      // Without analysis or execution, knownMissingCasDigests is preserved even on success.
+      for (String flag : ImmutableList.of("--nobuild", "--noanalyze")) {
+        OptionsParser optionsParser =
+            OptionsParser.builder().optionsClasses(BuildRequestOptions.class).build();
+        optionsParser.parse(flag);
+        when(env.getOptions().getOptions(BuildRequestOptions.class))
+            .thenReturn(optionsParser.getOptions(BuildRequestOptions.class));
+        remoteModule.buildComplete(successResult);
+        assertThat(remoteModule.getKnownMissingCasDigests()).containsExactly(missingDigest);
+      }
+
+      // Before RemoteExecutionService is lazily created, interruption does not instantiate it.
+      remoteModule.buildComplete(interruptedResult);
+      assertThat(remoteModule.getActionContextProvider().isBuildInterrupted()).isFalse();
+
+      // With the execution phase enabled, knownMissingCasDigests is cleared only on success.
+      when(env.getOptions().getOptions(BuildRequestOptions.class))
+          .thenReturn(Options.getDefaults(BuildRequestOptions.class));
+      remoteModule.buildComplete(new BuildResult(/* startTimeMillis= */ 0));
+      assertThat(remoteModule.getKnownMissingCasDigests()).containsExactly(missingDigest);
+
+      remoteModule.buildComplete(successResult);
+      assertThat(remoteModule.getKnownMissingCasDigests()).isEmpty();
+
+      BuildRequest request = mock(BuildRequest.class);
+      remoteModule.executorInit(env, request, new ExecutorBuilder());
+      remoteModule.registerActionContexts(ModuleActionContextRegistry.builder(), env, request);
+
+      remoteModule.buildComplete(interruptedResult);
+      assertThat(remoteModule.getActionContextProvider().isBuildInterrupted()).isTrue();
+    } finally {
+      afterCommand(env);
+    }
   }
 }

@@ -36,6 +36,7 @@ import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.CanonicalizeFlags;
 import com.google.devtools.build.lib.server.FailureDetails.CanonicalizeFlags.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
+import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.RepositoryMappingValue.RepositoryMappingResolutionException;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -216,6 +217,11 @@ public final class CanonicalizeCommand implements BlazeCommand {
     try {
       Preconditions.checkState(starlarkOptionsParser.parse());
     } catch (OptionsParsingException e) {
+      DetailedExitCode infraExitCode = DetailedException.findInfrastructureDetailedExitCode(e);
+      if (infraExitCode != null) {
+        env.getReporter().handle(Event.error(e.getMessage()));
+        return BlazeCommandResult.detailedExitCode(infraExitCode);
+      }
       return reportAndCreateCommandFailure(
           env, e.getMessage(), FailureDetails.Command.Code.STARLARK_OPTIONS_PARSE_FAILURE);
     } catch (InterruptedException e) {

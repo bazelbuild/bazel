@@ -146,7 +146,7 @@ public interface ProviderApi extends StarlarkTypeValue {
 
     public BuiltinProviderType(Class<?> providerClass, Class<?> valueClass) {
       this.providerClass = providerClass;
-      this.valueType = Starlark.getStarlarkTypeFromJavaType(valueClass, /* objectIsAny= */ false);
+      this.valueType = Starlark.getStarlarkTypeFromJavaType(valueClass);
     }
 
     @Override

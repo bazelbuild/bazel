@@ -239,6 +239,7 @@ public final class RemoteAnalysisCacheFactory {
             env.getRemoteAnalysisCachingEventListener(),
             commandExecutor);
 
+    boolean interactiveMessages = options.getInteractiveMessages();
     var manager =
         new RemoteAnalysisCacheManager(
             options.getMode(),
@@ -250,7 +251,10 @@ public final class RemoteAnalysisCacheFactory {
             options.getSkycacheMinimizeMemory(),
             env.getOptions().getOptions(KeepGoingOption.class).getKeepGoing(),
             platformConfigurationProvider,
-            currentInvocationState);
+            currentInvocationState,
+            (status, serverMessage) ->
+                servicesSupplier.formatMetadataQueryResult(
+                    status, serverMessage, interactiveMessages));
 
     // Bail out if needed
 

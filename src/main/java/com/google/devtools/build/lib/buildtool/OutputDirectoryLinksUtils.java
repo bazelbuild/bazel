@@ -230,7 +230,7 @@ public final class OutputDirectoryLinksUtils {
       createdSymlinksBuilder.put(nameFragment, target.asFragment());
       return;
     }
-    Path link = base.getRelative(name);
+    Path link = base.getRelative(nameFragment);
     try {
       target.createDirectoryAndParents();
     } catch (IOException e) {

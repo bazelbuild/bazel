@@ -16,12 +16,14 @@ package com.google.devtools.build.lib.rules.cpp;
 import static com.google.common.truth.Truth.assertThat;
 
 import com.google.common.collect.ImmutableSet;
+import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.packages.util.ResourceLoader;
 import com.google.devtools.build.lib.rules.cpp.CcToolchainFeatures.FeatureConfiguration;
 import com.google.devtools.build.lib.testutil.TestConstants;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.IOException;
 import org.junit.Before;
 import org.junit.Test;
@@ -145,6 +147,37 @@ public class CompileCommandLineTest extends BuildViewTestCase {
             .build();
     assertThat(compileCommandLine.getArguments(/* overwrittenVariables= */ null, PathMapper.NOOP))
         .contains("-some_foo_flag");
+  }
+
+  @Test
+  public void testFilteredFeatureConfigurationCommandLineAppliesPathMapper() throws Exception {
+    scratch.file("pkg/a.cc", "int f() { return 0; }");
+    scratch.file(
+        "pkg/BUILD",
+        "load('@rules_cc//cc:cc_library.bzl', 'cc_library')",
+        "cc_library(name = 'a', srcs = ['a.cc'])");
+    CppCompileAction compileAction =
+        (CppCompileAction)
+            getActions("//pkg:a").stream()
+                .filter(a -> a instanceof CppCompileAction)
+                .findFirst()
+                .orElseThrow();
+
+    PathFragment mappedPrefix = PathFragment.create("mapped");
+    PathMapper pathMapper = mappedPrefix::getRelative;
+    CommandLine commandLine =
+        compileAction
+            .getCompileCommandLine()
+            .getFilteredFeatureConfigurationCommandLine(compileAction);
+
+    Iterable<String> mappedArgs =
+        commandLine.arguments(/* inputMetadataProvider= */ null, pathMapper);
+    String unmappedOutput = compileAction.getPrimaryOutput().getExecPathString();
+    String mappedOutput =
+        pathMapper.map(compileAction.getPrimaryOutput().getExecPath()).getPathString();
+
+    assertThat(mappedArgs).contains(mappedOutput);
+    assertThat(mappedArgs).doesNotContain(unmappedOutput);
   }
 
   private CompileCommandLine.Builder makeCompileCommandLineBuilder() throws Exception {

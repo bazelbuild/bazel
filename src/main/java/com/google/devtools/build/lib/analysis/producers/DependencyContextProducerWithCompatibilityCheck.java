@@ -18,7 +18,6 @@ import com.google.devtools.build.lib.analysis.TargetAndConfiguration;
 import com.google.devtools.build.lib.analysis.ToolchainCollection;
 import com.google.devtools.build.lib.analysis.TransitiveDependencyState;
 import com.google.devtools.build.lib.analysis.config.ConfigConditions;
-import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.constraints.IncompatibleTargetChecker.IncompatibleTargetException;
 import com.google.devtools.build.lib.analysis.constraints.IncompatibleTargetChecker.IncompatibleTargetProducer;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
@@ -26,6 +25,7 @@ import com.google.devtools.build.lib.analysis.platform.PlatformValue;
 import com.google.devtools.build.lib.packages.ConfiguredAttributeMapper.ValidationException;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException;
+import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.RuleConfiguredTargetValue;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
@@ -100,11 +100,7 @@ public final class DependencyContextProducerWithCompatibilityCheck
     // toolchains mark the target incompatible instead of failing the build.
     return new PlatformProducer(
         platformConfiguration.getTargetPlatform(),
-        targetAndConfiguration
-            .getConfiguration()
-            .getOptions()
-            .get(CoreOptions.class)
-            .getCommandLineFlagAliasesMap(),
+        targetAndConfiguration.getConfiguration().getOptions(),
         (PlatformProducer.ResultSink) this,
         /* runAfter= */ this::computeConfigConditions);
   }
@@ -126,7 +122,11 @@ public final class DependencyContextProducerWithCompatibilityCheck
     sink.acceptDependencyContextError(
         DependencyContextError.of(
             new ConfiguredValueCreationException(
-                targetAndConfiguration.getTarget(), error.getMessage())));
+                targetAndConfiguration.getTarget(),
+                /* configuration= */ null,
+                error.getMessage(),
+                /* rootCauses= */ null,
+                DetailedException.findInfrastructureDetailedExitCode(error))));
   }
 
   private StateMachine computeConfigConditions(Tasks tasks) {
@@ -215,7 +215,7 @@ public final class DependencyContextProducerWithCompatibilityCheck
     }
 
     sink.acceptDependencyContext(
-        DependencyContext.create(unloadedToolchainContexts, configConditions));
+        new DependencyContext(unloadedToolchainContexts, configConditions));
     return DONE;
   }
 }

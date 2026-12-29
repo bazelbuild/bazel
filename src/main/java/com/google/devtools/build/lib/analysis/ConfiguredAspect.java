@@ -55,6 +55,17 @@ public interface ConfiguredAspect extends ProviderCollection {
 
   ImmutableList<ActionAnalysisMetadata> getActions();
 
+  /**
+   * Returns actions visible to Starlark via {@code target.actions}.
+   *
+   * <p>For aliased aspects, {@link #getActions()} is empty so Skyframe does not double-own or
+   * double-count actions, while this method preserves the aliased real aspect's actions so
+   * dependent aspects inspecting {@code target.actions} still see them.
+   */
+  default ImmutableList<ActionAnalysisMetadata> getActionsForStarlark() {
+    return getActions();
+  }
+
   /** Returns the providers created by the aspect. */
   TransitiveInfoProviderMap getProviders();
 
@@ -76,13 +87,6 @@ public interface ConfiguredAspect extends ProviderCollection {
       return get(OutputGroupInfo.STARLARK_CONSTRUCTOR.getKey());
     }
     return getProviders().get(legacyKey);
-  }
-
-  static ConfiguredAspect forAlias(ConfiguredAspect real) {
-    // Aspect on aliases don't have actions, so don't return the actions of the
-    // aliased target. They still propagate providers from the real aspect,
-    // though.
-    return new BasicConfiguredAspect(ImmutableList.of(), real.getProviders());
   }
 
   static Builder builder(RuleContext ruleContext) {

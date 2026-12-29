@@ -34,10 +34,12 @@ import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.runtime.ConfigFlagDefinitions;
 import com.google.devtools.build.lib.server.FailureDetails.BuildConfiguration.Code;
+import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.ProjectFilesLookupValue;
 import com.google.devtools.build.lib.skyframe.ProjectValue;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.skyframe.config.FlagSetValue;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.SkyValue;
 import java.util.Collection;
@@ -275,10 +277,10 @@ public final class Project {
     var evalResult =
         skyframeExecutor.evaluateSkyKeys(
             eventHandler, targetsToSkyKeys.values(), /* keepGoing= */ false);
-      if (evalResult.hasError()) {
+    if (evalResult.hasError()) {
       throw new ProjectResolutionException(
           "Error finding project files", evalResult.getError().getException());
-      }
+    }
 
     ImmutableMultimap.Builder<Label, Label> ans = ImmutableMultimap.builder();
     for (var entry : targetsToSkyKeys.entrySet()) {
@@ -341,9 +343,13 @@ public final class Project {
     EvaluationResult<SkyValue> result =
         skyframeExecutor.evaluateSkyKeys(eventHandler, flagSetKeys, /* keepGoing= */ false);
     if (result.hasError()) {
+      Exception e = result.getError().getException();
+      DetailedExitCode infraExitCode = DetailedException.findInfrastructureDetailedExitCode(e);
+      if (infraExitCode != null) {
+        throw new InvalidConfigurationException(infraExitCode, e);
+      }
       throw new InvalidConfigurationException(
-          "Cannot parse options: " + result.getError().getException().getMessage(),
-          Code.INVALID_BUILD_OPTIONS);
+          "Cannot parse options: " + e.getMessage(), Code.INVALID_BUILD_OPTIONS);
     }
 
     // Permit multiple configs as long as they all produce the same value, ignoring projects with

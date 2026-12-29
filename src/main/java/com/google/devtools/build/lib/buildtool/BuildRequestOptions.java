@@ -216,6 +216,23 @@ public abstract class BuildRequestOptions extends OptionsBase {
   public abstract List<String> getExtraDefaultOutputGroups();
 
   @Option(
+      name = "experimental_build_actions_with_mnemonic",
+      converter = Converters.CommaSeparatedOptionListConverter.class,
+      allowMultiple = true,
+      documentationCategory = OptionDocumentationCategory.OUTPUT_SELECTION,
+      effectTags = {OptionEffectTag.EXECUTION, OptionEffectTag.AFFECTS_OUTPUTS},
+      metadataTags = {OptionMetadataTag.EXPERIMENTAL},
+      defaultValue = "null",
+      help =
+          """
+          A list of comma-separated action mnemonics whose outputs should be built on top-level
+          targets, even when those outputs are not part of the requested output groups (such as
+          header compilation actions on leaf targets). Artifacts built via this option are not
+          displayed in results (see `--show_result`).
+          """)
+  public abstract List<String> getBuildActionsWithMnemonic();
+
+  @Option(
       name = "incompatible_fail_on_unknown_output_groups",
       defaultValue = "false",
       documentationCategory = OptionDocumentationCategory.OUTPUT_SELECTION,

@@ -676,9 +676,12 @@ public class ResolverTest {
         yᴳ₂ : pre   = 1
         """);
 
+    // The LHS of a type alias statement is still bound so it can be exported and loaded, while its
+    // type parameters, RHS, and type-position uses remain unresolved.
     checkBindings(
         """
-        type T   = S  #
+        type Tᴳ₀ = S  #
+        type Pᴳ₁[U  ] = S  #
         cast(T  , preᴾ₀)
         """);
   }

@@ -144,15 +144,11 @@ java_library(
 java_library(
     name = "profiler-output",
     testonly = 1,
-    srcs =
-        [
-            "JsonProfile.java",
-            "TraceEvent.java",
-        ] + glob([
-            "statistics/*.java",
-        ]),
+    srcs = [
+        "JsonProfile.java",
+        "TraceEvent.java",
+    ],
     deps = [
-        ":profiler",
         "//third_party/java/gson",
         "//third_party/java/guava:collect",
         "//third_party/java/jsr305_annotations",

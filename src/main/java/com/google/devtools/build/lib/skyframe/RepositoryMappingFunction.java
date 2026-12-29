@@ -122,15 +122,16 @@ public class RepositoryMappingFunction implements SkyFunction {
       if (repoMappingEntriesValue == null) {
         return null;
       }
+      Module module = bazelDepGraphValue.getDepGraph().get(repoMappingEntriesValue.moduleKey());
       return RepositoryMappingValue.create(
           // Avoids repeated computation of the hash code for the same entries object.
           RepositoryMapping.createWithKnownEntriesHashCode(
               repoMappingEntriesValue.entries(),
               repoMappingEntriesValue.entriesHashCode(),
               repositoryName),
-          repoMappingEntriesValue.moduleKey().name(),
-          repoMappingEntriesValue.moduleKey().version(),
-          bazelDepGraphValue.getDepGraph().get(repoMappingEntriesValue.moduleKey()).getRepoName());
+          module.getName(),
+          module.getVersion(),
+          module.getRepoName());
     }
 
     return RepositoryMappingValue.NOT_FOUND_VALUE;

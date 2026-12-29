@@ -397,6 +397,9 @@ EOF
 }
 
 function test_build_python_zip_with_python_binary_as_data() {
+  if is_windows; then
+    echo "Skipping test on Windows, where rules_python ignores --build_python_zip" && return
+  fi
   add_rules_python "MODULE.bazel"
   mkdir py
   touch py/data.txt
@@ -412,7 +415,11 @@ EOF
   cat > py/bin2.py <<EOF
 print("world")
 EOF
-  bazel build --build_python_zip //py:bin2 || fail "build failed"
+  # The venv of a data binary otherwise contains a symlink that only resolves in
+  # a runfiles tree, which the zipper can't follow.
+  bazel build --build_python_zip \
+      --@rules_python//python/config_settings:venvs_use_declare_symlink=no \
+      //py:bin2 || fail "build failed"
   # `unzip` prints the right output but exits with non-zero, because the zip
   # file starts with a shebang line. Capture the output and swallow this benign
   # error, and only assert the output.

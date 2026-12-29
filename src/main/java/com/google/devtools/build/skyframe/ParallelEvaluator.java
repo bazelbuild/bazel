@@ -518,12 +518,6 @@ public class ParallelEvaluator extends AbstractParallelEvaluator {
     List<SkyKey> cycleRoots = new ArrayList<>();
     boolean haveKeys = false;
     for (SkyKey skyKey : skyKeys) {
-      Preconditions.checkState(
-          !catastrophe || evaluatorContext.keepGoing(skyKey),
-          "Catastrophe not consistent with keepGoing mode: %s %s %s",
-          skyKey,
-          catastrophe,
-          bubbleErrorInfo);
       haveKeys = true;
       SkyValue valueMaybeWithMetadata =
           maybeGetValueFromError(

@@ -528,7 +528,12 @@ public final class FlagSetFunction implements SkyFunction {
         if (!target.isRule() || !((Rule) target).isBuildSetting()) {
           badFlags.add(flagLabel.getValue());
         }
-      } catch (NoSuchTargetException | NoSuchPackageException e) {
+      } catch (NoSuchPackageException e) {
+        if (e.getDetailedExitCode().getExitCode().isInfrastructureFailure()) {
+          throw new FlagSetFunctionException(e, Transience.PERSISTENT);
+        }
+        badFlags.add(flagLabel.getValue());
+      } catch (NoSuchTargetException e) {
         badFlags.add(flagLabel.getValue());
       }
     }

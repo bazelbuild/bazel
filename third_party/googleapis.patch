@@ -262,7 +262,7 @@ diff --git a/google/devtools/build/v1/publish_build_event.proto b/google/devtool
 +import "google/protobuf/any.proto";
  import "google/protobuf/duration.proto";
  import "google/protobuf/empty.proto";
-@@ -182,6 +184,10 @@
+@@ -182,6 +184,18 @@
    // Whether to require a previously received matching InvocationAttemptStarted
    // event before continuing event processing for the event in the current
    // request. BES only performs this check for events with sequence_number 1
@@ -272,5 +272,13 @@ diff --git a/google/devtools/build/v1/publish_build_event.proto b/google/devtool
 +  // Arbitrary metadata associated with this stream.
 +  // Populated on sequence_number == 1.
 +  repeated google.protobuf.Any stream_metadata = 8 [(google.api.field_visibility).restriction = "GOOGLE_INTERNAL"];
++
++  // Raw 32-byte per-build publish token. Populated on at least the first
++  // message of every PublishBuildToolEventStream RPC (including reconnects).
++  bytes publish_token = 101 [
++    debug_redact = true,
++    (google.api.field_behavior) = OPTIONAL,
++    (google.api.field_visibility).restriction = "GOOGLE_INTERNAL"
++  ];
  }
  

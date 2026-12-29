@@ -55,8 +55,8 @@ import com.google.devtools.build.lib.buildeventstream.BuildEvent.LocalFile.Local
 import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader;
 import com.google.devtools.build.lib.buildeventstream.BuildEventArtifactUploader.UploadContext;
 import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
+import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.BuildResult.BuildToolLogCollection;
-import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.ExecutionStartingEvent;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.clock.BlazeClock.NanosToMillisSinceEpochConverter;
@@ -294,10 +294,10 @@ public class ExecutionGraphModule extends BlazeModule {
     }
   }
 
-  @Subscribe
-  public void buildComplete(BuildCompleteEvent event) {
+  @Override
+  public void buildComplete(BuildResult result) {
     try {
-      shutdown(event.getResult().getBuildToolLogCollection());
+      shutdown(result.getBuildToolLogCollection());
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       // Env might be set to null by a concurrent call to shutdown (via afterCommand).

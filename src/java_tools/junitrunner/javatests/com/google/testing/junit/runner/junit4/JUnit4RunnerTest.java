@@ -57,7 +57,6 @@ import org.junit.runner.manipulation.Filter;
 import org.junit.runner.notification.Failure;
 import org.junit.runner.notification.RunListener;
 import org.junit.runner.notification.StoppedByUserException;
-import org.junit.runners.JUnit4;
 import org.junit.runners.Suite;
 import org.mockito.InOrder;
 import org.mockito.invocation.InvocationOnMock;
@@ -427,7 +426,6 @@ public class JUnit4RunnerTest {
   }
 
   /** Sample test that passes. */
-  @RunWith(JUnit4.class)
   public static class SamplePassingTest {
 
     @Test
@@ -436,7 +434,6 @@ public class JUnit4RunnerTest {
   }
 
   /** Sample second test that passes. */
-  @RunWith(JUnit4.class)
   public static class SampleSecondPassingTest {
 
     @Test
@@ -444,7 +441,6 @@ public class JUnit4RunnerTest {
   }
 
   /** Sample test that fails. */
-  @RunWith(JUnit4.class)
   public static class SampleFailingTest {
 
     @Test
@@ -455,7 +451,6 @@ public class JUnit4RunnerTest {
 
 
   /** Sample test that fails and shows international text without corrupting it. */
-  @RunWith(JUnit4.class)
   public static class SampleInternationalFailingTest {
 
     @Test

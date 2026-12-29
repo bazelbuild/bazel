@@ -94,6 +94,9 @@ public final class Runfiles implements RunfilesApi {
   private static final PathFragment REPO_MAPPING_PATH_FRAGMENT =
       PathFragment.create("_repo_mapping");
 
+  private static final PathFragment MAIN_REPO_DIR_NAME_FRAGMENT =
+      PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME);
+
   private static final CommandLineItem.ExceptionlessMapFn<SymlinkEntry>
       SYMLINK_ENTRY_ABSOLUTE_PATH_MAP_FN =
           (symlink, args) -> {
@@ -365,7 +368,7 @@ public final class Runfiles implements RunfilesApi {
     // Copy manifest map to another manifest map, prepending the workspace name to every path.
     // E.g. for workspace "myworkspace", the runfile entry "mylib.so"->"/path/to/mylib.so" becomes
     // "myworkspace/mylib.so"->"/path/to/mylib.so".
-    PathFragment workspaceName = PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME);
+    PathFragment workspaceName = MAIN_REPO_DIR_NAME_FRAGMENT;
     boolean sawWorkspaceName = false;
     SortedMap<PathFragment, Artifact> finalManifest = new TreeMap<>();
 

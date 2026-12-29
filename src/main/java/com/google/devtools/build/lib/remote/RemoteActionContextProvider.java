@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.remote;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import build.bazel.remote.execution.v2.Digest;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.util.concurrent.ListeningScheduledExecutorService;
 import com.google.devtools.build.lib.analysis.actions.FileWriteActionContext;
@@ -277,6 +278,18 @@ final class RemoteActionContextProvider {
     this.tempPathGenerator = tempPathGenerator;
   }
 
+  void onBuildInterrupted() {
+    if (remoteExecutionService != null) {
+      remoteExecutionService.onBuildInterrupted();
+    }
+  }
+
+  @VisibleForTesting
+  boolean isBuildInterrupted() {
+    return remoteExecutionService != null && remoteExecutionService.isBuildInterrupted();
+  }
+
+  /** Shuts down the remote execution context at the end of a command. */
   public void afterCommand() {
     // actionInputFetcher uses combinedCache to prefetch inputs, so it must be shut down first.
     if (actionInputFetcher != null) {

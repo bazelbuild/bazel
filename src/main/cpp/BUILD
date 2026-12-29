@@ -117,11 +117,14 @@ cc_library(
 
 exports_files(["bazel.ico"])
 
-# The icon of bazel.exe.
+# The icon and application manifest of bazel.exe.
 windows_resources(
     name = "resources",
     rc_files = ["resources.rc"],
-    resources = ["bazel.ico"],
+    resources = [
+        "bazel.ico",
+        "win_manifest.xml",
+    ],
 )
 
 cc_library(

@@ -55,6 +55,7 @@ public final class BuildResult {
 
   private Throwable crash = null;
   private boolean catastrophe = false;
+  private boolean interrupted = false;
   private boolean stopOnFirstFailure;
   @Nullable private DetailedExitCode detailedExitCode;
 
@@ -139,6 +140,16 @@ public final class BuildResult {
   /** Was the build a "catastrophe": A build failure severe enough to halt a keep_going build. */
   public boolean wasCatastrophe() {
     return catastrophe;
+  }
+
+  /** Marks that the build was interrupted by an {@link InterruptedException}. */
+  public void setInterrupted() {
+    this.interrupted = true;
+  }
+
+  /** Whether the build was interrupted by an {@link InterruptedException}. */
+  public boolean wasInterrupted() {
+    return interrupted;
   }
 
   /** Whether some targets were skipped because of {@code setStopOnFirstFailure}. */
@@ -297,6 +308,7 @@ public final class BuildResult {
         .add("stopTimeMillis", stopTimeMillis)
         .add("crash", crash)
         .add("catastrophe", catastrophe)
+        .add("interrupted", interrupted)
         .add("detailedExitCode", detailedExitCode)
         .add("actualTargets", actualTargets)
         .add("testTargets", testTargets)

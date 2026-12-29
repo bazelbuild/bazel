@@ -24,13 +24,10 @@ import java.time.Instant;
 import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.Description;
-import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /**
  * Unit test for {@link TestCaseNode}.
  */
-@RunWith(JUnit4.class)
 public class TestCaseNodeTest {
 
   private static final TestInstant NOW = testInstant(Instant.ofEpochMilli(1));

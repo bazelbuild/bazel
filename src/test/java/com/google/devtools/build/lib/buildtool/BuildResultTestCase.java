@@ -236,6 +236,91 @@ public abstract class BuildResultTestCase extends BuildIntegrationTestCase {
     assertThat(e).hasMessageThat().contains("Output group 'hidden_missing' was requested");
   }
 
+  private void writeMnemonicActionsTarget() throws Exception {
+    write(
+        "mnemonics/defs.bzl",
+        """
+        def _impl(ctx):
+            default = ctx.actions.declare_file(ctx.label.name + "_default.txt")
+            extra_a = ctx.actions.declare_file(ctx.label.name + "_extra_a.txt")
+            extra_b = ctx.actions.declare_file(ctx.label.name + "_extra_b.txt")
+            ctx.actions.write(default, "default")
+            ctx.actions.run_shell(
+                outputs = [extra_a],
+                command = "echo a > " + extra_a.path,
+                mnemonic = "ExtraActionA",
+            )
+            ctx.actions.run_shell(
+                outputs = [extra_b],
+                command = "echo b > " + extra_b.path,
+                mnemonic = "ExtraActionB",
+            )
+            return [DefaultInfo(files = depset([default]))]
+
+        mnemonic_rule = rule(implementation = _impl)
+        """);
+    write(
+        "mnemonics/BUILD",
+        """
+        load(":defs.bzl", "mnemonic_rule")
+
+        mnemonic_rule(name = "t")
+
+        alias(
+            name = "t_alias",
+            actual = ":t",
+        )
+        """);
+  }
+
+  @Test
+  public void testBuildActionsWithMnemonic_forcesNonDefaultOutputAction() throws Exception {
+    writeMnemonicActionsTarget();
+
+    // Without the flag, non-default-output actions are not executed.
+    build(false, "no-error", "//mnemonics:t");
+    Path outDir = getOnlyElement(getArtifacts("//mnemonics:t")).getPath().getParentDirectory();
+    assertThat(outDir.getRelative("t_default.txt").exists()).isTrue();
+    assertThat(outDir.getRelative("t_extra_a.txt").exists()).isFalse();
+    assertThat(outDir.getRelative("t_extra_b.txt").exists()).isFalse();
+
+    // Requesting ExtraActionA builds its output but keeps it hidden from console results.
+    addOptions("--experimental_build_actions_with_mnemonic=ExtraActionA");
+    build(false, "no-error", "//mnemonics:t");
+    String stderr = recOutErr.errAsLatin1();
+    assertThat(stderr).contains("/mnemonics/t_default.txt\n");
+    assertThat(stderr).doesNotContain("t_extra_a.txt");
+    assertThat(outDir.getRelative("t_extra_a.txt").exists()).isTrue();
+    assertThat(outDir.getRelative("t_extra_b.txt").exists()).isFalse();
+  }
+
+  @Test
+  public void testBuildActionsWithMnemonic_multipleAndAlias() throws Exception {
+    writeMnemonicActionsTarget();
+
+    addOptions("--experimental_build_actions_with_mnemonic=ExtraActionA,ExtraActionB");
+    build(false, "no-error", "//mnemonics:t_alias");
+
+    Path outDir =
+        getOnlyElement(getArtifacts("//mnemonics:t_alias")).getPath().getParentDirectory();
+    assertThat(outDir.getRelative("t_default.txt").exists()).isTrue();
+    assertThat(outDir.getRelative("t_extra_a.txt").exists()).isTrue();
+    assertThat(outDir.getRelative("t_extra_b.txt").exists()).isTrue();
+  }
+
+  @Test
+  public void testBuildActionsWithMnemonic_unmatchedMnemonicDoesNotFail() throws Exception {
+    writeMnemonicActionsTarget();
+
+    addOptions("--experimental_build_actions_with_mnemonic=NonExistentMnemonic");
+    build(false, "no-error", "//mnemonics:t");
+
+    Path outDir = getOnlyElement(getArtifacts("//mnemonics:t")).getPath().getParentDirectory();
+    assertThat(outDir.getRelative("t_default.txt").exists()).isTrue();
+    assertThat(outDir.getRelative("t_extra_a.txt").exists()).isFalse();
+    assertThat(outDir.getRelative("t_extra_b.txt").exists()).isFalse();
+  }
+
   @Test
   public void testNoKeepGoingResult() throws Exception {
     write("test/BUILD",

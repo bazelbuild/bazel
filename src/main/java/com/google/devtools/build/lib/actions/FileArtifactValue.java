@@ -233,6 +233,59 @@ public abstract class FileArtifactValue implements SkyValue, HasDigest {
       throws IOException;
 
   /**
+   * Returns whether the contents of the file at {@code path} differ from those described by this
+   * metadata.
+   *
+   * <p>In contrast to {@link #wasModifiedSinceDigest}, a file that has been rewritten or replaced
+   * with identical contents is not considered modified. This makes this method suitable for
+   * checking whether the metadata still describes the file, but not for checking whether a reader
+   * of the file may have observed an intermediate state.
+   *
+   * <p>This is cheap if the {@link FileContentsProxy} of the file matches {@link
+   * #getContentsProxy}. Otherwise, the file is read to compare its digest with {@link #getDigest}.
+   *
+   * @param digestCacheKey the key under which {@link DigestUtils} caches the file's digest, see
+   *     {@link DigestUtils#manuallyComputeDigest(PathFragment, Path, FileStatus)}
+   * @param path the path to stat and, if necessary, read
+   * @param ignoreCtimeChanges whether to assume that the contents are unchanged if only the ctime
+   *     of the file changed. Callers that change the ctime themselves, e.g. by creating hard links
+   *     to the file, can set this to avoid recomputing the digest.
+   * @return false if this metadata has no contents proxy, e.g. because it describes a remote file
+   *     that hasn't been materialized
+   */
+  public final boolean contentsDifferFromDigest(
+      PathFragment digestCacheKey, Path path, boolean ignoreCtimeChanges) throws IOException {
+    FileContentsProxy proxy = getContentsProxy();
+    if (proxy == null) {
+      return false;
+    }
+    var stat = path.statIfFound(Symlinks.FOLLOW);
+    if (stat == null || !stat.isFile()) {
+      // The file no longer exists or changed type, so it certainly has changed.
+      return true;
+    }
+    var newProxy = FileContentsProxy.create(stat);
+    if (proxy.equals(newProxy) || (ignoreCtimeChanges && !proxy.isModified(newProxy))) {
+      // If the proxy is the same, then the file certainly hasn't been modified. This is the common
+      // case, so we check it first.
+      return false;
+    }
+    return digestDiffers(getDigest(), digestCacheKey, path, stat);
+  }
+
+  private static boolean digestDiffers(
+      @Nullable byte[] digest, PathFragment digestCacheKey, Path path, FileStatus stat)
+      throws IOException {
+    if (digest == null) {
+      // The contents can't be compared, so cautiously report them as modified.
+      return true;
+    }
+    byte[] newDigest =
+        DigestUtils.getDigestWithManualFallback(digestCacheKey, path, SyscallCache.NO_CACHE, stat);
+    return !Arrays.equals(digest, newDigest);
+  }
+
+  /**
    * Returns whether the two {@link FileArtifactValue} instances could be considered the same for
    * purposes of action invalidation.
    */
@@ -698,10 +751,7 @@ public abstract class FileArtifactValue implements SkyValue, HasDigest {
       // Note that this path is always taken when using the hermetic Linux sandbox, but the
       // associated cost should amortize over the next build as the digest will be cached under the
       // new stat.
-      byte[] newDigest =
-          DigestUtils.getDigestWithManualFallback(
-              digestCacheKey, path, SyscallCache.NO_CACHE, stat);
-      return !Arrays.equals(digest, newDigest);
+      return digestDiffers(digest, digestCacheKey, path, stat);
     }
 
     @Override

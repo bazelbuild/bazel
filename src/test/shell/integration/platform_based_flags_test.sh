@@ -1025,4 +1025,36 @@ EOF
   expect_log "//${pkg}:show: value = \"platform_val\""
 }
 
+function test_platform_flag_disabled_exits_with_options_parse_failure() {
+  local -r pkg="$FUNCNAME"
+  mkdir -p "$pkg"
+  cat > "$pkg/BUILD" <<EOF
+platform(
+    name = "pbf_demo",
+    flags = [
+        "--compilation_mode=opt",
+    ],
+)
+
+filegroup(name = "target")
+EOF
+
+  local server_pid
+  server_pid="$(bazel info server_pid)" || fail "could not get server PID"
+
+  local exit_code=0
+  bazel build --nobuild \
+    --incompatible_disable_transitions_on=compilation_mode \
+    --platforms="//${pkg}:pbf_demo" \
+    "//${pkg}:target" &> "$TEST_log" || exit_code=$?
+
+  assert_equals 2 "$exit_code"
+  expect_log "Cannot set --compilation_mode in a platform or platform mapping."
+  expect_not_log "IllegalStateException"
+
+  local new_server_pid
+  new_server_pid="$(bazel info server_pid)" || fail "could not get server PID after failed build"
+  assert_equals "$server_pid" "$new_server_pid"
+}
+
 run_suite "Tests for platform based flags"

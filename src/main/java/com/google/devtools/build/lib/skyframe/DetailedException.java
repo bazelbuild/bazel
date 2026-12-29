@@ -26,4 +26,21 @@ public interface DetailedException {
         ? detailedException.getDetailedExitCode()
         : null;
   }
+
+  /**
+   * Returns the {@link DetailedExitCode} of the first {@link DetailedException} in {@code
+   * throwable}'s cause chain if it represents an infrastructure failure, or {@code null} otherwise.
+   */
+  @Nullable
+  static DetailedExitCode findInfrastructureDetailedExitCode(@Nullable Throwable throwable) {
+    for (Throwable current = throwable; current != null; current = current.getCause()) {
+      if (current instanceof DetailedException detailedException) {
+        DetailedExitCode exitCode = detailedException.getDetailedExitCode();
+        return exitCode != null && exitCode.getExitCode().isInfrastructureFailure()
+            ? exitCode
+            : null;
+      }
+    }
+    return null;
+  }
 }

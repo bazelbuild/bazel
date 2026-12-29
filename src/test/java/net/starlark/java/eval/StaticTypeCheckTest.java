@@ -758,6 +758,62 @@ public final class StaticTypeCheckTest {
   }
 
   @Test
+  public void typeAlias_fromModuleWithoutTypeResolution_canBeLoadedAndUsedAsTypeConstructor()
+      throws Exception {
+    Module depModule = Module.create();
+    StarlarkSemantics noTypeChecking =
+        StarlarkSemantics.builder()
+            .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING, false)
+            .build();
+    FileOptions noResolveTypeSyntax =
+        FileOptions.builder()
+            .allowTypeSyntax(true)
+            .resolveTypeSyntax(false)
+            .tolerateInvalidTypeExpressions(true)
+            .build();
+    try (Mutability depMutability = Mutability.create("dep")) {
+      StarlarkThread depThread = StarlarkThread.createTransient(depMutability, noTypeChecking);
+      var _ =
+          Starlark.execFile(
+              ParserInput.fromLines(
+                  """
+                  type int_or_str = int | str
+                  type optional_list_of[T] = list[T] | None
+                  # The following would be an error if resolveTypeSyntax were enabled.
+                  type bad_rhs = NoSuchType
+                  """),
+              noResolveTypeSyntax,
+              depModule,
+              depThread);
+    }
+
+    loader = name -> name.equals("dep.bzl") ? depModule : null;
+
+    assertValid(
+        """
+        load("dep.bzl", "int_or_str", "optional_list_of", "bad_rhs")
+        x: int_or_str = False
+        y: optional_list_of[int] = "not a list"
+        z: optional_list_of = 123
+        w: bad_rhs = None
+        """);
+
+    assertInvalid(
+        "'int_or_str' does not accept arguments",
+        """
+        load("dep.bzl", "int_or_str")
+        x: int_or_str[int] = 1
+        """);
+
+    assertInvalid(
+        "optional_list_of[] accepts exactly 1 argument but got 2",
+        """
+        load("dep.bzl", "optional_list_of")
+        x: optional_list_of[int, str] = []
+        """);
+  }
+
+  @Test
   public void nonTypeConstructorLoadedValues_cannotBeUsedAsTypeConstructors() throws Exception {
     Module depModule = Module.create();
     try (Mutability depMutability = Mutability.create("dep")) {
@@ -993,19 +1049,19 @@ public final class StaticTypeCheckTest {
             "True: bool",
             "None: None; is a reified type",
             "hash: (str, /) -> int",
-            "bool: ([object], /) -> bool; is a reified type",
-            "getattr: (object, str, [object], /) -> Any",
-            "hasattr: (object, str, /) -> bool",
-            "repr: (object, /) -> str",
-            "str: (object, /) -> str; is a reified type",
-            "type: (object, /) -> str",
+            "bool: ([Any], /) -> bool; is a reified type",
+            "getattr: (Any, str, [Any], /) -> Any",
+            "hasattr: (Any, str, /) -> bool",
+            "repr: (Any, /) -> str",
+            "str: (Any, /) -> str; is a reified type",
+            "type: (Any, /) -> str",
             "float: ([bool | float | int | str], /) -> float; is a reified type",
             "int: (bool | float | int | str, /, base: [int]) -> int; is a reified type",
-            "dir: (object, /) -> list[str]",
-            "all: (Iterable[object], /) -> bool",
-            "any: (Iterable[object], /) -> bool",
+            "dir: (Any, /) -> list[str]",
+            "all: (Iterable[Any], /) -> bool",
+            "any: (Iterable[Any], /) -> bool",
             "range: (int, [int], [int], /) -> Sequence[int]",
-            "len: (Iterable[object] | str, /) -> int");
+            "len: (Iterable[Any] | str, /) -> int");
   }
 
   @Test
@@ -1273,11 +1329,11 @@ public final class StaticTypeCheckTest {
     SELF_REFERENTIAL(
         SelfReferentialIndexable.class,
         /* expectedMembershipKey= */ Starlark.getStarlarkTypeFromJavaType(
-            SelfReferentialIndexable.class, /* objectIsAny= */ false),
+            SelfReferentialIndexable.class),
         /* expectedIndexKey= */ Starlark.getStarlarkTypeFromJavaType(
-            SelfReferentialIndexable.class, /* objectIsAny= */ false),
+            SelfReferentialIndexable.class),
         /* expectedIndexReturn= */ Starlark.getStarlarkTypeFromJavaType(
-            SelfReferentialIndexable.class, /* objectIsAny= */ false)),
+            SelfReferentialIndexable.class)),
     MEMBERSHIP_ONLY(
         MembershipOnlyBuiltin.class,
         /* expectedMembershipKey= */ Types.STR,
@@ -1326,8 +1382,7 @@ public final class StaticTypeCheckTest {
   public void starlarkOperator_indexAndMembership(@TestParameter StarlarkOperatorTestCase testCase)
       throws Exception {
     TypeContext typeContext = CallUtils.getBuiltinManager(StarlarkSemantics.DEFAULT);
-    StarlarkType type =
-        Starlark.getStarlarkTypeFromJavaType(testCase.clazz, /* objectIsAny= */ false);
+    StarlarkType type = Starlark.getStarlarkTypeFromJavaType(testCase.clazz);
     // RHS types for `in` and `not in`, and argument types for `[]`, with which we probe
     // testCase.clazz's StarlarkBuiltinAutoType. Depending on testCase.expected* fields, the use of
     // some of the probe types will be expected to succeed, and of others, to fail.
@@ -1337,8 +1392,7 @@ public final class StaticTypeCheckTest {
             Types.INT,
             Types.BOOL,
             Types.ANY,
-            Starlark.getStarlarkTypeFromJavaType(
-                SelfReferentialIndexable.class, /* objectIsAny= */ false));
+            Starlark.getStarlarkTypeFromJavaType(SelfReferentialIndexable.class));
 
     for (StarlarkType keyType : probeKeyTypes) {
       if (testCase.expectedMembershipKey != null

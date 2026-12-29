@@ -130,6 +130,9 @@ public abstract sealed class Artifact
 
   public static final Depset.ElementType TYPE = Depset.ElementType.of(Artifact.class);
 
+  private static final PathFragment MAIN_REPO_DIR_NAME_FRAGMENT =
+      PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME);
+
   /** Compares artifact according to their exec paths. Sorts null values first. */
   @SerializationConstant
   @SuppressWarnings("ReferenceEquality") // "a == b" is an optimization
@@ -658,7 +661,7 @@ public abstract sealed class Artifact
     PathFragment runfilesPath = getRunfilesPath();
     return runfilesPath.startsWith(LabelConstants.EXTERNAL_RUNFILES_PATH_PREFIX)
         ? runfilesPath.relativeTo(LabelConstants.EXTERNAL_RUNFILES_PATH_PREFIX)
-        : PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME).getRelative(runfilesPath);
+        : MAIN_REPO_DIR_NAME_FRAGMENT.getRelative(runfilesPath);
   }
 
   @Override

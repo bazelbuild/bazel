@@ -27,6 +27,8 @@ import java.util.Map;
 import java.util.UUID;
 
 final class DockerCommandLineBuilder {
+  private static final PathFragment EXECROOT_PREFIX = PathFragment.create("/execroot");
+
   private ProcessWrapper processWrapper;
   private Path dockerClient;
   private String imageName;
@@ -147,8 +149,7 @@ final class DockerCommandLineBuilder {
       dockerCmdLine.add("--privileged");
     }
     environmentVariables.forEach((k, v) -> dockerCmdLine.add("-e", k + "=" + v));
-    PathFragment execRootInsideDocker =
-        PathFragment.create("/execroot/").getRelative(sandboxExecRoot.getBaseName());
+    PathFragment execRootInsideDocker = EXECROOT_PREFIX.getRelative(sandboxExecRoot.getBaseName());
     dockerCmdLine.add(
         "-v", sandboxExecRoot.getPathString() + ":" + execRootInsideDocker.getPathString());
     dockerCmdLine.add("-w", execRootInsideDocker.getPathString());

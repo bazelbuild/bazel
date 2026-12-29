@@ -20,8 +20,11 @@ import com.google.devtools.build.lib.analysis.config.transitions.TransitionFacto
 import com.google.devtools.build.lib.analysis.producers.DependencyMapProducer.MaterializerException;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkTransition.TransitionException;
 import com.google.devtools.build.lib.skyframe.AspectCreationException;
+import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.config.PlatformMappingException;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
+import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.DetailedExitCode.DetailedExitCodeComparator;
 import com.google.devtools.common.options.OptionsParsingException;
 
 /** Tagged union of exceptions thrown by {@link DependencyProducer}. */
@@ -71,6 +74,13 @@ public abstract class DependencyError {
   public abstract TransitionCreationException transitionCreation();
 
   public static boolean isSecondErrorMoreImportant(DependencyError first, DependencyError second) {
+    DetailedExitCode firstInfra =
+        DetailedException.findInfrastructureDetailedExitCode(first.getException());
+    DetailedExitCode secondInfra =
+        DetailedException.findInfrastructureDetailedExitCode(second.getException());
+    if (firstInfra != null || secondInfra != null) {
+      return DetailedExitCodeComparator.INSTANCE.compare(secondInfra, firstInfra) > 0;
+    }
     // There isn't a good way to prioritize when the type matches, so we just keep the first.
     return first.kind().compareTo(second.kind()) > 0;
   }

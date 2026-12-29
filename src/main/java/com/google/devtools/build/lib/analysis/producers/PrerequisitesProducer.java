@@ -19,8 +19,7 @@ import static com.google.devtools.build.lib.analysis.AspectResolutionHelpers.com
 import static com.google.devtools.build.lib.analysis.AspectResolutionHelpers.computeAspectCollectionNoAspectsFiltering;
 import static com.google.devtools.build.lib.analysis.producers.AttributeConfiguration.Kind.VISIBILITY;
 import static com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData.SPLIT_DEP_ORDERING;
-import static java.util.Arrays.copyOfRange;
-import static java.util.Arrays.sort;
+import static java.util.Comparator.comparing;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.analysis.AspectCollection;
@@ -43,6 +42,7 @@ import com.google.devtools.build.lib.skyframe.LoadAspectsValue;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.state.StateMachine;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -96,6 +96,10 @@ final class PrerequisitesProducer
 
   // -------------------- Internal State --------------------
   private ConfiguredTargetAndData[] configuredTargets;
+
+  /** The key requested for each element of {@link #configuredTargets}, aligned by index. */
+  private ConfiguredTargetKey[] requestedKeys;
+
   private ImmutableList<Aspect> execAspects = ImmutableList.of();
   private boolean hasError;
 
@@ -120,6 +124,7 @@ final class PrerequisitesProducer
     // size > 0 guaranteed by contract of SplitTransition.
     int size = configuration.count();
     this.configuredTargets = new ConfiguredTargetAndData[size];
+    this.requestedKeys = new ConfiguredTargetKey[size];
   }
 
   @Override
@@ -145,21 +150,24 @@ final class PrerequisitesProducer
                   (ConfiguredTargetAndDataProducer.ResultSink) this,
                   /* outputIndex= */ 0,
                   baseTargetPrerequisitesSupplier));
-      case UNARY ->
-          tasks.enqueue(
-              new ConfiguredTargetAndDataProducer(
-                  getPrerequisiteKey(configuration.unary()),
-                  /* transitionKeys= */ ImmutableList.of(),
-                  parameters.transitiveState(),
-                  (ConfiguredTargetAndDataProducer.ResultSink) this,
-                  /* outputIndex= */ 0,
-                  baseTargetPrerequisitesSupplier));
+      case UNARY -> {
+        requestedKeys[0] = getPrerequisiteKey(configuration.unary());
+        tasks.enqueue(
+            new ConfiguredTargetAndDataProducer(
+                requestedKeys[0],
+                /* transitionKeys= */ ImmutableList.of(),
+                parameters.transitiveState(),
+                (ConfiguredTargetAndDataProducer.ResultSink) this,
+                /* outputIndex= */ 0,
+                baseTargetPrerequisitesSupplier));
+      }
       case SPLIT -> {
         int index = 0;
         for (Map.Entry<String, BuildConfigurationKey> entry : configuration.split().entrySet()) {
+          requestedKeys[index] = getPrerequisiteKey(entry.getValue());
           tasks.enqueue(
               new ConfiguredTargetAndDataProducer(
-                  getPrerequisiteKey(entry.getValue()),
+                  requestedKeys[index],
                   ImmutableList.of(entry.getKey()),
                   parameters.transitiveState(),
                   (ConfiguredTargetAndDataProducer.ResultSink) this,
@@ -277,6 +285,7 @@ final class PrerequisitesProducer
           new ConfiguredAspectProducer(
               aspects,
               target,
+              requestedKeys[i],
               (ConfiguredAspectProducer.ResultSink) this,
               i,
               parameters.transitiveState()));
@@ -382,24 +391,40 @@ final class PrerequisitesProducer
       }
       configuredTargets =
           new ConfiguredTargetAndData[] {configuredTargets[0].copyWithTransitionKeys(keys.build())};
+      requestedKeys = new ConfiguredTargetKey[] {requestedKeys[0]};
       return;
     }
 
-    // Deduplicates entries that have identical configurations and thus identical values, keeping
-    // only the first entry with the configuration.
+    record SplitEntry(
+        ConfiguredTargetAndData target,
+        @Nullable ConfiguredTargetKey requestedKey,
+        BuildConfigurationKey effectiveConfigKey) {}
+
+    // Deduplicates entries with identical effective pre-trimming configurations, keeping only the
+    // first entry for each configuration while preserving split branches that share a trimmed
+    // prerequisite but differ in unrequired Starlark flags (which attached aspects may read).
     var seenConfigurations = new HashSet<BuildConfigurationKey>();
-    int firstIndex = 0;
+    var uniqueEntries = new ArrayList<SplitEntry>(configuredTargets.length);
     for (int i = 0; i < configuredTargets.length; ++i) {
-      if (!seenConfigurations.add(configuredTargets[i].getConfigurationKey())) {
-        // The target at `i` was a duplicate of a previous target. Deletes it by:
-        // 1. overwriting it with the first target; and
-        // 2. removing the slot previously associated with the first target.
-        configuredTargets[i] = configuredTargets[firstIndex++];
+      ConfiguredTargetAndData target = configuredTargets[i];
+      ConfiguredTargetKey requestedKey = requestedKeys[i];
+      BuildConfigurationKey effectiveConfigKey =
+          AspectBaseKeys.forPrerequisite(target.getConfiguredTarget(), requestedKey)
+              .getConfigurationKey();
+      if (seenConfigurations.add(effectiveConfigKey)) {
+        uniqueEntries.add(new SplitEntry(target, requestedKey, effectiveConfigKey));
       }
     }
-    if (firstIndex > 0) {
-      configuredTargets = copyOfRange(configuredTargets, firstIndex, configuredTargets.length);
+    uniqueEntries.sort(
+        comparing(SplitEntry::target, SPLIT_DEP_ORDERING)
+            .thenComparing(entry -> entry.effectiveConfigKey().getOptions().checksum()));
+    int count = uniqueEntries.size();
+    configuredTargets = new ConfiguredTargetAndData[count];
+    requestedKeys = new ConfiguredTargetKey[count];
+    for (int i = 0; i < count; ++i) {
+      SplitEntry entry = uniqueEntries.get(i);
+      configuredTargets[i] = entry.target();
+      requestedKeys[i] = entry.requestedKey();
     }
-    sort(configuredTargets, SPLIT_DEP_ORDERING);
   }
 }

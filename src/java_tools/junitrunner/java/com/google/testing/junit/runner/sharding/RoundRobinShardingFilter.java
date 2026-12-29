@@ -36,29 +36,26 @@ import org.junit.runner.manipulation.Filter;
  * sharding, but are done so that this filter can be compared in tests.
  */
 public final class RoundRobinShardingFilter extends Filter {
-  // VisibleForTesting
-  final Map<Description, Integer> testToShardMap;
-  // VisibleForTesting
-  final int shardIndex;
-  // VisibleForTesting
-  final int totalShards;
+  private final MapBasedShardingFilter delegate;
 
   public RoundRobinShardingFilter(Collection<Description> testDescriptions,
       int shardIndex, int totalShards) {
     if (shardIndex < 0 || totalShards <= shardIndex) {
       throw new IllegalArgumentException();
     }
-    this.testToShardMap = buildTestToShardMap(testDescriptions);
-    this.shardIndex = shardIndex;
-    this.totalShards = totalShards;
+    this.delegate =
+        new MapBasedShardingFilter(
+            buildTestToShardMap(testDescriptions, totalShards),
+            shardIndex,
+            "round robin sharding filter");
   }
 
   /**
-   * Given a list of test case descriptions, returns a mapping from each
-   * to its index in the list.
+   * Given a list of test case descriptions, returns a mapping from each to its assigned shard
+   * index.
    */
   private static Map<Description, Integer> buildTestToShardMap(
-      Collection<Description> testDescriptions) {
+      Collection<Description> testDescriptions, int totalShards) {
     Map<Description, Integer> map = new HashMap<>();
 
     // Sorting this list is incredibly important to correctness. Otherwise,
@@ -75,7 +72,7 @@ public final class RoundRobinShardingFilter extends Filter {
         throw new IllegalArgumentException("Test suite should not be included in the set of tests "
             + "to shard: " + description.getDisplayName());
       }
-      map.put(description, index);
+      map.put(description, index % totalShards);
       index++;
     }
     return Collections.unmodifiableMap(map);
@@ -83,21 +80,12 @@ public final class RoundRobinShardingFilter extends Filter {
 
   @Override
   public boolean shouldRun(Description description) {
-    if (description.isSuite()) {
-      return true;
-    }
-    Integer testNumber = testToShardMap.get(description);
-    if (testNumber == null) {
-      throw new IllegalArgumentException("This filter keeps a mapping from each test "
-          + "description to a shard, and the given description was not passed in when "
-          + "filter was constructed: " + description);
-    }
-    return (testNumber % totalShards) == shardIndex;
+    return delegate.shouldRun(description);
   }
 
   @Override
   public String describe() {
-    return "round robin sharding filter";
+    return delegate.describe();
   }
 
   // VisibleForTesting

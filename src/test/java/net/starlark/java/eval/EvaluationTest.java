@@ -897,16 +897,27 @@ public final class EvaluationTest {
   }
 
   @Test
-  public void typeAliasStatement_evalsAsNoop_iffTypeResolverDisabled() throws Exception {
+  public void typeAliasStatement_bindsAlwaysAnyTypeConstructor_whenTypeResolverDisabled()
+      throws Exception {
     StarlarkSemantics semanticsWithoutTypeResolver =
         StarlarkSemantics.builder()
             .setBool(StarlarkSemantics.EXPERIMENTAL_STARLARK_TYPE_CHECKING, false)
             .build();
 
-    ev.new Scenario(semanticsWithoutTypeResolver).setUp("type X = int").testLookup("X", null);
     ev.new Scenario(semanticsWithoutTypeResolver)
-        .setUp("Y = 'foo'; type Y = bool")
-        .testLookup("Y", "foo");
+        .setUp(
+            """
+            type MyInt = int
+            type MyList[T] = list[T]
+            """)
+        .testIsInstanceOf("MyInt", TypeConstructorValue.class)
+        .testIsInstanceOf("MyList", TypeConstructorValue.class);
+    assertThat(((TypeConstructorValue) ev.lookup("MyInt")).createStarlarkType())
+        .isEqualTo(Types.ANY);
+    assertThat(
+            ((TypeConstructorValue) ev.lookup("MyList"))
+                .createStarlarkType(ImmutableList.of(Types.STR)))
+        .isEqualTo(Types.ANY);
 
     StarlarkSemantics semanticsWithTypeResolver =
         StarlarkSemantics.builder()
@@ -916,8 +927,18 @@ public final class EvaluationTest {
     ev.new Scenario(semanticsWithTypeResolver)
         .setUp("type X = int")
         .testIsInstanceOf("X", TypeConstructorValue.class);
-    ev.new Scenario(semanticsWithTypeResolver)
-        .testIfErrorContains("'Y' redeclared at top level", "Y = 'foo'; type Y = bool");
+    assertThat(((TypeConstructorValue) ev.lookup("X")).createStarlarkType()).isEqualTo(Types.INT);
+
+    for (StarlarkSemantics semantics :
+        ImmutableList.of(semanticsWithTypeResolver, semanticsWithoutTypeResolver)) {
+      ev.new Scenario(semantics)
+          .testIfErrorContains(
+              "'Y' redeclared at top level",
+              """
+              Y = "foo"
+              type Y = bool
+              """);
+    }
   }
 
   @Test

@@ -1424,6 +1424,9 @@ public final class SkyframeActionExecutor {
             Profiler.instance().profile(ProfilerTask.ACTION_COMPLETE, "actuallyCompleteAction")) {
           actionExecutionValue = actuallyCompleteAction(eventHandler, result);
         }
+        // The context isn't closed if postprocessing requires a Skyframe restart, so close it now.
+        // Postprocessing doesn't read from the action's output files or the action file system.
+        closeContext(actionExecutionContext, action, /* finalException= */ null);
         eventHandler.post(new ActionSuccessEvent(actionExecutionValue));
         return new ActionPostprocessingStep(
             actionExecutionValue, result.discoveredSchedulingDependencies());

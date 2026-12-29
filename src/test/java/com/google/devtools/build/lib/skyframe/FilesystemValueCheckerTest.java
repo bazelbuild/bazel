@@ -22,6 +22,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 
 import com.google.common.base.Suppliers;
+import com.google.common.collect.Collections2;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -91,6 +92,7 @@ import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import com.google.devtools.build.skyframe.WalkableGraph;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
@@ -103,6 +105,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.annotation.Nullable;
 import org.junit.After;
@@ -313,8 +316,7 @@ public final class FilesystemValueCheckerTest {
             Suppliers.ofInstance(new TimestampGranularityMonitor(BlazeClock.instance())),
             SyscallCache.NO_CACHE,
             externalFilesHelper));
-    skyFunctions.put(
-        SkyFunctions.FILE, new FileFunction(pkgLocator, directories, externalFilesHelper));
+    skyFunctions.put(SkyFunctions.FILE, new FileFunction(pkgLocator, directories));
     skyFunctions.put(
         FileSymlinkCycleUniquenessFunction.NAME, new FileSymlinkCycleUniquenessFunction());
     skyFunctions.put(
@@ -2096,6 +2098,43 @@ public final class FilesystemValueCheckerTest {
         return stat.getNodeId();
       }
     };
+  }
+
+  @Test
+  public void getNewAndOldValues_doesNotRetraverseLazyKeysForLogging() throws Exception {
+    var path = RootedPath.toRootedPath(Root.fromPath(pkgRoot), PathFragment.create("file"));
+    SkyKey checkedKey = FileStateValue.key(path);
+    SkyKey skippedKey = FileValue.key(path);
+    var predicateCalls = new AtomicInteger();
+    var keys =
+        Collections2.filter(
+            ImmutableList.of(checkedKey, skippedKey),
+            key -> {
+              predicateCalls.incrementAndGet();
+              return true;
+            });
+    var dirtinessChecker =
+        new SkyValueDirtinessChecker() {
+          @Override
+          public boolean applies(SkyKey key) {
+            return key.equals(checkedKey);
+          }
+
+          @Override
+          public SkyValue createNewValue(
+              SkyKey key, SyscallCache syscallCache, @Nullable TimestampGranularityMonitor tsgm) {
+            return FileStateValue.NONEXISTENT_FILE_STATE_NODE;
+          }
+        };
+    var checker =
+        new FilesystemValueChecker(
+            null, SyscallCache.NO_CACHE, XattrProviderOverrider.NO_OVERRIDE, 1);
+
+    var result = checker.getNewAndOldValues(mock(WalkableGraph.class), keys, dirtinessChecker);
+
+    assertThat(result.changedKeysWithNewValues()).containsKey(checkedKey);
+    assertThat(result.changedKeysWithoutNewValues()).isEmpty();
+    assertThat(predicateCalls.get()).isEqualTo(2);
   }
 
   private static Diff getDirtyFilesystemKeys(

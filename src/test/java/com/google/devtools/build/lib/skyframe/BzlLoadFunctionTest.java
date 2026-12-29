@@ -34,9 +34,12 @@ import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.runtime.QuiescingExecutorsImpl;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
+import com.google.devtools.build.lib.server.FailureDetails.StarlarkLoading;
 import com.google.devtools.build.lib.skyframe.util.SkyframeExecutorTestUtils;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.testutil.TestUtils;
+import com.google.devtools.build.lib.util.DetailedExitCode;
+import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileAccessException;
@@ -53,6 +56,7 @@ import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.common.options.Options;
 import com.google.devtools.common.options.OptionsParser;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.UUID;
@@ -1147,6 +1151,11 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
         SkyframeExecutorTestUtils.evaluate(
             getSkyframeExecutor(), key, /*keepGoing=*/ false, reporter);
     assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).isTransient();
+    DetailedExitCode detailedExitCode =
+        ((BzlLoadFailedException) result.getError(key).getException()).getDetailedExitCode();
+    assertThat(detailedExitCode.getExitCode()).isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(detailedExitCode.getFailureDetail().getStarlarkLoading().getCode())
+        .isEqualTo(StarlarkLoading.Code.IO_ERROR);
   }
 
   @Test
@@ -1161,6 +1170,11 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
         SkyframeExecutorTestUtils.evaluate(
             getSkyframeExecutor(), key, /*keepGoing=*/ false, reporter);
     assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).isTransient();
+    DetailedExitCode detailedExitCode =
+        ((BzlLoadFailedException) result.getError(key).getException()).getDetailedExitCode();
+    assertThat(detailedExitCode.getExitCode()).isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(detailedExitCode.getFailureDetail().getStarlarkLoading().getCode())
+        .isEqualTo(StarlarkLoading.Code.IO_ERROR);
   }
 
   @Test
@@ -1174,6 +1188,11 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
         SkyframeExecutorTestUtils.evaluate(
             getSkyframeExecutor(), key, /*keepGoing=*/ false, reporter);
     assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).isNotTransient();
+    DetailedExitCode detailedExitCode =
+        ((BzlLoadFailedException) result.getError(key).getException()).getDetailedExitCode();
+    assertThat(detailedExitCode.getExitCode()).isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(detailedExitCode.getFailureDetail().getStarlarkLoading().getCode())
+        .isEqualTo(StarlarkLoading.Code.IO_ERROR);
   }
 
   @Test
@@ -1187,10 +1206,10 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
     EvaluationResult<BzlLoadValue> result =
         SkyframeExecutorTestUtils.evaluate(
             getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
-    FailureDetail failureDetail =
-        ((BzlLoadFailedException) result.getError(key).getException())
-            .getDetailedExitCode()
-            .getFailureDetail();
+    DetailedExitCode detailedExitCode =
+        ((BzlLoadFailedException) result.getError(key).getException()).getDetailedExitCode();
+    assertThat(detailedExitCode.getExitCode()).isEqualTo(ExitCode.BUILD_FAILURE);
+    FailureDetail failureDetail = detailedExitCode.getFailureDetail();
     assertThat(failureDetail.getMessage()).contains("Symlink cycle");
     assertThat(failureDetail.getPackageLoading().getCode())
         .isEqualTo(PackageLoading.Code.SYMLINK_CYCLE_OR_INFINITE_EXPANSION);
@@ -1208,10 +1227,10 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
         SkyframeExecutorTestUtils.evaluate(
             getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
     assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).isNotTransient();
-    FailureDetail failureDetail =
-        ((BzlLoadFailedException) result.getError(key).getException())
-            .getDetailedExitCode()
-            .getFailureDetail();
+    DetailedExitCode detailedExitCode =
+        ((BzlLoadFailedException) result.getError(key).getException()).getDetailedExitCode();
+    assertThat(detailedExitCode.getExitCode()).isEqualTo(ExitCode.BUILD_FAILURE);
+    FailureDetail failureDetail = detailedExitCode.getFailureDetail();
     assertThat(failureDetail.getMessage()).contains("Permission denied");
     assertThat(failureDetail.getPackageLoading().getCode())
         .isEqualTo(PackageLoading.Code.IMPORT_STARLARK_FILE_ERROR);
@@ -1230,13 +1249,54 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
         SkyframeExecutorTestUtils.evaluate(
             getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
     assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).isNotTransient();
-    FailureDetail failureDetail =
-        ((BzlLoadFailedException) result.getError(key).getException())
-            .getDetailedExitCode()
-            .getFailureDetail();
+    DetailedExitCode detailedExitCode =
+        ((BzlLoadFailedException) result.getError(key).getException()).getDetailedExitCode();
+    assertThat(detailedExitCode.getExitCode()).isEqualTo(ExitCode.BUILD_FAILURE);
+    FailureDetail failureDetail = detailedExitCode.getFailureDetail();
     assertThat(failureDetail.getMessage()).contains("Permission denied");
     assertThat(failureDetail.getPackageLoading().getCode())
         .isEqualTo(PackageLoading.Code.IMPORT_STARLARK_FILE_ERROR);
+  }
+
+  @Test
+  public void testPermissionDeniedStatingBzlFileIsPersistentUserError() throws Exception {
+    CustomInMemoryFs fs = (CustomInMemoryFs) fileSystem;
+    scratch.file("a/BUILD");
+    fs.unstatablePath = scratch.file("a/a1.bzl", "doesntmatter");
+    reporter.removeHandler(failFastHandler);
+
+    SkyKey key = key("//a:a1.bzl");
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).isNotTransient();
+    DetailedExitCode detailedExitCode =
+        ((BzlLoadFailedException) result.getError(key).getException()).getDetailedExitCode();
+    assertThat(detailedExitCode.getExitCode()).isEqualTo(ExitCode.BUILD_FAILURE);
+    FailureDetail failureDetail = detailedExitCode.getFailureDetail();
+    assertThat(failureDetail.getMessage()).contains("Permission denied");
+    assertThat(failureDetail.getPackageLoading().getCode())
+        .isEqualTo(PackageLoading.Code.IMPORT_STARLARK_FILE_ERROR);
+  }
+
+  @Test
+  public void testShortReadBzlFileIsTransientIoError() throws Exception {
+    CustomInMemoryFs fs = (CustomInMemoryFs) fileSystem;
+    scratch.file("a/BUILD");
+    fs.shortReadPath = scratch.file("a/a1.bzl", "x = 1");
+    reporter.removeHandler(failFastHandler);
+
+    SkyKey key = key("//a:a1.bzl");
+    EvaluationResult<BzlLoadValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), key, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasErrorEntryForKeyThat(key).isTransient();
+    DetailedExitCode detailedExitCode =
+        ((BzlLoadFailedException) result.getError(key).getException()).getDetailedExitCode();
+    assertThat(detailedExitCode.getExitCode()).isEqualTo(ExitCode.LOCAL_ENVIRONMENTAL_ERROR);
+    assertThat(detailedExitCode.getFailureDetail().getStarlarkLoading().getCode())
+        .isEqualTo(StarlarkLoading.Code.IO_ERROR);
+    assertThat(detailedExitCode.getFailureDetail().getMessage()).contains("Unexpected short read");
   }
 
   @Test
@@ -1470,6 +1530,8 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
     @Nullable private Path badPathForStat;
     @Nullable private Path badPathForRead;
     @Nullable private Path unreadablePath;
+    @Nullable private Path unstatablePath;
+    @Nullable private Path shortReadPath;
     @Nullable private volatile Path pathToBlockOnStat;
     private final CountDownLatch blockedStatReached = new CountDownLatch(1);
     private final CountDownLatch blockedStatMayProceed = new CountDownLatch(1);
@@ -1482,6 +1544,9 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
     public FileStatus statIfFound(PathFragment path, boolean followSymlinks) throws IOException {
       if (badPathForStat != null && badPathForStat.asFragment().equals(path)) {
         throw new IOException("bad");
+      }
+      if (unstatablePath != null && unstatablePath.asFragment().equals(path)) {
+        throw new FileAccessException(path + " (Permission denied)");
       }
       Path blockedPath = pathToBlockOnStat;
       if (blockedPath != null && blockedPath.asFragment().equals(path)) {
@@ -1503,6 +1568,9 @@ public class BzlLoadFunctionTest extends BuildViewTestCase {
       }
       if (unreadablePath != null && unreadablePath.asFragment().equals(path)) {
         throw new FileAccessException(path + " (Permission denied)");
+      }
+      if (shortReadPath != null && shortReadPath.asFragment().equals(path)) {
+        return new ByteArrayInputStream(new byte[0]);
       }
       return super.getInputStream(path);
     }

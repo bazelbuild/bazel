@@ -444,7 +444,7 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
 
     Action solibSymlinkAction =
         getPredecessorByInputName(linkAction, "_solib_k8/libpkg_Sliblib.ifso");
-    assertThat(solibSymlinkAction.getMnemonic()).isEqualTo("Symlink");
+    assertThat(solibSymlinkAction.getMnemonic()).isAnyOf("SolibSymlink", "Symlink");
 
     SpawnAction libLinkAction =
         (SpawnAction) getPredecessorByInputName(solibSymlinkAction, "bin/pkg/liblib.ifso");
@@ -591,7 +591,7 @@ public class CcBinaryThinLtoObjDirTest extends BuildViewTestCase {
 
     Action solibSymlinkAction =
         getPredecessorByInputName(linkAction, "_solib_k8/libpkg_Sliblib.ifso");
-    assertThat(solibSymlinkAction.getMnemonic()).isEqualTo("Symlink");
+    assertThat(solibSymlinkAction.getMnemonic()).isAnyOf("SolibSymlink", "Symlink");
 
     SpawnAction libLinkAction =
         (SpawnAction) getPredecessorByInputName(solibSymlinkAction, "bin/pkg/liblib.ifso");

@@ -26,7 +26,6 @@ import com.google.devtools.build.lib.actions.cache.PostableActionCacheStats;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.buildevent.CriticalPathEvent;
-import com.google.devtools.build.lib.buildtool.buildevent.ProfilerStartedEvent;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
@@ -41,6 +40,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import javax.annotation.Nullable;
 
 /** Blaze module for the build summary message that reports various stats to the user. */
 public class BuildSummaryStatsModule extends BlazeModule {
@@ -54,7 +54,7 @@ public class BuildSummaryStatsModule extends BlazeModule {
   private boolean enabled;
 
   private SpawnStats spawnStats;
-  private ProfilerStartedEvent profileEvent;
+  @Nullable private InstrumentationOutput profile;
 
   @Override
   public void beforeCommand(CommandEnvironment env) {
@@ -62,6 +62,7 @@ public class BuildSummaryStatsModule extends BlazeModule {
     this.eventBus = env.getEventBus();
     this.actionKeyContext = env.getSkyframeExecutor().getActionKeyContext();
     this.spawnStats = new SpawnStats();
+    this.profile = env.getProfile();
     eventBus.register(this);
   }
 
@@ -71,6 +72,7 @@ public class BuildSummaryStatsModule extends BlazeModule {
     this.eventBus = null;
     this.reporter = null;
     this.spawnStats = null;
+    this.profile = null;
   }
 
   @Override
@@ -81,11 +83,6 @@ public class BuildSummaryStatsModule extends BlazeModule {
           new CriticalPathComputer(actionKeyContext, env.getSkyframeExecutor().getWalkableGraph());
       eventBus.register(criticalPathComputer);
     }
-  }
-
-  @Subscribe
-  public void profileStarting(ProfilerStartedEvent event) {
-    this.profileEvent = event;
   }
 
   @Subscribe
@@ -149,7 +146,7 @@ public class BuildSummaryStatsModule extends BlazeModule {
           }
         }
       }
-      if (profileEvent != null && profileEvent.getProfile() != null) {
+      if (profile != null) {
         // The profiler has to be stopped before `BuildEventServiceModule#afterCommand` is called,
         // especially when it is a bep artifact. An unstopped bep artifact could lead to a deadlock
         // in `BuildEventServiceModule#afterCommand`.
@@ -162,7 +159,7 @@ public class BuildSummaryStatsModule extends BlazeModule {
         // modules in the profile, which is a compromise we are willing to make.
         try {
           Profiler.instance().stop();
-          profileEvent.getProfile().publish(result.getBuildToolLogCollection());
+          profile.publish(result.getBuildToolLogCollection());
         } catch (IOException e) {
           reporter.handle(Event.error("Error while writing profile file: " + e.getMessage()));
         }
@@ -177,6 +174,7 @@ public class BuildSummaryStatsModule extends BlazeModule {
           .getBuildToolLogCollection()
           .addDirectValue("process stats", spawnSummaryString.getBytes(StandardCharsets.UTF_8));
     } finally {
+      profile = null;
       if (criticalPathComputer != null) {
         eventBus.unregister(criticalPathComputer);
         criticalPathComputer = null;

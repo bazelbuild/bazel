@@ -1838,7 +1838,7 @@ public final class Types {
   /**
    * Abstract iterable type implementing common functionality. Exists to be subclassed.
    *
-   * <p>{@code AbstractCollectionType}'s default {@link #assignableFromHook} always returns false if
+   * <p>{@code AbstractIterableType}'s default {@link #assignableFromHook} always returns false if
    * {@code t} is not an rvalue-subtype of this and not of the same Java class as this. Therefore,
    * subclasses having multiple Java classes corresponding to the same Starlark type family may need
    * to override {@link #assignableFromHook}.
@@ -2360,6 +2360,17 @@ public final class Types {
         return typeSupplier.get();
       }
     };
+  }
+
+  /**
+   * Returns a type constructor of the given arity and name that always evaluates to {@link #ANY}.
+   *
+   * <p>Used for the runtime value of a type alias statement when type tagging is disabled, so that
+   * the alias can still be exported and loaded, and applied with its declared arity.
+   */
+  public static TypeConstructor alwaysAnyConstructor(String name, int arity) {
+    checkArgument(arity >= 0, "arity must be non-negative, got %s", arity);
+    return arity == 0 ? wrapType(name, ANY) : new TypeConstructor.Composite(name, arity, ANY);
   }
 
   static ImmutableList<StarlarkType> toStarlarkTypes(

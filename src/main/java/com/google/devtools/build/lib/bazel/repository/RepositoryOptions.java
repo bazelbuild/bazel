@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.bazel.repository;
 
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
+import com.google.devtools.build.lib.cmdline.RepositoryNameValidator;
 import com.google.devtools.build.lib.util.OptionsUtils;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.common.options.BoolOrEnumConverter;
@@ -653,13 +654,10 @@ public abstract class RepositoryOptions extends OptionsBase {
       throw new OptionsParsingException(kind + " must be of the form 'module-name=path'", input);
     }
 
-    if (!RepositoryName.VALID_MODULE_NAME.matcher(pieces[0]).matches()) {
+    String error = RepositoryNameValidator.validateModuleName(pieces[0]);
+    if (error != null) {
       throw new OptionsParsingException(
-          String.format(
-              "invalid module name '%s': valid names must 1) only contain lowercase letters"
-                  + " (a-z), digits (0-9), dots (.), hyphens (-), and underscores (_); 2) begin"
-                  + " with a lowercase letter; 3) end with a lowercase letter or digit.",
-              pieces[0]));
+          String.format("invalid module name '%s': %s", pieces[0], error));
     }
 
     OptionsUtils.PathFragmentConverter pathConverter = new OptionsUtils.PathFragmentConverter();

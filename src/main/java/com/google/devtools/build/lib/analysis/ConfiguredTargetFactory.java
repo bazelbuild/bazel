@@ -723,7 +723,8 @@ public final class ConfiguredTargetFactory {
       BuildConfigurationValue aspectConfiguration,
       @Nullable NestedSet<Package.Metadata> transitivePackages,
       AspectKeyCreator.AspectKey aspectKey,
-      StarlarkAttributeTransitionProvider starlarkExecTransition)
+      StarlarkAttributeTransitionProvider starlarkExecTransition,
+      @Nullable RequiredConfigFragmentsProvider requiredConfigFragments)
       throws IOException,
           InterruptedException,
           ActionConflictException,
@@ -744,19 +745,22 @@ public final class ConfiguredTargetFactory {
             .setExecGroupCollectionBuilder(execGroupCollectionBuilder)
             .setExecProperties(ImmutableMap.of())
             .setRequiredConfigFragments(
-                RequiredFragmentsUtil.getAspectRequiredFragmentsIfEnabled(
-                    aspect,
-                    aspectFactory,
-                    associatedTarget.getAssociatedRule(),
-                    aspectConfiguration,
-                    ruleClassProvider.getFragmentRegistry().getUniversalFragments(),
-                    configConditions,
-                    Iterables.concat(
-                        Iterables.transform(
-                            prerequisiteMap.values(), ConfiguredTargetAndData::getConfiguredTarget),
-                        ImmutableList.of(configuredTarget)),
-                    toolchainContexts,
-                    starlarkExecTransition))
+                requiredConfigFragments != null
+                    ? requiredConfigFragments
+                    : RequiredFragmentsUtil.getAspectRequiredFragmentsIfEnabled(
+                        aspect,
+                        aspectFactory,
+                        associatedTarget.getAssociatedRule(),
+                        aspectConfiguration,
+                        ruleClassProvider.getFragmentRegistry().getUniversalFragments(),
+                        configConditions,
+                        Iterables.concat(
+                            Iterables.transform(
+                                prerequisiteMap.values(),
+                                ConfiguredTargetAndData::getConfiguredTarget),
+                            ImmutableList.of(configuredTarget)),
+                        toolchainContexts,
+                        starlarkExecTransition))
             .setTransitivePackagesForRunfileRepoMappingManifest(transitivePackages)
             .setConflictFinder(conflictFinder)
             .build();
@@ -782,9 +786,10 @@ public final class ConfiguredTargetFactory {
             aspect.getParameters(),
             ruleClassProvider.getToolsRepository());
 
-    if (ruleContext.getConflictFinder() != null && configuredAspect != null) {
+    IncrementalArtifactConflictFinder conflictFinder = ruleContext.getConflictFinder();
+    if (conflictFinder != null && configuredAspect != null) {
       for (ActionAnalysisMetadata action : configuredAspect.getActions()) {
-        ruleContext.getConflictFinder().conflictCheckPerAction(action);
+        conflictFinder.conflictCheckPerAction(action);
       }
     }
     if (configuredAspect == null) {

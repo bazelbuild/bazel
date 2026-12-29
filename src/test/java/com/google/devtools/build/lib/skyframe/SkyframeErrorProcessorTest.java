@@ -68,6 +68,7 @@ import com.google.devtools.build.lib.server.FailureDetails.Execution;
 import com.google.devtools.build.lib.server.FailureDetails.ExternalDeps;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.PackageLoading;
+import com.google.devtools.build.lib.skyframe.ArtifactFunction.SourceArtifactException;
 import com.google.devtools.build.lib.skyframe.ArtifactNestedSetFunction.ArtifactNestedSetEvalException;
 import com.google.devtools.build.lib.skyframe.AspectCompletionValue.AspectCompletionKey;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
@@ -88,6 +89,7 @@ import com.google.devtools.build.skyframe.WalkableGraph;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -2471,6 +2473,57 @@ public class SkyframeErrorProcessorTest {
                     /* includeExecutionPhase= */ true));
 
     assertThat(thrown.isCatastrophic()).isTrue();
+  }
+
+  @Test
+  public void catastrophicSourceArtifactException_noKeepGoing_throwsCatastrophicBuildFailed() {
+    ConfiguredTargetKey key = configuredTargetKey("//src_err");
+    DetailedExitCode exitCode =
+        executionExitCode(
+            "error reading file '//src_err:f'", Execution.Code.SOURCE_INPUT_IO_EXCEPTION);
+    SourceArtifactException cause = new SourceArtifactException(exitCode, new IOException("boom"));
+    EvaluationResult<SkyValue> evalResult =
+        EvaluationResult.<SkyValue>builder()
+            .addError(key, errorInfo(cause))
+            .setCatastrophe(cause)
+            .build();
+
+    BuildFailedException thrown =
+        assertThrows(
+            BuildFailedException.class,
+            () ->
+                processErrors(
+                    evalResult, /* keepGoing= */ false, /* includeExecutionPhase= */ true));
+
+    assertThat(thrown.isCatastrophic()).isTrue();
+    assertThat(thrown.isErrorAlreadyShown()).isFalse();
+    assertThat(thrown.getDetailedExitCode()).isEqualTo(exitCode);
+    assertThat(bugReporter.bugReports).isEmpty();
+    assertThat(bugReporter.nonFatalBugReports).isEmpty();
+  }
+
+  @Test
+  public void catastrophicSourceArtifactException_keepGoing_reportsExecutionError()
+      throws Exception {
+    ConfiguredTargetKey key = configuredTargetKey("//src_err");
+    DetailedExitCode exitCode =
+        executionExitCode(
+            "error reading file '//src_err:f'", Execution.Code.SOURCE_INPUT_IO_EXCEPTION);
+    SourceArtifactException cause = new SourceArtifactException(exitCode, new IOException("boom"));
+    EvaluationResult<SkyValue> evalResult =
+        EvaluationResult.<SkyValue>builder()
+            .addError(key, errorInfo(cause))
+            .setCatastrophe(cause)
+            .build();
+
+    ErrorProcessingResult result =
+        processErrors(evalResult, /* keepGoing= */ true, /* includeExecutionPhase= */ true);
+
+    assertThat(result.executionDetailedExitCode()).isEqualTo(exitCode);
+    assertThat(result.hasAnalysisError()).isFalse();
+    assertThat(errorMessages()).containsExactly(cause.getMessage());
+    assertThat(bugReporter.bugReports).isEmpty();
+    assertThat(bugReporter.nonFatalBugReports).isEmpty();
   }
 
   @Test

@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.analysis.producers;
 
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
@@ -62,11 +63,12 @@ public final class TransitionApplier
   // -------------------- Internal State --------------------
   private boolean appliesExecTransition;
   private StarlarkBuildSettingsDetailsValue buildSettingsDetailsValue;
+  private StarlarkBuildSettingsDetailsValue sourceFlagDetails;
 
   /**
-   * @param fromConfigurationFlagDetails the details of {@code fromConfiguration}'s Starlark flags
-   *     or {@link StarlarkBuildSettingsDetailsValue#EMPTY}, see {@link
-   *     BuildConfigurationKeyProducer}
+   * @param fromConfigurationFlagDetails the details of {@code fromConfiguration}'s Starlark flags,
+   *     or {@link StarlarkBuildSettingsDetailsValue#EMPTY} if they aren't at hand, in which case
+   *     they are looked up
    */
   TransitionApplier(
       Label label,
@@ -128,6 +130,21 @@ public final class TransitionApplier
 
   private StateMachine handleStarlarkTransition(Tasks tasks) throws InterruptedException {
     CoreOptions coreOptions = fromConfiguration.getOptions().get(CoreOptions.class);
+    // Resetting flags with scope = "platform" requires the scopes of all flags of
+    // fromConfiguration.
+    ImmutableMap<Label, Object> fromStarlarkOptions =
+        fromConfiguration.getOptions().getStarlarkOptions();
+    if (fromConfigurationFlagDetails.covers(fromStarlarkOptions)) {
+      sourceFlagDetails = fromConfigurationFlagDetails;
+    } else {
+      // Same key as in BuildConfigurationFunction, so the node is shared.
+      tasks.lookUp(
+          StarlarkBuildSettingsDetailsValue.keyForStarlarkOptions(
+              fromStarlarkOptions, coreOptions.getHostFlagAliases()),
+          TransitionException.class,
+          this::acceptSourceFlagDetails);
+    }
+
     ImmutableSet<Label> starlarkBuildSettings =
         transitionCache.getAllStarlarkBuildSettings(
             transition, coreOptions.getCommandLineFlagAliasesMap());
@@ -136,14 +153,14 @@ public final class TransitionApplier
     if (starlarkBuildSettings.isEmpty() && hostFlags.isEmpty()) {
       // Quick escape if transition doesn't use any Starlark build settings or host flags.
       buildSettingsDetailsValue = StarlarkBuildSettingsDetailsValue.EMPTY;
-      return applyStarlarkTransition(tasks);
+      return this::applyStarlarkTransition;
     }
     // Skip the Skyframe dep if fromConfiguration already covers these settings and host flags.
     // Require empty aliasToActual so unrelated aliases don't affect unaliasing.
     if (fromConfigurationFlagDetails.aliasToActual().isEmpty()
         && fromConfigurationFlagDetails.covers(starlarkBuildSettings, hostFlags)) {
       buildSettingsDetailsValue = fromConfigurationFlagDetails;
-      return applyStarlarkTransition(tasks);
+      return this::applyStarlarkTransition;
     }
     tasks.lookUp(
         StarlarkBuildSettingsDetailsValue.key(starlarkBuildSettings, hostFlags),
@@ -165,8 +182,16 @@ public final class TransitionApplier
     throw new IllegalArgumentException("No result received.");
   }
 
+  private void acceptSourceFlagDetails(@Nullable SkyValue value, @Nullable TransitionException e) {
+    if (value != null) {
+      sourceFlagDetails = (StarlarkBuildSettingsDetailsValue) value;
+      return;
+    }
+    sink.acceptTransitionError(e);
+  }
+
   private StateMachine applyStarlarkTransition(Tasks tasks) throws InterruptedException {
-    if (buildSettingsDetailsValue == null) {
+    if (buildSettingsDetailsValue == null || sourceFlagDetails == null) {
       return runAfter; // There was an error.
     }
 
@@ -174,7 +199,11 @@ public final class TransitionApplier
     try {
       transitionedOptions =
           transitionCache.computeIfAbsent(
-              fromConfiguration.getOptions(), transition, buildSettingsDetailsValue, eventHandler);
+              fromConfiguration.getOptions(),
+              transition,
+              buildSettingsDetailsValue,
+              sourceFlagDetails,
+              eventHandler);
     } catch (TransitionException e) {
       sink.acceptTransitionError(e);
       return runAfter;
@@ -185,7 +214,7 @@ public final class TransitionApplier
         this.runAfter,
         transitionedOptions,
         /* forBaseline= */ false,
-        this.fromConfigurationFlagDetails,
+        this.sourceFlagDetails,
         this.label);
   }
 }

@@ -191,21 +191,19 @@ public final class CallUtils {
     }
 
     /**
-     * Returns the {@link StarlarkType} corresponding to the Java type of the index-th type argument
-     * of the given base class extended by, or interface implemented by, a given Java class. Falls
-     * back to {@link Types#ANY} if the type argument is not a {@link Class}.
+     * Returns the {@link StarlarkType} {@link Starlark#getStarlarkTypeFromJavaType corresponding
+     * to} the Java type of the index-th type argument of the given base class extended by, or
+     * interface implemented by, a given Java class.
      *
      * <p>For example, given {@code class MyDict<T> extends Map<String, T>}, {@code
      * starlarkTypeFromJavaGenericTypeArg(MyDict.class, Map.class, 0)} returns {@link Types#STR},
      * while {@code starlarkTypeFromJavaGenericTypeArg(MyDict.class, Map.class, 1)} returns {@link
      * Types#ANY}.
      */
-    // TODO: #27370 - Support non-Class type arguments.
     private static StarlarkType starlarkTypeFromJavaGenericTypeArg(
         Class<?> clazz, Class<?> genericBaseClass, int index) {
       return Starlark.getStarlarkTypeFromJavaType(
-          TypeToken.of(clazz).resolveType(genericBaseClass.getTypeParameters()[index]).getType(),
-          /* objectIsAny= */ true);
+          TypeToken.of(clazz).resolveType(genericBaseClass.getTypeParameters()[index]).getType());
     }
 
     @Override
@@ -268,8 +266,7 @@ public final class CallUtils {
         StarlarkOperator annot = StarlarkAnnotations.getStarlarkOperator(clazz, containsKeyMethod);
         containsKeyArgType =
             annot != null && annot.allowedKeyTypes().length > 0
-                ? MethodDescriptor.starlarkTypeFromAnnotation(
-                    annot.allowedKeyTypes(), /* objectIsAny= */ false)
+                ? MethodDescriptor.starlarkTypeFromAnnotation(annot.allowedKeyTypes())
                 : Types.ANY;
       }
 
@@ -289,15 +286,12 @@ public final class CallUtils {
         StarlarkOperator annot = StarlarkAnnotations.getStarlarkOperator(clazz, getIndexMethod);
         getIndexArgType =
             annot != null && annot.allowedKeyTypes().length > 0
-                ? MethodDescriptor.starlarkTypeFromAnnotation(
-                    annot.allowedKeyTypes(), /* objectIsAny= */ false)
+                ? MethodDescriptor.starlarkTypeFromAnnotation(annot.allowedKeyTypes())
                 : Types.ANY;
         getIndexReturnType =
             annot != null && annot.returnTypes().length > 0
-                ? MethodDescriptor.starlarkTypeFromAnnotation(
-                    annot.returnTypes(), /* objectIsAny= */ true)
-                : Starlark.getStarlarkTypeFromJavaType(
-                    getIndexMethod.getGenericReturnType(), /* objectIsAny= */ true);
+                ? MethodDescriptor.starlarkTypeFromAnnotation(annot.returnTypes())
+                : Starlark.getStarlarkTypeFromJavaType(getIndexMethod.getGenericReturnType());
       }
 
       if (containsKeyMethod == null && getIndexMethod == null) {

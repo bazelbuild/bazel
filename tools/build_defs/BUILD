@@ -20,7 +20,6 @@ filegroup(
         "//tools/build_defs/build_info/templates:embedded_tools",
         "//tools/build_defs/cc:srcs",
         "//tools/build_defs/cc/whitelists/parse_headers_and_layering_check:srcs",
-        "//tools/build_defs/hash:embedded_tools",
         "//tools/build_defs/repo:embedded_tools",
     ],
     visibility = ["//tools:__pkg__"],
@@ -31,7 +30,6 @@ filegroup(
     srcs = [
         "//tools/build_defs/build_info:bzl_srcs",
         "//tools/build_defs/cc:action_names.bzl",
-        "//tools/build_defs/hash:hash.bzl",
         "//tools/build_defs/repo:bzl_srcs",
     ],
     visibility = ["//tools:__pkg__"],

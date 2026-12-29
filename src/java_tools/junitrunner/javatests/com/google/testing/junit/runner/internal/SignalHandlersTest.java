@@ -17,8 +17,6 @@ package com.google.testing.junit.runner.internal;
 import static com.google.common.truth.Truth.assertWithMessage;
 
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 import org.mockito.Mockito;
 import sun.misc.Signal;
 import sun.misc.SignalHandler;
@@ -26,7 +24,6 @@ import sun.misc.SignalHandler;
 /**
  * Tests for SignalHandlers.
  */
-@RunWith(JUnit4.class)
 public class SignalHandlersTest {
 
   private static final Signal TERM_SIGNAL = new Signal("TERM");
