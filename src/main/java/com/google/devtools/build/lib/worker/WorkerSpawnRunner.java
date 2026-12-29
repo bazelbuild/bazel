@@ -20,7 +20,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Stopwatch;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -81,7 +80,6 @@ import java.util.concurrent.atomic.AtomicInteger;
  * shards work over all the processes.
  */
 final class WorkerSpawnRunner implements SpawnRunner {
-  private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
   public static final String ERROR_MESSAGE_PREFIX =
       "Worker strategy cannot execute this %s action, ";
@@ -394,6 +392,8 @@ final class WorkerSpawnRunner implements SpawnRunner {
     return createUserExecException(message, Code.PARSE_RESPONSE_FAILURE);
   }
 
+  @SuppressWarnings(
+      "Finally") // We want to return response only if worker successfully returned to the pool
   WorkResponse execInWorker(
       Spawn spawn,
       WorkerKey key,
@@ -403,59 +403,6 @@ final class WorkerSpawnRunner implements SpawnRunner {
       List<String> flagFiles,
       InputMetadataProvider inputFileCache,
       SpawnMetrics.Builder spawnMetrics)
-      throws ExecException, IOException, InterruptedException {
-    try {
-      return execInWorkerOnce(
-          spawn,
-          key,
-          context,
-          inputFiles,
-          outputs,
-          flagFiles,
-          inputFileCache,
-          spawnMetrics,
-          /* mayReplaceWorker= */ true);
-    } catch (ReusedSandboxPrepareException e) {
-      // The worker was invalidated. Retry once: another worker can fail the same way for a reason
-      // unrelated to its sandbox, and every retry would kill a warm worker.
-      if (Thread.interrupted()) {
-        throw new InterruptedException();
-      }
-      return execInWorkerOnce(
-          spawn,
-          key,
-          context,
-          inputFiles,
-          outputs,
-          flagFiles,
-          inputFileCache,
-          spawnMetrics,
-          /* mayReplaceWorker= */ false);
-    }
-  }
-
-  /**
-   * Thrown when the sandbox of a sandboxed worker that served earlier requests can't be prepared
-   * for the next one. The request can then run in another worker.
-   */
-  private static final class ReusedSandboxPrepareException extends UserExecException {
-    ReusedSandboxPrepareException(FailureDetail failureDetail) {
-      super(failureDetail);
-    }
-  }
-
-  @SuppressWarnings(
-      "Finally") // We want to return response only if worker successfully returned to the pool
-  private WorkResponse execInWorkerOnce(
-      Spawn spawn,
-      WorkerKey key,
-      SpawnExecutionContext context,
-      SandboxInputs inputFiles,
-      SandboxOutputs outputs,
-      List<String> flagFiles,
-      InputMetadataProvider inputFileCache,
-      SpawnMetrics.Builder spawnMetrics,
-      boolean mayReplaceWorker)
       throws ExecException, IOException, InterruptedException {
     WorkerOwner workerOwner = null;
     WorkResponse response;
@@ -499,16 +446,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
       spawnMetrics.setQueueTime(queueStopwatch.elapsed());
       response =
           executeRequest(
-              spawn,
-              context,
-              inputFiles,
-              outputs,
-              workerOwner,
-              key,
-              request,
-              spawnMetrics,
-              handle,
-              mayReplaceWorker);
+              spawn, context, inputFiles, outputs, workerOwner, key, request, spawnMetrics, handle);
 
       if (response == null) {
         throw createEmptyResponseException(workerOwner.getWorker().getLogFile());
@@ -567,11 +505,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
           } else {
             handle.invalidateAndClose(e);
           }
-          // Invalidating the worker usually kills it, but a replaced worker must not take the lock:
-          // the other dynamic execution branch can still win while the request is retried.
-          if (!hasOutputFileLock
-              && !(e instanceof ReusedSandboxPrepareException)
-              && worker.getExitValue().isPresent()) {
+          if (!hasOutputFileLock && worker.getExitValue().isPresent()) {
             // If the worker has died, we take the lock to a) fail earlier and b) have a chance
             // to let the other dynamic execution branch take over if the error can be ignored.
             context.lockOutputFiles(worker.getExitValue().get(), e.getMessage(), null);
@@ -613,22 +547,40 @@ final class WorkerSpawnRunner implements SpawnRunner {
       WorkerKey key,
       WorkRequest request,
       SpawnMetrics.Builder spawnMetrics,
-      ResourceHandle handle,
-      boolean mayReplaceWorker)
+      ResourceHandle handle)
       throws ExecException, InterruptedException {
     WorkResponse response;
     context.report(SpawnExecutingEvent.create(key.getWorkerTypeName()));
     Worker worker = workerOwner.getWorker();
 
-    try (SilentCloseable c =
-        Profiler.instance()
-            .profile(
-                ProfilerTask.WORKER_SETUP,
-                String.format("Worker #%d preparing execution", worker.getWorkerId()))) {
+    try {
       // We consider `prepareExecution` to be also part of setup.
       Stopwatch prepareExecutionStopwatch = Stopwatch.createStarted();
-      worker.prepareExecution(
-          inputFiles, outputs, key.getWorkerFilesWithDigests().keySet(), context.getClientEnv());
+      try {
+        prepareExecution(worker, inputFiles, outputs, key, context);
+      } catch (StaleSandboxException e) {
+        if (!worker.hasPreparedExecution()) {
+          // The files aren't from a request to this worker, so a new one could fail as well.
+          throw e;
+        }
+        if (Thread.interrupted()) {
+          throw new InterruptedException();
+        }
+        // On Windows, a worker can keep files of an earlier request open, such as the jrt-fs.jar of
+        // a JDK that this request doesn't use, and they can't be deleted while it runs. They must
+        // not stay in the sandbox either, as they aren't inputs of this request. So end the worker
+        // and use a new one, which gets a sandbox of its own. An idle worker wouldn't do, as it can
+        // have the same files open.
+        try {
+          worker = handle.replaceWorker(e);
+          workerOwner.setWorker(worker);
+          worker.setReporter(workerOptions.getWorkerVerbose() ? reporter : null);
+          prepareExecution(worker, inputFiles, outputs, key, context);
+        } catch (IOException replacementFailure) {
+          replacementFailure.addSuppressed(e);
+          throw replacementFailure;
+        }
+      }
       worker.markExecutionPrepared();
       initializeMetrics(key, worker);
       spawnMetrics.addSetupTime(prepareExecutionStopwatch.elapsed());
@@ -641,17 +593,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
               .exception(e)
               .build()
               .toString();
-      UserExecException failure = createUserExecException(message, Code.PREPARE_FAILURE);
-      // On Windows, a worker can keep files of an earlier request open, such as the jrt-fs.jar of
-      // a JDK that this request doesn't use, and they can't be deleted while it runs. Replace the
-      // worker instead of failing the action. A new worker gets a sandbox of its own.
-      if (mayReplaceWorker && worker.isSandboxed() && worker.hasPreparedExecution()) {
-        logger.atInfo().withCause(e).log(
-            "Replacing %s worker %d, whose sandbox couldn't be prepared",
-            key.getMnemonic(), worker.getWorkerId());
-        throw new ReusedSandboxPrepareException(failure.getFailureDetail());
-      }
-      throw failure;
+      throw createUserExecException(message, Code.PREPARE_FAILURE);
     }
 
     Stopwatch executionStopwatch = Stopwatch.createStarted();
@@ -706,6 +648,23 @@ final class WorkerSpawnRunner implements SpawnRunner {
     spawnMetrics.setExecutionWallTime(executionStopwatch.elapsed());
 
     return response;
+  }
+
+  private static void prepareExecution(
+      Worker worker,
+      SandboxInputs inputFiles,
+      SandboxOutputs outputs,
+      WorkerKey key,
+      SpawnExecutionContext context)
+      throws IOException, InterruptedException, UserExecException {
+    try (SilentCloseable c =
+        Profiler.instance()
+            .profile(
+                ProfilerTask.WORKER_SETUP,
+                String.format("Worker #%d preparing execution", worker.getWorkerId()))) {
+      worker.prepareExecution(
+          inputFiles, outputs, key.getWorkerFilesWithDigests().keySet(), context.getClientEnv());
+    }
   }
 
   private void initializeMetrics(WorkerKey workerKey, Worker worker) {
