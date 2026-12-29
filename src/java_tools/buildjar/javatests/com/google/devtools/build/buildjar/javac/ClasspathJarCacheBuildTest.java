@@ -458,6 +458,19 @@ public class ClasspathJarCacheBuildTest {
   }
 
   @Test
+  public void makesRoomForACompilationWithoutDigests() throws Exception {
+    ClasspathJarCache cache = ClasspathJarCache.INSTANCE;
+    assumeTrue(cache != null);
+    String source = "package t; public class T {}";
+    assertThat(build(source, digests(lib1, lib2, lib3, processor)).exitCode()).isEqualTo(0);
+    assertThat(cache.size()).isEqualTo(3);
+
+    // javac opens the 3 jars itself, so the cache closes its own.
+    assertThat(build(source, ImmutableMap.of()).exitCode()).isEqualTo(0);
+    assertThat(cache.size()).isEqualTo(0);
+  }
+
+  @Test
   public void failsTheSame() throws Exception {
     // lib1's Dup comes first on the class path, and has no two().
     String source =

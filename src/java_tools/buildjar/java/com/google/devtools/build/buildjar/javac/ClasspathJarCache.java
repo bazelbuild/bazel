@@ -172,6 +172,12 @@ final class ClasspathJarCache {
    */
   private long weight;
 
+  /**
+   * The jars that the compilations in progress open themselves, which the limit of entries makes
+   * room for. Guarded by this.
+   */
+  private int reservedFiles;
+
   /** The entries that no session uses, least recently used first. Guarded by this. */
   private final LinkedHashSet<Entry> unused = new LinkedHashSet<>();
 
@@ -221,6 +227,12 @@ final class ClasspathJarCache {
    */
   final class CompilationFSInfo extends CacheFSInfo {
     private final ImmutableMap<String, ByteString> digests;
+
+    /**
+     * The jars that the compilation opened itself, which javac keeps open until its file manager
+     * closes, see {@link #makeRoom}. Guarded by the cache.
+     */
+    private final Set<Path> ownJars = new HashSet<>();
 
     /**
      * While javac sets up the class path, the jars on it if they are distinct files without
@@ -321,7 +333,7 @@ final class ClasspathJarCache {
       Session session = tryOpen(fileManager, classPath, otherLocations, multiRelease);
       if (session == null) {
         // javac opens the jars itself, so make room for them by closing unused ones.
-        makeRoom(classPath.size());
+        makeRoom(classPath);
       }
       return session;
     }
@@ -422,9 +434,17 @@ final class ClasspathJarCache {
       return false;
     }
 
-    /** Closes unused jars so that javac can open the given number of jars itself. */
-    void makeRoom(int jars) {
-      ClasspathJarCache.this.makeRoom(jars);
+    /**
+     * Closes unused jars so that javac can open the given jars itself, and keeps room for them, and
+     * for those it opened before, until {@link #releaseRoom}.
+     */
+    void makeRoom(Collection<? extends Path> jars) {
+      reserve(this, jars);
+    }
+
+    /** Releases the room that the compilation made, once javac closed the jars it opened. */
+    void releaseRoom() {
+      release(this);
     }
 
     @Nullable
@@ -543,23 +563,28 @@ final class ClasspathJarCache {
     }
   }
 
-  /** Closes the least recently used entries that no session uses, while there are too many. */
-  private void evictUnused() {
-    evictUnused(0);
+  /** Adds jars that a compilation opens itself to its room, and closes unused entries for them. */
+  private synchronized void reserve(
+      CompilationFSInfo compilation, Collection<? extends Path> jars) {
+    int before = compilation.ownJars.size();
+    compilation.ownJars.addAll(jars);
+    reservedFiles += compilation.ownJars.size() - before;
+    evictUnused();
   }
 
-  /** Closes unused entries so that the given number of other open jars stay within the limit. */
-  private synchronized void makeRoom(int files) {
-    evictUnused(files);
+  private synchronized void release(CompilationFSInfo compilation) {
+    reservedFiles -= compilation.ownJars.size();
+    compilation.ownJars.clear();
   }
 
   /**
    * Closes the least recently used entries that no session uses, while there are too many with the
-   * given number of other open jars, or the estimated heap is too much. Guarded by this.
+   * jars that compilations open themselves, or the estimated heap is too much. Guarded by this.
    */
-  private void evictUnused(int files) {
+  private void evictUnused() {
     Iterator<Entry> iterator = unused.iterator();
-    while ((entries.size() + files > maxEntries || weight > maxWeight) && iterator.hasNext()) {
+    while ((entries.size() + reservedFiles > maxEntries || weight > maxWeight)
+        && iterator.hasNext()) {
       Entry entry = iterator.next();
       iterator.remove();
       entry.retired = true;

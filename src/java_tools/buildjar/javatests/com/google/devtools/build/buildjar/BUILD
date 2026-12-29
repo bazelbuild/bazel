@@ -124,6 +124,8 @@ java_test(
         "jdk.compiler/com.sun.tools.javac.file",
         "jdk.compiler/com.sun.tools.javac.parser",
     ],
+    # As many open jars as the tests' class path has.
+    jvm_flags = ["-Dcom.google.devtools.build.buildjar.javac.classpath_jar_cache_max_entries=3"],
     test_class = "com.google.devtools.build.buildjar.javac.ClasspathJarCacheBuildTest",
     deps = [
         "//src/java_tools/buildjar/java/com/google/devtools/build/buildjar",

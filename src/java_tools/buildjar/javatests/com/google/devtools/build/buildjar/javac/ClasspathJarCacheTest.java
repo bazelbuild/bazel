@@ -741,6 +741,80 @@ public class ClasspathJarCacheTest {
       // javac opens 3 jars itself, starting with module resolution, before any lookup.
       assertThat(cache.size()).isEqualTo(1);
     }
+
+    // The room lasts until the compilation ends.
+    open(cache, jars, RELEASE).close();
+    assertThat(cache.size()).isEqualTo(3);
+  }
+
+  /**
+   * Returns JavaBuilder's file manager for a compilation that reads its class path itself, as it
+   * has no digests, after its first lookup.
+   */
+  private BlazeJavacMain.ClassloaderMaskingFileManager fallback(
+      ClasspathJarCache cache, List<Path> classPath, String className) throws IOException {
+    Context context = new Context();
+    cache.preRegister(context, ImmutableMap.of());
+    BlazeJavacMain.ClassloaderMaskingFileManager fileManager = maskingFileManager(context);
+    closeables.add(fileManager);
+    fileManager.setLocationFromPaths(StandardLocation.CLASS_PATH, classPath);
+    assertThat(fileManager.getJavaFileForInput(StandardLocation.CLASS_PATH, className, Kind.CLASS))
+        .isNotNull();
+    return fileManager;
+  }
+
+  @Test
+  public void keepsRoomForTheJarsOfConcurrentFallbacks() throws Exception {
+    ImmutableList<Path> jars = jars();
+    Path d = jar("d.jar", entries("d/D.class", "d"));
+    Path e = jar("e.jar", entries("e/E.class", "e"));
+    ImmutableList<Path> fourJars = ImmutableList.<Path>builder().addAll(jars).add(d).build();
+    ClasspathJarCache cache = new ClasspathJarCache(4);
+    open(cache, jars, RELEASE).close();
+
+    BlazeJavacMain.ClassloaderMaskingFileManager first =
+        fallback(cache, ImmutableList.of(d, e), "d.D");
+    BlazeJavacMain.ClassloaderMaskingFileManager second =
+        fallback(cache, ImmutableList.of(e), "e.E");
+    assertThat(cache.size()).isEqualTo(1);
+
+    // Refilling the cache leaves room for both compilations.
+    open(cache, fourJars, RELEASE).close();
+    assertThat(cache.size()).isEqualTo(1);
+
+    // Each one releases only its own room when it ends, also when it closes twice.
+    first.close();
+    first.close();
+    open(cache, fourJars, RELEASE).close();
+    assertThat(cache.size()).isEqualTo(3);
+    second.close();
+    open(cache, fourJars, RELEASE).close();
+    assertThat(cache.size()).isEqualTo(4);
+  }
+
+  @Test
+  public void keepsRoomForEveryJarThatACompilationOpensItself() throws Exception {
+    ImmutableList<Path> jars = jars();
+    Path d = jar("d.jar", entries("d/D.class", "d"));
+    Path e = jar("e.jar", entries("e/E.class", "e"));
+    ClasspathJarCache cache = new ClasspathJarCache(4);
+    open(cache, jars, RELEASE).close();
+
+    BlazeJavacMain.ClassloaderMaskingFileManager fileManager =
+        fallback(cache, ImmutableList.of(d), "d.D");
+    assertThat(cache.size()).isEqualTo(3);
+
+    // Like a plugin that changes the class path, while javac keeps d.jar open.
+    fileManager.setLocationFromPaths(StandardLocation.CLASS_PATH, ImmutableList.of(e));
+    assertThat(fileManager.getJavaFileForInput(StandardLocation.CLASS_PATH, "e.E", Kind.CLASS))
+        .isNotNull();
+    assertThat(cache.size()).isEqualTo(2);
+
+    // The same jars again don't need more room.
+    fileManager.setLocationFromPaths(StandardLocation.CLASS_PATH, ImmutableList.of(d, e));
+    assertThat(fileManager.getJavaFileForInput(StandardLocation.CLASS_PATH, "d.D", Kind.CLASS))
+        .isNotNull();
+    assertThat(cache.size()).isEqualTo(2);
   }
 
   @Test

@@ -124,8 +124,11 @@ public class BlazeJavacMain {
     Context context = new Context();
     BlazeJavacStatistics.preRegister(context);
     ImmutableMap<String, ByteString> digests = inputDigests(arguments);
-    if (digests != null && ClasspathJarCache.INSTANCE != null) {
-      ClasspathJarCache.INSTANCE.preRegister(context, digests);
+    if (ClasspathJarCache.INSTANCE != null) {
+      // Also without digests, where it reuses nothing, so that the jars javac opens itself count
+      // toward the cache's limit.
+      ClasspathJarCache.INSTANCE.preRegister(
+          context, digests != null ? digests : ImmutableMap.of());
     } else {
       CacheFSInfo.preRegister(context);
     }
@@ -658,32 +661,32 @@ public class BlazeJavacMain {
     private void locationsChanged() {
       resetClassPathSession();
       if (classPathCache != null && hasLocation(StandardLocation.MODULE_PATH)) {
-        classPathCache.makeRoom(locationSize(StandardLocation.CLASS_PATH) + modulePathFiles());
+        List<Path> jars = new ArrayList<>();
+        Collection<? extends Path> classPath = getLocationAsPaths(StandardLocation.CLASS_PATH);
+        if (classPath != null) {
+          jars.addAll(classPath);
+        }
+        jars.addAll(modulePathFiles());
+        classPathCache.makeRoom(jars);
       }
-    }
-
-    private int locationSize(Location location) {
-      Collection<? extends Path> paths =
-          hasLocation(location) ? getLocationAsPaths(location) : null;
-      return paths == null ? 0 : paths.size();
     }
 
     /**
      * Returns the files that javac can open for the module path: its jars, and those in its
      * directories.
      */
-    private int modulePathFiles() {
-      int files = 0;
+    private List<Path> modulePathFiles() {
+      List<Path> files = new ArrayList<>();
       for (Path path : getLocationAsPaths(StandardLocation.MODULE_PATH)) {
         if (Files.isDirectory(path)) {
           try (Stream<Path> children = Files.list(path)) {
-            files += (int) children.count();
+            children.forEach(files::add);
           } catch (IOException e) {
             // javac reports it.
-            files++;
+            files.add(path);
           }
         } else {
-          files++;
+          files.add(path);
         }
       }
       return files;
@@ -705,7 +708,14 @@ public class BlazeJavacMain {
           systemImage = null;
         }
       }
-      super.close();
+      try {
+        super.close();
+      } finally {
+        if (classPathCache != null) {
+          // The jars that javac opened itself are closed now.
+          classPathCache.releaseRoom();
+        }
+      }
     }
 
     /**
