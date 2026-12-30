@@ -16,11 +16,15 @@ package com.google.devtools.build.lib.packages.producers;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.packages.BuildFileName;
 import com.google.devtools.build.lib.packages.Globber.Operation;
 import com.google.devtools.build.lib.packages.producers.GlobComputationProducer.GlobDetail;
+import com.google.devtools.build.lib.skyframe.DirectoryListingValue;
 import com.google.devtools.build.lib.skyframe.PackageLookupValue;
 import com.google.devtools.build.lib.util.Pair;
+import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.RootedPath;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.state.StateMachine;
 import java.util.Set;
@@ -38,6 +42,12 @@ import javax.annotation.Nullable;
  * <p>Checks whether {@link #direntPath} is a qualified glob matching result, and add to result if
  * so. Before creating the next {@link FragmentProducer} also checks whether (1) there are pattern
  * fragment(s) left to match and (2) subpackage crossing exists .
+ *
+ * <p>In an external repository, when the next pattern fragment lists {@link #direntPath} anyway,
+ * that listing is looked up first. If it has no entry that could be a BUILD file, the directory
+ * cannot be a package and the {@link PackageLookupValue} is skipped. This avoids a {@link
+ * PackageLookupValue} and two nonexistent BUILD file {@code FileValue}s (plus their {@code
+ * FileStateValue}s) in the Skyframe graph for every directory a recursive glob descends into.
  */
 final class DirectoryDirentProducer implements StateMachine, Consumer<SkyValue> {
 
@@ -49,7 +59,19 @@ final class DirectoryDirentProducer implements StateMachine, Consumer<SkyValue> 
 
   private final int fragmentIndex;
 
+  /**
+   * The BUILD file names {@link com.google.devtools.build.lib.skyframe.PackageLookupFunction} may
+   * look for inside a package directory. Names are compared ignoring case so that a
+   * case-insensitive filesystem, on which a {@code build} entry answers a lookup of {@code BUILD},
+   * still falls back to the {@link PackageLookupValue}.
+   */
+  private static final ImmutableList<String> BUILD_FILE_NAMES =
+      ImmutableList.of(
+          BuildFileName.BUILD.getFilenameFragment().getPathString(),
+          BuildFileName.BUILD_DOT_BAZEL.getFilenameFragment().getPathString());
+
   // -------------------- Internal State --------------------
+  private DirectoryListingValue directoryListingValue = null;
   private PackageLookupValue packageLookupValue = null;
   @Nullable private final Set<Pair<PathFragment, Integer>> visitedGlobSubTasks;
 
@@ -80,16 +102,63 @@ final class DirectoryDirentProducer implements StateMachine, Consumer<SkyValue> 
       return DONE;
     }
 
+    if (nextFragmentListsDirent()) {
+      tasks.lookUp(
+          DirectoryListingValue.key(RootedPath.toRootedPath(globDetail.packageRoot(), direntPath)),
+          (Consumer<SkyValue>) this);
+      return this::checkBuildFileDirent;
+    }
+
+    return lookUpPackage(tasks);
+  }
+
+  @Override
+  public void accept(SkyValue skyValue) {
+    if (skyValue instanceof DirectoryListingValue listing) {
+      directoryListingValue = listing;
+    } else {
+      packageLookupValue = (PackageLookupValue) skyValue;
+    }
+  }
+
+  /**
+   * Returns {@code true} if the directory listing of {@link #direntPath} alone can rule out a
+   * subpackage, and the glob lists that directory anyway when it is not a subpackage.
+   *
+   * <p>Only external repositories qualify: they have a single root, which is {@link
+   * GlobDetail#packageRoot()}. In the main repository, {@link PackageLookupValue} also consults
+   * other package path entries and local repository boundaries.
+   */
+  private boolean nextFragmentListsDirent() {
+    if (globDetail.packageIdentifier().getRepository().isMain()) {
+      return false;
+    }
+    int nextFragmentIndex = nextFragmentIndex();
+    if (nextFragmentIndex == globDetail.patternFragments().size()) {
+      return false;
+    }
+    String nextFragment = globDetail.patternFragments().get(nextFragmentIndex);
+    return nextFragment.contains("*") || nextFragment.contains("?");
+  }
+
+  private StateMachine checkBuildFileDirent(Tasks tasks) {
+    Preconditions.checkNotNull(directoryListingValue);
+    for (Dirent dirent : directoryListingValue.getDirents()) {
+      for (String buildFileName : BUILD_FILE_NAMES) {
+        if (buildFileName.equalsIgnoreCase(dirent.getName())) {
+          return lookUpPackage(tasks);
+        }
+      }
+    }
+    return addResultsOrCreateNextFragmentProducer(tasks);
+  }
+
+  private StateMachine lookUpPackage(Tasks tasks) {
     tasks.lookUp(
         PackageLookupValue.key(
             PackageIdentifier.create(globDetail.packageIdentifier().getRepository(), direntPath)),
         (Consumer<SkyValue>) this);
     return this::checkSubpackageExistence;
-  }
-
-  @Override
-  public void accept(SkyValue skyValue) {
-    packageLookupValue = (PackageLookupValue) skyValue;
   }
 
   private StateMachine checkSubpackageExistence(Tasks tasks) {
@@ -116,10 +185,7 @@ final class DirectoryDirentProducer implements StateMachine, Consumer<SkyValue> 
       resultSink.acceptPathFragmentWithPackageFragment(direntPath);
     }
 
-    int nextFragmentIndex =
-        globDetail.patternFragments().get(fragmentIndex).equals("**")
-            ? fragmentIndex
-            : fragmentIndex + 1;
+    int nextFragmentIndex = nextFragmentIndex();
     if (nextFragmentIndex == globDetail.patternFragments().size()) {
       // When the last glob pattern is not double star, we have already processed all pattern
       // fragments, so execution enters this block and immediately returns.
@@ -134,6 +200,12 @@ final class DirectoryDirentProducer implements StateMachine, Consumer<SkyValue> 
               globDetail, direntPath, nextFragmentIndex, visitedGlobSubTasks, resultSink));
     }
     return DONE;
+  }
+
+  private int nextFragmentIndex() {
+    return globDetail.patternFragments().get(fragmentIndex).equals("**")
+        ? fragmentIndex
+        : fragmentIndex + 1;
   }
 
   /** Returns {@code true} if {@code path} can be added as a glob matching result. */

@@ -1733,6 +1733,61 @@ public class PackageFunctionTest extends BuildViewTestCase {
   }
 
   @Test
+  // The test checks direct deps of the PackageValue, so testing in PACKAGE_FROM_PACKAGE_PIECES mode
+  // doesn't make sense.
+  public void testLabelsCrossesSubpackageBoundaries_skipsLookupsForGlobResultDirectories(
+      @TestParameter({"MONOLITHIC_PACKAGE", "PACKAGE_PIECE_FOR_BUILD_FILE"})
+          ComputationMode computationMode)
+      throws Exception {
+    reporter.removeHandler(failFastHandler);
+
+    scratch.file(
+        "pkg/foo/BUILD",
+        """
+        exports_files(glob(["src/**"]))
+
+        exports_files(["src/deep/explicit", "src/sub/blah", "other/blah"])
+        """);
+    scratch.file("pkg/foo/src/deep/globbed");
+    scratch.file("pkg/foo/src/deep/explicit");
+    scratch.file("pkg/foo/src/sub/BUILD");
+    scratch.file("pkg/foo/src/sub/blah");
+    scratch.file("pkg/foo/other/blah");
+    preparePackageLoading(computationMode);
+    invalidatePackages();
+
+    SkyKey skyKey = getSkyKey("pkg/foo");
+    EvaluationResult<PackageoidValue> result =
+        SkyframeExecutorTestUtils.evaluate(
+            getSkyframeExecutor(), skyKey, /* keepGoing= */ false, reporter);
+    assertThatEvaluationResult(result).hasNoError();
+    assertThat(result.get(skyKey).getPackageoid().containsErrors()).isTrue();
+    // The glob does not descend into src/sub, so a label there still gets checked.
+    assertContainsEvent(
+        "Label '//pkg/foo:src/sub/blah' is invalid because 'pkg/foo/src/sub' is a subpackage;"
+            + " perhaps you meant to put the colon here: '//pkg/foo/src/sub:blah'?");
+    assertThat(eventCollector.filtered(EventKind.ERROR)).hasSize(1);
+
+    // The glob found files in src and src/deep, so neither is looked up for the labels below
+    // them, including the one the glob did not match. Directories outside the glob still are.
+    ImmutableSet<SkyKey> packageDeps =
+        ImmutableSet.copyOf(
+            getSkyframeExecutor()
+                .memoizingEvaluator
+                .getInMemoryGraph()
+                .getIfPresent(skyKey)
+                .getDirectDeps());
+    assertThat(packageDeps)
+        .containsNoneOf(
+            PackageLookupValue.key(PackageIdentifier.createInMainRepo("pkg/foo/src")),
+            PackageLookupValue.key(PackageIdentifier.createInMainRepo("pkg/foo/src/deep")));
+    assertThat(packageDeps)
+        .containsAtLeast(
+            PackageLookupValue.key(PackageIdentifier.createInMainRepo("pkg/foo/src/sub")),
+            PackageLookupValue.key(PackageIdentifier.createInMainRepo("pkg/foo/other")));
+  }
+
+  @Test
   public void testSymlinkCycleEncounteredWhileHandlingLabelCrossingSubpackageBoundaries(
       @TestParameter ComputationMode computationMode) throws Exception {
     scratch.file("pkg/BUILD", "exports_files(['sub/blah'])");

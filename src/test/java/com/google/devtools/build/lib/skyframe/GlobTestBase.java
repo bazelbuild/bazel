@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.analysis.util.AnalysisMock;
 import com.google.devtools.build.lib.bazel.repository.RepoDefinitionValue;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.NullEventHandler;
 import com.google.devtools.build.lib.io.FileSymlinkCycleUniquenessFunction;
 import com.google.devtools.build.lib.io.FileSymlinkInfiniteExpansionException;
@@ -177,6 +178,16 @@ public abstract class GlobTestBase {
           }
         });
     skyFunctions.put(
+        SkyFunctions.REPOSITORY_DIRECTORY,
+        new SkyFunction() {
+          @Override
+          public SkyValue compute(SkyKey skyKey, Environment env) {
+            return new RepositoryDirectoryValue.Success(
+                Root.fromPath(externalRepoRoot((RepositoryName) skyKey.argument())),
+                /* excludeFromVendoring= */ false);
+          }
+        });
+    skyFunctions.put(
         RepoDefinitionValue.REPO_DEFINITION,
         new SkyFunction() {
           @Override
@@ -185,6 +196,10 @@ public abstract class GlobTestBase {
           }
         });
     return skyFunctions;
+  }
+
+  protected Path externalRepoRoot(RepositoryName repositoryName) {
+    return fs.getPath("/external_repos").getRelative(repositoryName.getName());
   }
 
   @ForOverride
