@@ -381,9 +381,7 @@ public final class MerkleTreeComputer {
                     ImmutableList.sortedCopyOf(
                         pathMapper.isNoop()
                             ? EXEC_PATH_COMPARATOR
-                            : comparing(
-                                input -> pathMapper.map(input.getExecPath()),
-                                HIERARCHICAL_COMPARATOR),
+                            : comparing(ActionInput::getExecPath, pathMapper::compareMappedPaths),
                         inputFiles.flatten());
                 return build(
                     allInputs,
