@@ -37,6 +37,8 @@ import com.google.devtools.build.lib.causes.Cause;
 import com.google.devtools.build.lib.causes.LoadingFailedCause;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
+import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
+import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
@@ -74,6 +76,16 @@ public class AnalysisFailureEvent implements BuildEvent {
         /* failedAspect= */ null,
         /* isConfigured= */ false,
         rootCauses,
+        failureDetail);
+  }
+
+  public static AnalysisFailureEvent incompatibleTarget(
+      ConfiguredTargetKey failedTarget, FailureDetail failureDetail) {
+    return new AnalysisFailureEvent(
+        failedTarget,
+        /* failedAspect= */ null,
+        /* isConfigured= */ true,
+        NestedSetBuilder.emptySet(Order.STABLE_ORDER),
         failureDetail);
   }
 

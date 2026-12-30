@@ -2093,6 +2093,67 @@ EOF
   expect_not_log 'failure_detail'
 }
 
+function test_failure_detail_of_aborted_incompatible_target() {
+  mkdir -p failing
+  cat > failing/BUILD <<'EOF'
+constraint_setting(name = "setting")
+
+constraint_value(name = "value", constraint_setting = ":setting")
+
+filegroup(name = "incompatible", target_compatible_with = [":value"])
+
+filegroup(name = "ok")
+EOF
+
+  # With --nobuild and --explain, Bazel doesn't merge analysis and execution.
+  for option in --build --nobuild --explain=explain.log; do
+    for keep_going in --keep_going --nokeep_going; do
+      rm -f bep.txt
+      bazel build "$option" "$keep_going" --build_event_text_file=bep.txt \
+        //failing:incompatible //failing:ok >& "$TEST_log" \
+        && fail "build succeeded"
+
+      log_failure_detail_of_aborted 'label: "//failing:incompatible"'
+      expect_log_once 'failure_detail'
+      expect_log 'message: "Target //failing:incompatible is incompatible'
+      expect_log 'code: INCOMPATIBLE_TARGET_REQUESTED'
+      expect_log 'subject: "//failing:incompatible"'
+    done
+  done
+}
+
+function test_failure_detail_of_aborted_incompatible_targets() {
+  mkdir -p failing
+  cat > failing/BUILD <<'EOF'
+constraint_setting(name = "setting")
+
+constraint_value(name = "value", constraint_setting = ":setting")
+
+[filegroup(
+    name = name,
+    target_compatible_with = [":value"],
+) for name in ["one", "two"]]
+EOF
+
+  bazel build --nobuild --keep_going --build_event_text_file=bep.txt \
+    //failing:one //failing:two >& "$TEST_log" && fail "build succeeded"
+  assert_equals 2 "$(grep -c 'reason: ANALYSIS_FAILURE' bep.txt)"
+  local name
+  for name in one two; do
+    log_failure_detail_of_aborted "label: \"//failing:$name\""
+    expect_log_once 'code: INCOMPATIBLE_TARGET_REQUESTED'
+    expect_log_once "subject: \"//failing:$name\""
+  done
+
+  # Bazel stops at the first error.
+  bazel build --nobuild --nokeep_going --build_event_text_file=bep.txt \
+    //failing:one //failing:two >& "$TEST_log" && fail "build succeeded"
+  assert_equals 1 "$(grep -c 'reason: ANALYSIS_FAILURE' bep.txt)"
+  assert_equals 1 "$(grep -c 'reason: INCOMPLETE' bep.txt)"
+  log_failure_detail_of_aborted 'label: "//failing:'
+  expect_log_once 'code: INCOMPATIBLE_TARGET_REQUESTED'
+}
+
 function test_failure_detail_of_aborted_aspect() {
   mkdir -p failing
   cat > failing/defs.bzl <<'EOF'

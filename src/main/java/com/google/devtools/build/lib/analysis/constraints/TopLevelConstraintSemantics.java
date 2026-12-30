@@ -22,6 +22,7 @@ import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Multimap;
+import com.google.devtools.build.lib.analysis.AnalysisFailureEvent;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.IncompatiblePlatformProvider;
 import com.google.devtools.build.lib.analysis.TransitiveInfoCollection;
@@ -42,6 +43,7 @@ import com.google.devtools.build.lib.server.FailureDetails.Analysis;
 import com.google.devtools.build.lib.server.FailureDetails.Analysis.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.AbstractSaneAnalysisException;
+import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.PackageValue;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -130,10 +132,11 @@ public class TopLevelConstraintSemantics {
         throw getExceptionForExplicitlyRequestedIncompatibleTarget(
             configuredTarget, incompatibleCheckResult.underlyingTarget());
       }
-      eventHandler.handle(
-          Event.warn(
-              getIncompatibleMessage(
-                  configuredTarget, incompatibleCheckResult.underlyingTarget())));
+      FailureDetail failureDetail =
+          getIncompatibleFailureDetail(
+              configuredTarget, incompatibleCheckResult.underlyingTarget());
+      eventHandler.handle(Event.warn(failureDetail.getMessage()));
+      postIncompatibleTarget(eventHandler, configuredTarget, failureDetail);
       return PlatformCompatibility.INCOMPATIBLE_EXPLICIT;
     }
     // We can safely skip this target if it wasn't explicitly requested or we've been instructed
@@ -141,16 +144,29 @@ public class TopLevelConstraintSemantics {
     return PlatformCompatibility.INCOMPATIBLE_IMPLICIT;
   }
 
+  private static void postIncompatibleTarget(
+      ExtendedEventHandler eventHandler,
+      ConfiguredTarget configuredTarget,
+      FailureDetail failureDetail) {
+    eventHandler.post(
+        AnalysisFailureEvent.incompatibleTarget(
+            (ConfiguredTargetKey) configuredTarget.getLookupKey(), failureDetail));
+  }
+
   private static TargetCompatibilityCheckException
       getExceptionForExplicitlyRequestedIncompatibleTarget(
           ConfiguredTarget configuredTarget, ConfiguredTarget underlyingTarget) {
-    String targetIncompatibleMessage = getIncompatibleMessage(configuredTarget, underlyingTarget);
-    return new TargetCompatibilityCheckException(
-        targetIncompatibleMessage,
-        FailureDetail.newBuilder()
-            .setMessage(targetIncompatibleMessage)
-            .setAnalysis(Analysis.newBuilder().setCode(Code.INCOMPATIBLE_TARGET_REQUESTED))
-            .build());
+    FailureDetail failureDetail = getIncompatibleFailureDetail(configuredTarget, underlyingTarget);
+    return new TargetCompatibilityCheckException(failureDetail.getMessage(), failureDetail);
+  }
+
+  private static FailureDetail getIncompatibleFailureDetail(
+      ConfiguredTarget configuredTarget, ConfiguredTarget underlyingTarget) {
+    return FailureDetail.newBuilder()
+        .setMessage(getIncompatibleMessage(configuredTarget, underlyingTarget))
+        .setSubject(configuredTarget.getOriginalLabel().toString())
+        .setAnalysis(Analysis.newBuilder().setCode(Code.INCOMPATIBLE_TARGET_REQUESTED))
+        .build();
   }
 
   private static String getIncompatibleMessage(
@@ -245,23 +261,25 @@ public class TopLevelConstraintSemantics {
     ImmutableSet.Builder<ConfiguredTarget> incompatibleTargets = ImmutableSet.builder();
     ImmutableSet.Builder<ConfiguredTarget> incompatibleButRequestedTargets = ImmutableSet.builder();
 
-    try {
-      for (ConfiguredTarget target : topLevelTargets) {
-        PlatformCompatibility platformCompatibility =
+    for (ConfiguredTarget target : topLevelTargets) {
+      PlatformCompatibility platformCompatibility;
+      try {
+        platformCompatibility =
             compatibilityWithPlatformRestrictions(
                 target,
                 eventHandler,
                 /* eagerlyThrowError= */ !keepGoing,
                 explicitTargetPatterns.contains(target.getOriginalLabel()),
                 skipIncompatibleExplicitTargets);
-        if (PlatformCompatibility.INCOMPATIBLE_EXPLICIT.equals(platformCompatibility)) {
-          incompatibleButRequestedTargets.add(target);
-        } else if (PlatformCompatibility.INCOMPATIBLE_IMPLICIT.equals(platformCompatibility)) {
-          incompatibleTargets.add(target);
-        }
+      } catch (TargetCompatibilityCheckException e) {
+        postIncompatibleTarget(eventHandler, target, e.getFailureDetail());
+        throw new ViewCreationFailedException(e.getFailureDetail(), /* cause= */ e);
       }
-    } catch (TargetCompatibilityCheckException e) {
-      throw new ViewCreationFailedException(e.getFailureDetail(), /*cause=*/ e);
+      if (PlatformCompatibility.INCOMPATIBLE_EXPLICIT.equals(platformCompatibility)) {
+        incompatibleButRequestedTargets.add(target);
+      } else if (PlatformCompatibility.INCOMPATIBLE_IMPLICIT.equals(platformCompatibility)) {
+        incompatibleTargets.add(target);
+      }
     }
 
     return PlatformRestrictionsResult.builder()
