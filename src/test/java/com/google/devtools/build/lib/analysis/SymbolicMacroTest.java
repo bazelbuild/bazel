@@ -1380,6 +1380,48 @@ Label("@@//conditions:default"): None})\
   }
 
   @Test
+  public void selectKeyVisitation() throws Exception {
+    scratch.file(
+        "pkg/foo.bzl",
+        """
+        def _impl(name, visibility, **kwargs):
+            pass
+        my_macro = macro(
+            implementation = _impl,
+            attrs = {
+              "flags": attr.string_list(),
+              "deps": attr.label_list(),
+              "plain": attr.string_list(),
+              "_implicit": attr.string_list(default = []),
+            },
+        )
+        """);
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load(":foo.bzl", "my_macro")
+        my_macro(
+            name = "abc",
+            flags = select({"//Q:cond1": ["-a"], "//conditions:default": []}),
+            deps = select({"//Q:cond2": ["//A:A"], "//conditions:default": []}) + select({
+                "//Q:cond3": [],
+            }),
+            plain = ["//Q:not_a_key"],
+        )
+        """);
+
+    Package pkg = getPackage("pkg");
+    assertPackageNotInError(pkg);
+    MacroInstance macroInstance = getMacroById(pkg, "abc:1");
+    ArrayList<Label> labels = new ArrayList<>();
+    macroInstance.visitExplicitSelectKeys(labels::add);
+    // Keys of every attribute type, but not //conditions:default, values, or non-select labels.
+    assertThat(asStringList(labels))
+        .containsExactly("//Q:cond1", "//Q:cond2", "//Q:cond3")
+        .inOrder();
+  }
+
+  @Test
   public void labelVisitation() throws Exception {
     scratch.file(
         "pkg/foo.bzl",
