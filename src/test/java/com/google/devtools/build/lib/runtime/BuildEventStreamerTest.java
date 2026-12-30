@@ -2079,7 +2079,7 @@ public final class BuildEventStreamerTest extends BuildEventStreamerTestBase {
       Collection<BuildEventId> childrenEvents) {
     BuildResult result = new BuildResult(0);
     result.setDetailedExitCode(detailedExitCode);
-    result.setStopOnFirstFailure(stopOnFailure);
+    result.setStopOnFailure(stopOnFailure);
     if (catastrophe) {
       result.setCatastrophe();
     }

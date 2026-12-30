@@ -1101,3 +1101,16 @@ java_library(
         "//third_party/java/jsr305_annotations",
     ],
 )
+
+java_library(
+    name = "action_failure_limit",
+    srcs = ["ActionFailureLimit.java"],
+    deps = [
+        ":actions",
+        ":artifacts",
+        "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
+        "//src/main/java/com/google/devtools/build/lib/events",
+        "//third_party/java/guava:base",
+        "//third_party/java/guava:collect",
+    ],
+)

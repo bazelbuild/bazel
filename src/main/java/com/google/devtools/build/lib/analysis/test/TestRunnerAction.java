@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.actions.AbstractAction;
 import com.google.devtools.build.lib.actions.ActionEnvironment;
 import com.google.devtools.build.lib.actions.ActionExecutionContext;
 import com.google.devtools.build.lib.actions.ActionExecutionException;
+import com.google.devtools.build.lib.actions.ActionFailureLimit;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
@@ -1306,25 +1307,43 @@ public class TestRunnerAction extends AbstractAction
       }
       testRunnerSpawn.finalizeTest(result, failedAttempts);
 
-      if (!keepGoing && testResult != TestAttemptResult.Result.PASSED) {
-        DetailedExitCode systemFailure = result.primarySystemFailure();
-        if (systemFailure != null) {
-          throw new TestExecException(
-              "Test failed (system error), aborting: "
-                  + systemFailure.getFailureDetail().getMessage(),
-              systemFailure.getFailureDetail());
-        }
-        String errorMessage = "Test failed, aborting";
-        throw new TestExecException(
-            errorMessage,
-            FailureDetail.newBuilder()
-                .setTestAction(
-                    TestAction.newBuilder().setCode(TestAction.Code.NO_KEEP_GOING_TEST_FAILURE))
-                .setMessage(errorMessage)
-                .build());
+      if (testResult == TestAttemptResult.Result.PASSED) {
+        return ActionResult.create(spawnResults);
       }
-      return ActionResult.create(spawnResults);
+
+      if (keepGoing) {
+        // With --test_keep_going, Skyframe doesn't see failed tests as errors. Thus, they have to
+        // be counted here, and the one that reaches the limit has to become an error to stop the
+        // build.
+        ActionFailureLimit failureLimit =
+            testRunnerSpawn.getActionExecutionContext().getContext(ActionFailureLimit.class);
+        if (failureLimit != null && failureLimit.recordFailure(this)) {
+          throw createTestExecException(
+              "Test failed, aborting: too many failed actions",
+              TestAction.Code.ACTION_FAILURE_LIMIT_REACHED);
+        }
+        return ActionResult.create(spawnResults);
+      }
+
+      DetailedExitCode systemFailure = result.primarySystemFailure();
+      if (systemFailure != null) {
+        throw new TestExecException(
+            "Test failed (system error), aborting: "
+                + systemFailure.getFailureDetail().getMessage(),
+            systemFailure.getFailureDetail());
+      }
+      throw createTestExecException(
+          "Test failed, aborting", TestAction.Code.NO_KEEP_GOING_TEST_FAILURE);
     }
+  }
+
+  private static TestExecException createTestExecException(String message, TestAction.Code code) {
+    return new TestExecException(
+        message,
+        FailureDetail.newBuilder()
+            .setTestAction(TestAction.newBuilder().setCode(code))
+            .setMessage(message)
+            .build());
   }
 
   /**

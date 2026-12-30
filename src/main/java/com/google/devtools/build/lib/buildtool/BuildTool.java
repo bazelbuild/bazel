@@ -238,7 +238,7 @@ public class BuildTool {
           PostExecutionDumpException,
           RepositoryMappingResolutionException,
           OptionsParsingException {
-    maybeSetStopOnFirstFailure(request, result);
+    maybeSetStopOnFailure(request, result);
     try (SilentCloseable c = Profiler.instance().profile("validateOptions")) {
       validateOptions(request);
     }
@@ -367,7 +367,7 @@ public class BuildTool {
         env.setCanonicalCommandLineEvent(canonicalCommandLineEvent);
         env.getEventBus().post(canonicalCommandLineEvent);
         env.setUpdatedOptions(optionsParser);
-        maybeSetStopOnFirstFailure(optionsParser, result);
+        maybeSetStopOnFailure(optionsParser, result);
       } else {
         // No PROJECT.scl flag updates. Release the original CanonicalCommandLineEvent for posting.
         env.getEventBus()
@@ -723,6 +723,7 @@ public class BuildTool {
       }
     } finally {
       if (executionTool != null) {
+        maybeSetStopOnActionFailureLimit(executionTool, result);
         executionTool.shutdown();
       }
     }
@@ -805,6 +806,7 @@ public class BuildTool {
       hasCatastrophe = true;
       throw e;
     } finally {
+      maybeSetStopOnActionFailureLimit(executionTool, result);
       if (result.getBuildConfiguration() != null) {
         // We still need to do this even in case of an exception.
         result.setConvenienceSymlinks(
@@ -1061,7 +1063,7 @@ public class BuildTool {
       OptionsParsingResult options,
       @Nullable List<String> targetsForProjectResolution) {
     BuildResult result = new BuildResult(request.getStartTime());
-    maybeSetStopOnFirstFailure(request, result);
+    maybeSetStopOnFailure(request, result);
     Throwable crash = null;
     DetailedExitCode detailedExitCode = null;
     try {
@@ -1340,9 +1342,19 @@ public class BuildTool {
     }
   }
 
-  private static void maybeSetStopOnFirstFailure(
-      OptionsProvider optionsProvider, BuildResult result) {
-    result.setStopOnFirstFailure(shouldStopOnFailure(optionsProvider));
+  private static void maybeSetStopOnFailure(OptionsProvider optionsProvider, BuildResult result) {
+    result.setStopOnFailure(shouldStopOnFailure(optionsProvider));
+  }
+
+  /**
+   * Unlike with {@code --nokeep_going}, whether a {@code --keep_going} build stops early is only
+   * known after execution. If it did, unfinished targets must not be reported as failed.
+   */
+  private static void maybeSetStopOnActionFailureLimit(
+      ExecutionTool executionTool, BuildResult result) {
+    if (executionTool.isKeepGoingLimitReached()) {
+      result.setStopOnFailure(true);
+    }
   }
 
   private static boolean shouldStopOnFailure(OptionsProvider optionsProvider) {

@@ -579,7 +579,9 @@ abstract class AbstractParallelEvaluator {
             }
 
             boolean shouldFailFast =
-                !evaluatorContext.keepGoing(skyKey) || builderException.isCatastrophic();
+                !evaluatorContext.keepGoing(skyKey)
+                    || builderException.isCatastrophic()
+                    || builderException.haltsKeepGoing();
             if (shouldFailFast) {
               // After we commit this error to the graph but before the doMutatingEvaluation call
               // completes with the error there is a race-like opportunity for the error to be used,

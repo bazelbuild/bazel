@@ -30,6 +30,7 @@ import com.google.common.flogger.GoogleLogger;
 import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionCacheChecker;
 import com.google.devtools.build.lib.actions.ActionExecutionStatusReporter;
+import com.google.devtools.build.lib.actions.ActionFailureLimit;
 import com.google.devtools.build.lib.actions.ActionGraph;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher;
 import com.google.devtools.build.lib.actions.ArtifactFactory;
@@ -210,6 +211,12 @@ public class ExecutionTool {
     // TODO(jmmv): This should live in some testing-related Blaze module, not here.
     actionContextRegistryBuilder.restrictTo(TestActionContext.class, options.getTestStrategy());
 
+    if (request.getKeepGoing() && options.getKeepGoingMaxActionFailures() > 0) {
+      actionContextRegistryBuilder.register(
+          ActionFailureLimit.class,
+          new ActionFailureLimit(options.getKeepGoingMaxActionFailures(), env.getReporter()));
+    }
+
     SpawnStrategyRegistry spawnStrategyRegistry = spawnStrategyRegistryBuilder.build();
     actionContextRegistryBuilder.register(SpawnStrategyRegistry.class, spawnStrategyRegistry);
     actionContextRegistryBuilder.register(DynamicStrategyRegistry.class, spawnStrategyRegistry);
@@ -254,6 +261,12 @@ public class ExecutionTool {
 
   TestActionContext getTestActionContext() {
     return actionContextRegistry.getContext(TestActionContext.class);
+  }
+
+  /** Returns whether {@code --keep_going_max_action_failures} stopped the build. */
+  boolean isKeepGoingLimitReached() {
+    ActionFailureLimit limit = actionContextRegistry.getContext(ActionFailureLimit.class);
+    return limit != null && limit.isReached();
   }
 
   SpawnStrategyRegistry getSpawnStrategyRegistry() {

@@ -286,7 +286,7 @@ class BuildResultPrinter {
             .map(AspectKey::getBaseConfiguredTargetKey)
             .collect(toImmutableSet());
     ImmutableSet<ConfiguredTargetKey> failedValidationTargets =
-        result.getStopOnFirstFailure()
+        result.getStopOnFailure()
             ? validationAspects.stream()
                 .filter(aspectRootCauses::containsKey)
                 .map(AspectKey::getBaseConfiguredTargetKey)
@@ -309,7 +309,7 @@ class BuildResultPrinter {
         }
       } else {
         boolean actuallyFailed =
-            !result.getStopOnFirstFailure()
+            !result.getStopOnFailure()
                 || targetRootCauses.containsKey(targetKey)
                 || failedValidationTargets.contains(targetKey);
         if (actuallyFailed) {
@@ -398,7 +398,7 @@ class BuildResultPrinter {
         if (!artifactsToPrint.isEmpty()) {
           essentialBudget--;
         }
-      } else if (!result.getStopOnFirstFailure() || aspectRootCauses.containsKey(aspect)) {
+      } else if (!result.getStopOnFailure() || aspectRootCauses.containsKey(aspect)) {
         failed.add(aspect);
       }
     }

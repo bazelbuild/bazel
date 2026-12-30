@@ -2254,6 +2254,11 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     }
   }
 
+  /** Returns whether {@code --keep_going_max_action_failures} was reached in this invocation. */
+  boolean isKeepGoingLimitReached() {
+    return skyframeActionExecutor.isKeepGoingLimitReached();
+  }
+
   @VisibleForTesting
   public void prepareBuildingForTestingOnly(
       Reporter reporter,

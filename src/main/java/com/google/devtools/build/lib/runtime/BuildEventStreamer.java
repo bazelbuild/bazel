@@ -786,7 +786,7 @@ public class BuildEventStreamer {
   private static boolean isIncomplete(BuildCompleteEvent event) {
     return !event.getResult().getSuccess()
         && !event.getResult().wasCatastrophe()
-        && event.getResult().getStopOnFirstFailure();
+        && event.getResult().getStopOnFailure();
   }
 
   private static boolean isOom(BuildCompleteEvent event) {

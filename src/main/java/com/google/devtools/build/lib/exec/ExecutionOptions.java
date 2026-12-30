@@ -290,6 +290,24 @@ public abstract class ExecutionOptions extends OptionsBase {
   public abstract boolean getTestKeepGoing();
 
   @Option(
+      name = "keep_going_max_action_failures",
+      defaultValue = "0",
+      converter = Converters.NonNegativeIntegerConverter.class,
+      documentationCategory = OptionDocumentationCategory.EXECUTION_STRATEGY,
+      effectTags = {OptionEffectTag.EAGERNESS_TO_EXIT},
+      help =
+          """
+          Stop a `--keep_going` build once this many actions have failed. 0 means no limit.
+          Has no effect without `--keep_going`.
+
+          A test counts as one failure per shard and run, once all of its attempts have failed.
+          Targets that cannot be built because a dependency failed are not counted. This is a
+          threshold rather than an exact cap: actions that fail at the same time may still be
+          reported after it is reached.
+          """)
+  public abstract int getKeepGoingMaxActionFailures();
+
+  @Option(
       name = "flaky_test_attempts",
       allowMultiple = true,
       defaultValue = "default",

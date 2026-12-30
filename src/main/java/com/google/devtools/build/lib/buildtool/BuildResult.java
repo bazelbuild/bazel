@@ -56,7 +56,7 @@ public final class BuildResult {
   private Throwable crash = null;
   private boolean catastrophe = false;
   private boolean interrupted = false;
-  private boolean stopOnFirstFailure;
+  private boolean stopOnFailure;
   @Nullable private DetailedExitCode detailedExitCode;
 
   private BuildConfigurationValue configuration;
@@ -152,17 +152,18 @@ public final class BuildResult {
     return interrupted;
   }
 
-  /** Whether some targets were skipped because of {@code setStopOnFirstFailure}. */
-  public boolean getStopOnFirstFailure() {
-    return stopOnFirstFailure;
+  /** Whether targets that didn't succeed may have been skipped rather than have failed. */
+  public boolean getStopOnFailure() {
+    return stopOnFailure;
   }
 
   /**
-   * Indicates that remaining targets should be skipped once a target breaks/fails. This will be set
-   * when --nokeep_going or --notest_keep_going is set.
+   * Sets whether the build stops on a failure, skipping remaining targets. True if --nokeep_going
+   * or --notest_keep_going is set, or once a --keep_going build has reached
+   * --keep_going_max_action_failures.
    */
-  public void setStopOnFirstFailure(boolean stopOnFirstFailure) {
-    this.stopOnFirstFailure = stopOnFirstFailure;
+  public void setStopOnFailure(boolean stopOnFailure) {
+    this.stopOnFailure = stopOnFailure;
   }
 
   /** Gets the Blaze crash Throwable. Null if Blaze did not crash. */

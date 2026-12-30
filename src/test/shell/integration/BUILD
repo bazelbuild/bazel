@@ -347,6 +347,17 @@ sh_test(
 )
 
 sh_test(
+    name = "keep_going_max_action_failures_test",
+    size = "medium",
+    srcs = ["keep_going_max_action_failures_test.sh"],
+    data = [
+        ":test-deps",
+    ],
+    shard_count = 6,
+    tags = ["no_windows"],
+)
+
+sh_test(
     name = "builtins_injection_test",
     size = "medium",
     srcs = ["builtins_injection_test.sh"],

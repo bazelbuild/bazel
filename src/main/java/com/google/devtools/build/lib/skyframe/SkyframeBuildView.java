@@ -828,7 +828,10 @@ public final class SkyframeBuildView {
         // The exclusive tests whose analysis succeeded i.e. those that can be run.
         ImmutableSet<ConfiguredTarget> exclusiveTestsToRun =
             getExclusiveTests(mainEvaluationResult);
-        boolean continueWithExclusiveTests = !mainEvaluationResult.hasError() || keepGoing;
+        boolean continueWithExclusiveTests =
+            keepGoing
+                ? !skyframeExecutor.isKeepGoingLimitReached()
+                : !mainEvaluationResult.hasError();
         boolean hasExclusiveTestsError = false;
 
         if (continueWithExclusiveTests && !exclusiveTestsToRun.isEmpty()) {
@@ -859,12 +862,20 @@ public final class SkyframeBuildView {
                           /* includeExecutionPhase= */ true)
                       .executionDetailedExitCode());
             }
+            if (skyframeExecutor.isKeepGoingLimitReached()) {
+              break;
+            }
           }
         }
 
         // Coverage report generation should only be requested after all tests have executed.
-        // When --nokeep_going and there's an earlier error, we should skip this and fail fast.
-        if ((!mainEvaluationResult.hasError() && !hasExclusiveTestsError) || keepGoing) {
+        // When --nokeep_going and there's an earlier error, or --keep_going and there were too many
+        // failures, we should skip this and fail fast.
+        boolean continueWithCoverageReport =
+            keepGoing
+                ? !skyframeExecutor.isKeepGoingLimitReached()
+                : !mainEvaluationResult.hasError() && !hasExclusiveTestsError;
+        if (continueWithCoverageReport) {
           if (Thread.currentThread().isInterrupted()) {
             throw new InterruptedException();
           }
