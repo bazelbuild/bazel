@@ -59,11 +59,11 @@ public class WindowsFileOperations {
   // IS_SYMLINK_OR_JUNCTION_ERROR = 1;
   private static final int IS_SYMLINK_OR_JUNCTION_DOES_NOT_EXIST = 2;
 
-  // Keep GET_CHANGE_TIME_* values in sync with src/main/native/windows/file.cc.
-  private static final int GET_CHANGE_TIME_SUCCESS = 0;
-  //  private static final int GET_CHANGE_TIME_ERROR = 1;
-  private static final int GET_CHANGE_TIME_DOES_NOT_EXIST = 2;
-  private static final int GET_CHANGE_TIME_ACCESS_DENIED = 3;
+  // Keep GET_FILE_INFO_* values in sync with src/main/native/windows/file.h.
+  private static final int GET_FILE_INFO_SUCCESS = 0;
+  //  private static final int GET_FILE_INFO_ERROR = 1;
+  private static final int GET_FILE_INFO_DOES_NOT_EXIST = 2;
+  private static final int GET_FILE_INFO_ACCESS_DENIED = 3;
 
   // Keep CREATE_JUNCTION_* values in sync with src/main/native/windows/file.h.
   private static final int CREATE_JUNCTION_SUCCESS = 0;
@@ -97,6 +97,9 @@ public class WindowsFileOperations {
       String path, boolean[] result, String[] error);
 
   private static native int nativeGetChangeTime(
+      String path, boolean followReparsePoints, long[] result, String[] error);
+
+  private static native int nativeGetHardLinkCount(
       String path, boolean followReparsePoints, long[] result, String[] error);
 
   private static native int nativeCreateJunction(String name, String target, String[] error);
@@ -141,19 +144,43 @@ public class WindowsFileOperations {
         followReparsePoints,
         result,
         error)) {
-      case GET_CHANGE_TIME_SUCCESS:
+      case GET_FILE_INFO_SUCCESS:
         return result[0];
-      case GET_CHANGE_TIME_DOES_NOT_EXIST:
+      case GET_FILE_INFO_DOES_NOT_EXIST:
         throw new FileNotFoundException(platformToInternal(path));
-      case GET_CHANGE_TIME_ACCESS_DENIED:
+      case GET_FILE_INFO_ACCESS_DENIED:
         throw new AccessDeniedException(platformToInternal(path));
       default:
-        // This is GET_CHANGE_TIME_ERROR (1). The JNI code puts a custom message in 'error[0]'.
+        // This is GET_FILE_INFO_ERROR (1). The JNI code puts a custom message in 'error[0]'.
         break;
     }
     throw new IOException(
         platformToInternal(
             String.format("Cannot get last change time of '%s': %s", path, error[0])));
+  }
+
+  /** Returns the number of hard links to the file, including the given path. */
+  public static int getHardLinkCount(String path, boolean followReparsePoints) throws IOException {
+    long[] result = new long[] {0};
+    String[] error = new String[] {null};
+    switch (nativeGetHardLinkCount(
+        WindowsPathOperations.addUncPrefixAndUseBackslashes(path),
+        followReparsePoints,
+        result,
+        error)) {
+      case GET_FILE_INFO_SUCCESS:
+        return (int) result[0];
+      case GET_FILE_INFO_DOES_NOT_EXIST:
+        throw new FileNotFoundException(platformToInternal(path));
+      case GET_FILE_INFO_ACCESS_DENIED:
+        throw new AccessDeniedException(platformToInternal(path));
+      default:
+        // This is GET_FILE_INFO_ERROR (1). The JNI code puts a custom message in 'error[0]'.
+        break;
+    }
+    throw new IOException(
+        platformToInternal(
+            String.format("Cannot get hard link count of '%s': %s", path, error[0])));
   }
 
   /**

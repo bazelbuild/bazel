@@ -88,6 +88,14 @@ public interface FileStatus {
   long getNodeId() throws IOException;
 
   /**
+   * Returns the number of hard links to the file, including the one by which it was found, or -1 if
+   * this isn't implemented for the file system.
+   */
+  default int getHardLinkCount() throws IOException {
+    return -1;
+  }
+
+  /**
    * Returns the file's permissions in POSIX format (e.g. 0755) if possible without performing
    * additional IO, otherwise (or if unsupported by the file system) returns -1.
    *

@@ -70,6 +70,8 @@ import com.google.devtools.build.lib.exec.ExecutorBuilder;
 import com.google.devtools.build.lib.exec.ExecutorLifecycleListener;
 import com.google.devtools.build.lib.exec.ModuleActionContextRegistry;
 import com.google.devtools.build.lib.exec.RemoteLocalFallbackRegistry;
+import com.google.devtools.build.lib.exec.SharedRunfilesCopies;
+import com.google.devtools.build.lib.exec.SharedRunfilesCopiesGarbageCollectorIdleTask;
 import com.google.devtools.build.lib.exec.SpawnStrategyRegistry;
 import com.google.devtools.build.lib.exec.SpawnStrategyResolver;
 import com.google.devtools.build.lib.exec.SymlinkTreeStrategy;
@@ -190,8 +192,14 @@ public class ExecutionTool {
         module.registerSpawnStrategies(spawnStrategyRegistryBuilder, env);
       }
     }
+    SharedRunfilesCopies sharedRunfilesCopies = env.getSharedRunfilesCopies();
+    Path execRoot = env.getExecRoot();
+    if (!execRoot.getFileSystem().supportsSymbolicLinksNatively(execRoot.asFragment())) {
+      env.addIdleTask(new SharedRunfilesCopiesGarbageCollectorIdleTask(sharedRunfilesCopies));
+    }
     actionContextRegistryBuilder.register(
-        SymlinkTreeActionContext.class, new SymlinkTreeStrategy(env.getOutputService()));
+        SymlinkTreeActionContext.class,
+        new SymlinkTreeStrategy(env.getOutputService(), sharedRunfilesCopies));
     // TODO(philwo) - the ExecutionTool should not add arbitrary dependencies on its own, instead
     // these dependencies should be added to the ActionContextConsumer of the module that actually
     // depends on them.

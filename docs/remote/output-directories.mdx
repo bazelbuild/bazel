@@ -114,6 +114,9 @@ The directories are laid out as follows:
             _tmp/actions/                 <== Action output directory. This contains a file with the
                                               stdout/stderr for every action from the most recent
                                               bazel run that produced output.
+            _tmp/runfiles/                <== Shared copies of files in runfiles trees, which the trees
+                                              have hard links to. Only on Windows without
+                                              --windows_enable_symlinks.
             k8-fastbuild/                 <== One subdirectory per unique target BuildConfiguration instance;
                                               named by a mnemonic encoding the CPU and compilation mode
                                               (such as k8-fastbuild, k8-opt, or k8-dbg). Configurations
