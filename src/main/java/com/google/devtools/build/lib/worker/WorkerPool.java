@@ -89,6 +89,17 @@ public interface WorkerPool {
    */
   void invalidateWorker(Worker worker) throws InterruptedException;
 
+  /**
+   * Destroys an active worker and returns a newly created one that takes its place in the pool.
+   *
+   * <p>Unlike invalidating the worker and borrowing again, this never returns an idle worker, which
+   * can have the same problem as the replaced one, and never gives up the quota of the worker.
+   *
+   * @param worker the active worker to be replaced. If no new worker can be created, it stays
+   *     active.
+   */
+  Worker replaceWorker(Worker worker) throws IOException, InterruptedException;
+
   void reset();
 
   void close();
