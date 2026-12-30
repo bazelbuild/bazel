@@ -23,4 +23,16 @@ public interface SubprocessFactory {
    * @throws IOException if the underlying file is not executable or cannot be found
    */
   Subprocess create(SubprocessBuilder params) throws IOException;
+
+  /**
+   * Waits until the subprocess start in progress in this factory, if any, has succeeded or failed.
+   * Doesn't wait for starts that are queued or begin later.
+   *
+   * <p>On some systems, a subprocess holds copies of all open file descriptors between fork and
+   * exec. While it has such a copy of a file that was open for writing, executing that file fails
+   * with ETXTBSY, even if Bazel has closed the file. Call this method after closing an executable
+   * file and before asking a process that already runs to execute it. Subprocesses created by this
+   * factory don't need it. It doesn't help against processes that are started in another way.
+   */
+  default void awaitStartInProgress() throws InterruptedException {}
 }

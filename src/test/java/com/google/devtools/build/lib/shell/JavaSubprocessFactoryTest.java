@@ -17,13 +17,28 @@ package com.google.devtools.build.lib.shell;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.MoreCollectors.onlyElement;
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeTrue;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.util.OS;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordedEvent;
 import jdk.jfr.consumer.RecordedThread;
@@ -85,5 +100,131 @@ public class JavaSubprocessFactoryTest {
             .filter(t -> t.threadId() == recordedForkThread.getJavaThreadId())
             .collect(onlyElement());
     assertThat(forkThread.isDaemon()).isTrue();
+  }
+
+  /** Starts a thread that waits for the start in progress. Returns once it is blocked or done. */
+  private static Thread startWaiter(StartInProgress startInProgress) throws Exception {
+    Thread waiter =
+        new Thread(
+            () -> {
+              try {
+                startInProgress.await();
+              } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+              }
+            });
+    waiter.start();
+    while (waiter.getState() != Thread.State.WAITING
+        && waiter.getState() != Thread.State.TERMINATED) {
+      Thread.sleep(1);
+    }
+    return waiter;
+  }
+
+  @Test
+  public void startInProgress_awaitBlocksUntilStartEnds_ignoresQueuedStart() throws Exception {
+    StartInProgress startInProgress = new StartInProgress();
+    CountDownLatch begun = new CountDownLatch(1);
+    CountDownLatch released = new CountDownLatch(1);
+    CountDownLatch queuedBegun = new CountDownLatch(1);
+    CountDownLatch queuedReleased = new CountDownLatch(1);
+    try (ExecutorService forkThread = Executors.newSingleThreadExecutor()) {
+      Future<?> failingStart =
+          forkThread.submit(
+              () ->
+                  startInProgress.run(
+                      () -> {
+                        begun.countDown();
+                        released.await();
+                        throw new IOException("cannot start");
+                      }));
+      Future<?> unused =
+          forkThread.submit(
+              () ->
+                  startInProgress.run(
+                      () -> {
+                        queuedBegun.countDown();
+                        queuedReleased.await();
+                        return null;
+                      }));
+      begun.await();
+      Thread waiter = startWaiter(startInProgress);
+      Thread.State stateDuringStart = waiter.getState();
+
+      released.countDown();
+      queuedBegun.await();
+      waiter.join(TimeUnit.SECONDS.toMillis(30));
+      boolean waiterEnded = !waiter.isAlive();
+      // Release everything before the assertions, as closing the executor waits for the starts.
+      queuedReleased.countDown();
+
+      assertThat(stateDuringStart).isEqualTo(Thread.State.WAITING);
+      assertThat(waiterEnded).isTrue();
+      assertThrows(ExecutionException.class, failingStart::get);
+    }
+  }
+
+  /** Has a running shell execute new files. Returns how often that failed. */
+  private static int countFailuresInRunningShell(Path dir, int files) throws Exception {
+    // A file that takes longer to write is more likely to be open during a fork.
+    byte[] script = ("#!/bin/sh\nexit 0\n" + "#".repeat(64 * 1024)).getBytes(UTF_8);
+    int failures = 0;
+    try (Subprocess shell =
+        new SubprocessBuilder(ImmutableMap.of(), JavaSubprocessFactory.INSTANCE)
+            .setArgv(
+                ImmutableList.of(
+                    "/bin/sh", "-c", "while read f; do \"$f\" 2>/dev/null; echo $?; done"))
+            .start()) {
+      BufferedReader exitCodes =
+          new BufferedReader(new InputStreamReader(shell.getInputStream(), UTF_8));
+      for (int i = 0; i < files; i++) {
+        Path file = dir.resolve("tool" + i);
+        Files.write(file, script);
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwx------"));
+        JavaSubprocessFactory.INSTANCE.awaitStartInProgress();
+        shell.getOutputStream().write((file + "\n").getBytes(UTF_8));
+        shell.getOutputStream().flush();
+        if (!exitCodes.readLine().equals("0")) {
+          failures++;
+        }
+      }
+    }
+    return failures;
+  }
+
+  @Test
+  public void awaitStartInProgress_runningProcessCanExecuteNewFiles() throws Exception {
+    // macOS doesn't fail with ETXTBSY.
+    assumeTrue(OS.getCurrent() != OS.DARWIN);
+    AtomicBoolean done = new AtomicBoolean();
+    try (ExecutorService executor = Executors.newCachedThreadPool()) {
+      List<Future<Integer>> failures = new ArrayList<>();
+      try {
+        for (int i = 0; i < 4; i++) {
+          var _ =
+              executor.submit(
+                  () -> {
+                    while (!done.get()) {
+                      try (Subprocess process =
+                          new SubprocessBuilder(ImmutableMap.of(), JavaSubprocessFactory.INSTANCE)
+                              .setArgv(ImmutableList.of("/bin/true"))
+                              .start()) {
+                        process.waitFor();
+                      }
+                    }
+                    return null;
+                  });
+          Path dir = tempFolder.newFolder().toPath();
+          failures.add(executor.submit(() -> countFailuresInRunningShell(dir, 750)));
+        }
+        int totalFailures = 0;
+        for (Future<Integer> failure : failures) {
+          totalFailures += failure.get();
+        }
+        assertThat(totalFailures).isEqualTo(0);
+      } finally {
+        done.set(true);
+      }
+    }
   }
 }

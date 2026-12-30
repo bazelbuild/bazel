@@ -57,6 +57,7 @@ import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Worker.Code;
+import com.google.devtools.build.lib.shell.SubprocessBuilder;
 import com.google.devtools.build.lib.util.StringEncoding;
 import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.DigestUtils;
@@ -563,6 +564,10 @@ final class WorkerSpawnRunner implements SpawnRunner {
       worker.prepareExecution(
           inputFiles, outputs, key.getWorkerFilesWithDigests().keySet(), context.getClientEnv());
       initializeMetrics(key, worker);
+      // The worker may execute a tool that Bazel has just written and closed. That fails with
+      // ETXTBSY while a subprocess that is being started holds an inherited copy of the descriptor
+      // that the tool was written with.
+      SubprocessBuilder.awaitStartInProgress();
       spawnMetrics.addSetupTime(prepareExecutionStopwatch.elapsed());
     } catch (IOException e) {
       restoreInterrupt(e);
