@@ -18,6 +18,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.devtools.build.lib.exec.TreeDeleter;
@@ -25,6 +26,8 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
 import com.google.devtools.build.lib.vfs.Path;
 import java.io.IOException;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -117,12 +120,51 @@ public class AsynchronousTreeDeleter implements TreeDeleter {
 
   @Override
   public void deleteTree(Path path) throws IOException {
+    Path trashPath = moveToTrash(path);
+    if (trashPath != null) {
+      execute(() -> deleteTrash(trashPath, path));
+    }
+  }
+
+  /**
+   * Deletes several trees like {@link #deleteTree}, but as one entry of the backlog. So the caller
+   * only has to rename them, however many there are.
+   *
+   * <p>A tree that can't be deleted doesn't keep the others.
+   *
+   * @return the trees that could be neither renamed nor deleted, in the order of {@code paths}
+   */
+  public ImmutableMap<Path, IOException> deleteTrees(Iterable<Path> paths) {
+    ImmutableMap.Builder<Path, IOException> failures = ImmutableMap.builder();
+    Map<Path, Path> pathsByTrashPath = new LinkedHashMap<>();
+    for (Path path : paths) {
+      try {
+        Path trashPath = moveToTrash(path);
+        if (trashPath != null) {
+          pathsByTrashPath.put(trashPath, path);
+        }
+      } catch (IOException e) {
+        failures.put(path, e);
+      }
+    }
+    if (!pathsByTrashPath.isEmpty()) {
+      execute(() -> pathsByTrashPath.forEach(AsynchronousTreeDeleter::deleteTrash));
+    }
+    return failures.buildOrThrow();
+  }
+
+  /**
+   * Renames a tree into the trash directory and returns its new path. Returns null if there is
+   * nothing left to delete, because the tree didn't exist or had to be deleted synchronously.
+   */
+  @Nullable
+  private Path moveToTrash(Path path) throws IOException {
     if (!path.exists()) {
-      return;
+      return null;
     }
     if (path.getFileSystem() != trashBase.getFileSystem()) {
       path.deleteTree();
-      return;
+      return null;
     }
     if (!trashBaseCreated) {
       trashBase.createDirectoryAndParents();
@@ -136,18 +178,22 @@ public class AsynchronousTreeDeleter implements TreeDeleter {
           "Failed to rename %s -> %s for asynchronous removal. Removing synchronously.",
           path, trashPath);
       path.deleteTree();
-      return;
+      return null;
     }
-    checkNotNull(service, "Cannot call deleteTree after shutdown")
-        .execute(
-            () -> {
-              try (SilentCloseable c = Profiler.instance().profile("trashPath.deleteTree")) {
-                trashPath.deleteTree();
-              } catch (IOException e) {
-                logger.atWarning().withCause(e).log(
-                    "Failed to delete tree %s (originally %s) asynchronously", trashPath, path);
-              }
-            });
+    return trashPath;
+  }
+
+  private void execute(Runnable deletion) {
+    checkNotNull(service, "Cannot delete trees after shutdown").execute(deletion);
+  }
+
+  private static void deleteTrash(Path trashPath, Path path) {
+    try (SilentCloseable c = Profiler.instance().profile("trashPath.deleteTree")) {
+      trashPath.deleteTree();
+    } catch (IOException e) {
+      logger.atWarning().withCause(e).log(
+          "Failed to delete tree %s (originally %s) asynchronously", trashPath, path);
+    }
   }
 
   @Override

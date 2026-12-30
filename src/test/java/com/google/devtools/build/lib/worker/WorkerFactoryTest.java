@@ -94,6 +94,56 @@ public class WorkerFactoryTest {
     assertThat(proxiedWorker.getClass()).isEqualTo(WorkerProxy.class);
   }
 
+  @Test
+  public void create_doesNotUseSandboxDirectoryOfEarlierServer() throws Exception {
+    Path workerBaseDir = fs.getPath("/outputbase/bazel-workers");
+    WorkerFactory workerFactory =
+        new WorkerFactory(workerBaseDir, Options.getDefaults(WorkerOptions.class));
+    WorkerKey workerKey = createWorkerKey(/* mustBeSandboxed= */ true, /* multiplex= */ false);
+    int lastId = workerFactory.create(workerKey).getWorkerId();
+    for (int i = 1; i <= 2; i++) {
+      workerFactory
+          .getSandboxedWorkerPath(workerKey, lastId + i)
+          .getParentDirectory()
+          .createDirectoryAndParents();
+    }
+
+    Worker worker = workerFactory.create(workerKey);
+
+    assertThat(worker.getWorkerId()).isEqualTo(lastId + 3);
+    assertThat(worker.getLogFile().getBaseName())
+        .isEqualTo("worker-" + (lastId + 3) + "-dummy.log");
+  }
+
+  @Test
+  public void create_doesNotUseMultiplexSandboxDirectoryOfEarlierServer() throws Exception {
+    Path workerBaseDir = fs.getPath("/outputbase/bazel-workers");
+    WorkerFactory workerFactory =
+        new WorkerFactory(workerBaseDir, Options.getDefaults(WorkerOptions.class));
+    WorkerKey workerKey1 =
+        createWorkerKey(/* mustBeSandboxed= */ true, /* multiplex= */ true, "arg1");
+    WorkerKey workerKey2 =
+        createWorkerKey(/* mustBeSandboxed= */ true, /* multiplex= */ true, "arg2");
+    int lastId = getMultiplexerId(workerFactory.create(workerKey1));
+    for (int i = 1; i <= 2; i++) {
+      workerFactory
+          .getMultiplexSandboxedWorkerPath(workerKey2, lastId + i)
+          .getParentDirectory()
+          .createDirectoryAndParents();
+    }
+
+    assertThat(getMultiplexerId(workerFactory.create(workerKey2))).isEqualTo(lastId + 3);
+    // The directory of a running multiplexer exists, and its other workers share it.
+    workerFactory
+        .getMultiplexSandboxedWorkerPath(workerKey2, lastId + 3)
+        .createDirectoryAndParents();
+    assertThat(getMultiplexerId(workerFactory.create(workerKey2))).isEqualTo(lastId + 3);
+  }
+
+  private static int getMultiplexerId(Worker worker) {
+    return ((SandboxedWorkerProxy) worker).workerMultiplexer.getMultiplexerId();
+  }
+
   /** Proxied workers with the same WorkerKey should share the log file. */
   @Test
   public void testMultiplexWorkersShareLogfiles() throws Exception {
