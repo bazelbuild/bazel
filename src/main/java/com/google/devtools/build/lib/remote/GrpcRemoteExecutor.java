@@ -127,7 +127,7 @@ class GrpcRemoteExecutor implements RemoteExecutionClient {
   }
 
   @Override
-  public ServerCapabilities getServerCapabilities() throws IOException {
+  public ServerCapabilities getServerCapabilities() throws IOException, InterruptedException {
     return channel.getServerCapabilities();
   }
 
