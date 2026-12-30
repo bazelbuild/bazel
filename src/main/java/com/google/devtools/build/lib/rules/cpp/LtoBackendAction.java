@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.actions.ActionExecutionException;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.CommandLineExpansionException;
 import com.google.devtools.build.lib.actions.CommandLines;
 import com.google.devtools.build.lib.actions.ExecutionRequirements;
@@ -497,6 +498,10 @@ public final class LtoBackendAction extends SpawnAction {
    * while leaving all bitcode inputs untouched, identical ThinLTO backend compilations (including
    * skipped {@code --start-lib} modules and shared library modules with identical import summaries)
    * share remote cache entries across targets in the same configuration.
+   *
+   * <p>If the index and imports files are in a tree artifact, its path is mapped as well: callers
+   * derive the mapped paths of files in a tree artifact from it, see {@link
+   * PathMapper#map(PathFragment)}.
    */
   @VisibleForTesting
   static final class LtoBackendPathMapper implements PathMapper {
@@ -512,7 +517,23 @@ public final class LtoBackendAction extends SpawnAction {
         PathFragment importsPath,
         PathFragment mappedImportsPath,
         PathFragment indexPath,
-        PathFragment mappedIndexPath) {}
+        PathFragment mappedIndexPath,
+        @Nullable PathFragment indexTreePath,
+        @Nullable PathFragment mappedIndexTreePath) {
+      /** Adds the tree artifact that contains the imports file and, next to it, the index file. */
+      MappedPaths withIndexTree(TreeFileArtifact imports) {
+        int depth = imports.getParentRelativePath().segmentCount();
+        return new MappedPaths(
+            objPath,
+            mappedObjPath,
+            importsPath,
+            mappedImportsPath,
+            indexPath,
+            mappedIndexPath,
+            imports.getParent().getExecPath(),
+            mappedImportsPath.subFragment(0, mappedImportsPath.segmentCount() - depth));
+      }
+    }
 
     private final MappedPaths mappedPaths;
 
@@ -540,6 +561,9 @@ public final class LtoBackendAction extends SpawnAction {
       }
       if (mappedPaths == null) {
         return PathMapper.NOOP;
+      }
+      if (imports instanceof TreeFileArtifact importsInTree) {
+        mappedPaths = mappedPaths.withIndexTree(importsInTree);
       }
       return new LtoBackendPathMapper(mappedPaths);
     }
@@ -596,7 +620,9 @@ public final class LtoBackendAction extends SpawnAction {
                 importsPath,
                 mappedIndexPrefix.getRelative(importsRel),
                 indexPrefix.getRelative(indexRel),
-                mappedIndexPrefix.getRelative(indexRel));
+                mappedIndexPrefix.getRelative(indexRel),
+                /* indexTreePath= */ null,
+                /* mappedIndexTreePath= */ null);
         if (objRel.startsWith(rootExecPath)) {
           return candidate;
         }
@@ -615,6 +641,9 @@ public final class LtoBackendAction extends SpawnAction {
       }
       if (execPath.equals(mappedPaths.importsPath())) {
         return mappedPaths.mappedImportsPath();
+      }
+      if (execPath.equals(mappedPaths.indexTreePath())) {
+        return mappedPaths.mappedIndexTreePath();
       }
       return execPath;
     }
