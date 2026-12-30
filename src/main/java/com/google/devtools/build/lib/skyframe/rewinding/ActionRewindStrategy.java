@@ -451,9 +451,9 @@ public final class ActionRewindStrategy {
 
       // The only non-aggregator action that propagates insensitively and has a non-flat nested set
       // of inputs is a SymlinkTreeAction on Windows, where it takes all runfiles as inputs.
-      // Encountering it here would require its only output, the runfiles manifest, to be lost, but
-      // the action always runs locally. If this ever changes, we would require separate accounting
-      // of which nested sets have been visited.
+      // Encountering it here would require its only output that is an input of other actions, the
+      // runfiles manifest, to be lost, but the action always runs locally. If this ever changes, we
+      // would require separate accounting of which nested sets have been visited.
       checkState(
           root.actionAnalysisMetadata().isAggregator(),
           "Unexpected non-aggregator %s while preparing rewind plan for %s",

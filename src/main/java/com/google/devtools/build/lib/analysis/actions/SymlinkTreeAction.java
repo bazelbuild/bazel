@@ -52,6 +52,7 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
 
   private final Artifact inputManifest;
   private final Artifact outputManifest;
+  @Nullable private final Artifact treeStamp;
   private final ActionEnvironment env;
   private final RunfileSymlinksMode runfileSymlinksMode;
   private final Artifact repoMappingManifest;
@@ -69,6 +70,9 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
    * @param runfiles the input runfiles
    * @param outputManifest the generated symlink tree manifest (must have "MANIFEST" base name).
    *     Symlink tree root will be set to the artifact's parent directory.
+   * @param treeStamp an additional output that shows that the symlink tree hasn't changed since the
+   *     action ran. Needed if the tree may contain copies of files, see {@code
+   *     RunfilesSupport#treeStampPath}.
    * @param repoMappingManifest the repository mapping manifest
    */
   public SymlinkTreeAction(
@@ -77,12 +81,14 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
       Artifact inputManifest,
       @Nullable Runfiles runfiles,
       Artifact outputManifest,
+      @Nullable Artifact treeStamp,
       @Nullable Artifact repoMappingManifest) {
     this(
         owner,
         inputManifest,
         runfiles,
         outputManifest,
+        treeStamp,
         repoMappingManifest,
         config.getHostActionEnvironment(),
         config.getRunfileSymlinksMode(),
@@ -115,6 +121,7 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
         inputManifest,
         runfiles,
         outputManifest,
+        /* treeStamp= */ null,
         repoMappingManifest,
         env,
         runfileSymlinksMode,
@@ -126,6 +133,7 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
       Artifact inputManifest,
       @Nullable Runfiles runfiles,
       Artifact outputManifest,
+      @Nullable Artifact treeStamp,
       @Nullable Artifact repoMappingManifest,
       ActionEnvironment env,
       RunfileSymlinksMode runfileSymlinksMode,
@@ -133,9 +141,13 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
     super(
         owner,
         computeInputs(runfileSymlinksMode, runfiles, inputManifest, repoMappingManifest),
-        ImmutableSet.of(outputManifest));
+        // The output manifest has to be the primary output.
+        treeStamp == null
+            ? ImmutableSet.of(outputManifest)
+            : ImmutableSet.of(outputManifest, treeStamp));
     checkArgument(outputManifest.getExecPath().getBaseName().equals("MANIFEST"), outputManifest);
     this.outputManifest = outputManifest;
+    this.treeStamp = treeStamp;
     this.env = env;
     this.runfileSymlinksMode = runfileSymlinksMode;
     this.inputManifest = inputManifest;
@@ -187,6 +199,11 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
 
   public Artifact getOutputManifest() {
     return outputManifest;
+  }
+
+  @Nullable
+  public Artifact getTreeStamp() {
+    return treeStamp;
   }
 
   @Nullable

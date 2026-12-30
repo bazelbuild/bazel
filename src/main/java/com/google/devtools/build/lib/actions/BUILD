@@ -59,6 +59,7 @@ java_library(
         "CachedActionEvent.java",
         "CachingActionEvent.java",
         "DiscoveredInputsEvent.java",
+        "RunfilesTreeInUseEvent.java",
         "RunningActionEvent.java",
         "ScanningActionEvent.java",
         "SchedulingActionEvent.java",

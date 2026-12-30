@@ -35,6 +35,7 @@ import com.google.devtools.build.lib.analysis.actions.SymlinkTreeActionContext;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.RunfileSymlinksMode;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.server.FailureDetails.Execution.Code;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.OutputService;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.IOException;
@@ -66,9 +67,9 @@ public final class SymlinkTreeStrategy implements SymlinkTreeActionContext {
       SymlinkTreeHelper helper = createSymlinkTreeHelper(action, actionExecutionContext);
       // TODO(tjgq): Respect RunfileSymlinksMode.SKIP even in the presence of an OutputService.
       try {
-        // Note that the output manifest must always be created last, as its presence ascertains
-        // that the runfiles tree has been updated (only the output manifest is an action output,
-        // so Skyframe cannot invalidate the symlink tree).
+        // Note that the output manifest must always be created after the runfiles, as its presence
+        // ascertains that the runfiles tree has been updated (only the output manifest and the tree
+        // stamp are action outputs, so Skyframe cannot invalidate the symlink tree).
         if (outputService.canCreateSymlinkTree()) {
           Map<PathFragment, PathFragment> symlinks;
           if (action.isFilesetTree()) {
@@ -99,9 +100,31 @@ public final class SymlinkTreeStrategy implements SymlinkTreeActionContext {
           }
           helper.linkManifest();
         }
+        createTreeStamp(action, actionExecutionContext);
       } catch (ExecException e) {
         throw ActionExecutionException.fromExecException(e, action);
       }
+    }
+  }
+
+  /**
+   * Creates the tree stamp if the action has one.
+   *
+   * <p>This must come last, as the presence of the stamp shows that the tree is complete and hasn't
+   * been changed since.
+   */
+  private static void createTreeStamp(
+      SymlinkTreeAction action, ActionExecutionContext actionExecutionContext)
+      throws ExecException {
+    if (action.getTreeStamp() == null) {
+      return;
+    }
+    try {
+      // Like the tree, the stamp is always on the host file system.
+      FileSystemUtils.createEmptyFile(
+          actionExecutionContext.getInputPath(action.getTreeStamp()).forHostFileSystem());
+    } catch (IOException e) {
+      throw new EnvironmentalExecException(e, Code.SYMLINK_TREE_CREATION_IO_EXCEPTION);
     }
   }
 

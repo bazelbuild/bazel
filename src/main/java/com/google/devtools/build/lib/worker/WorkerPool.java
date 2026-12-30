@@ -64,6 +64,12 @@ public interface WorkerPool {
   ImmutableSet<Integer> evictWorkers(ImmutableSet<Integer> workerIdsToEvict)
       throws InterruptedException;
 
+  /**
+   * Destroys all idle workers without shrinking the pool. The process of a multiplex worker is only
+   * destroyed with the last of its workers.
+   */
+  void destroyIdleWorkers();
+
   /** Returns the idle workers in the pool (note that these workers can still become active). */
   ImmutableSet<Integer> getIdleWorkers() throws InterruptedException;
 

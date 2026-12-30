@@ -19,6 +19,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -293,6 +294,23 @@ public class WorkerPoolTest {
     // Worker2 does not get evicted because it is still active.
     assertThat(evicted).containsExactly(worker1.getWorkerId());
     assertThat(workerPool.getNumActive(workerKey)).isEqualTo(1);
+  }
+
+  @Test
+  public void testDestroyIdleWorkers_keepsActiveWorkersAndQuota() throws Exception {
+    WorkerKey workerKey = createWorkerKey(fileSystem, "mnem", false);
+    int maxTotal = workerPool.getMaxTotalPerKey(workerKey);
+    Worker idleWorker = workerPool.borrowWorker(workerKey);
+    Worker activeWorker = workerPool.borrowWorker(workerKey);
+    workerPool.returnWorker(workerKey, idleWorker);
+
+    workerPool.destroyIdleWorkers();
+
+    verify(factoryMock).destroyWorker(workerKey, idleWorker);
+    verify(factoryMock, never()).destroyWorker(workerKey, activeWorker);
+    assertThat(workerPool.getIdleWorkers()).isEmpty();
+    assertThat(workerPool.getNumActive(workerKey)).isEqualTo(1);
+    assertThat(workerPool.getMaxTotalPerKey(workerKey)).isEqualTo(maxTotal);
   }
 
   @Test
