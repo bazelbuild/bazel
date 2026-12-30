@@ -13,10 +13,12 @@
 // limitations under the License.
 package com.google.devtools.build.lib.remote.grpc;
 
+import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.remote.grpc.SharedConnectionFactory.SharedConnection;
 import io.reactivex.rxjava3.core.Single;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.annotation.concurrent.GuardedBy;
 
@@ -59,11 +61,14 @@ public class DynamicConnectionPool implements ConnectionPool {
   @Override
   public void close() throws IOException {
     if (closed.compareAndSet(false, true)) {
+      List<SharedConnectionFactory> factoriesToClose;
       synchronized (this) {
-        for (SharedConnectionFactory factory : factories) {
-          factory.close();
-        }
+        factoriesToClose = ImmutableList.copyOf(factories);
         factories.clear();
+      }
+      // Closing waits for the channels to terminate. createConnection() must not block on that.
+      for (SharedConnectionFactory factory : factoriesToClose) {
+        factory.close();
       }
     }
   }
@@ -83,11 +88,12 @@ public class DynamicConnectionPool implements ConnectionPool {
    * will create a new {@link SharedConnectionFactory}.
    */
   private Single<SharedConnection> createConnection() {
-    if (closed.get()) {
-      throw new IllegalStateException("closed");
-    }
-
     synchronized (this) {
+      // Checked under the lock so that close() sees every factory added here.
+      if (closed.get()) {
+        throw new IllegalStateException("closed");
+      }
+
       for (int times = 0; times < factories.size(); ++times) {
         Single<SharedConnection> connection = nextFactory().tryCreate();
         if (connection != null) {

@@ -113,8 +113,12 @@ public class GoogleChannelConnectionFactory
                     new ChannelConnectionWithServerCapabilities(channel, serverCapabilitiesSingle));
               }
 
-              return serverCapabilitiesSingle.map(
-                  sc -> new ChannelConnectionWithServerCapabilities(channel, Single.just(sc)));
+              // The connection shuts down the channel when it is closed. Until there is one, that
+              // is up to us. A command that ends before the server has answered disposes this.
+              return serverCapabilitiesSingle
+                  .map(sc -> new ChannelConnectionWithServerCapabilities(channel, Single.just(sc)))
+                  .doOnError(unused -> channel.shutdownNow())
+                  .doOnDispose(channel::shutdownNow);
             });
   }
 
@@ -162,6 +166,14 @@ public class GoogleChannelConnectionFactory
                 cause = error;
               }
               serverCapabilities.setException(new RemoteExecutionCapabilitiesException(cause));
+            }
+          },
+          directExecutor());
+      // Otherwise the request would be retried on a channel that has been shut down.
+      serverCapabilities.addListener(
+          () -> {
+            if (serverCapabilities.isCancelled()) {
+              future.cancel(/* mayInterruptIfRunning= */ true);
             }
           },
           directExecutor());

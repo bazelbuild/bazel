@@ -56,6 +56,16 @@ public class SharedConnectionFactory implements ConnectionPool {
   @GuardedBy("this")
   private AsyncSubject<Connection> connectionAsyncSubject = null;
 
+  /**
+   * Connections that aren't reused after a fatal error. Other calls may still use them, so they are
+   * only closed together with this factory.
+   */
+  @GuardedBy("this")
+  private final List<Connection> brokenConnections = new ArrayList<>();
+
+  @GuardedBy("this")
+  private boolean closed = false;
+
   private final AtomicReference<Disposable> connectionCreationDisposable =
       new AtomicReference<>(null);
 
@@ -80,16 +90,24 @@ public class SharedConnectionFactory implements ConnectionPool {
   public void close() throws IOException {
     tokenBucket.close();
 
-    Disposable d = connectionCreationDisposable.getAndSet(null);
-    if (d != null && !d.isDisposed()) {
-      d.dispose();
-    }
-
+    List<Connection> connections = new ArrayList<>();
     synchronized (this) {
+      closed = true;
+
+      Disposable d = connectionCreationDisposable.getAndSet(null);
+      if (d != null) {
+        // Even if it already counts as disposed. That is also the case while a new connection is on
+        // its way to connectionAsyncSubject, which no longer takes it below.
+        d.dispose();
+      }
+
+      connections.addAll(brokenConnections);
+      brokenConnections.clear();
+
       if (connectionAsyncSubject != null) {
         Connection connection = connectionAsyncSubject.getValue();
         if (connection != null) {
-          connection.close();
+          connections.add(connection);
         }
 
         // If it still has observers, it means the subject hasn't completed. Complete it now.
@@ -98,10 +116,23 @@ public class SharedConnectionFactory implements ConnectionPool {
         }
       }
     }
+
+    // Closing waits for the channel to terminate, and a call that fails because of that may need
+    // the lock in stopReusing().
+    for (Connection connection : connections) {
+      connection.close();
+    }
   }
 
   private AsyncSubject<Connection> createUnderlyingConnectionIfNot() {
     synchronized (this) {
+      if (closed) {
+        // Nobody would close a connection created now.
+        AsyncSubject<Connection> closedSubject = AsyncSubject.create();
+        closedSubject.onError(new IllegalStateException("closed"));
+        return closedSubject;
+      }
+
       if (connectionAsyncSubject == null || connectionAsyncSubject.hasThrowable()) {
         connectionAsyncSubject =
             factory
@@ -204,11 +235,15 @@ public class SharedConnectionFactory implements ConnectionPool {
                     conn,
                     /* onClose= */ () -> tokenBucket.addToken(token),
                     fatalErrorPredicate,
-                    /* onFatalError= */ () -> {
-                      synchronized (this) {
-                        connectionAsyncSubject = null;
-                      }
-                    }));
+                    /* onFatalError= */ () -> stopReusing(conn)));
+  }
+
+  private synchronized void stopReusing(Connection connection) {
+    // Another call may already have reported this connection, and a new one may be in use.
+    if (connectionAsyncSubject != null && connectionAsyncSubject.getValue() == connection) {
+      connectionAsyncSubject = null;
+      brokenConnections.add(connection);
+    }
   }
 
   /** Returns current number of available connections. */
