@@ -128,6 +128,48 @@ public class CanonicalizeCommandTest {
             new TestCommand());
   }
 
+  @Test
+  public void starlarkFlagsIncludeDefaultsAndPreserveCollectionSyntax() throws Exception {
+    String workspace = LabelConstants.MAIN_REPO_DIR_NAME + "/";
+    scratch.file(workspace + "MODULE.bazel");
+    scratch.file(
+        workspace + "flags/defs.bzl",
+        """
+        def _impl(ctx):
+            return []
+        int_flag = rule(implementation = _impl, build_setting = config.int(flag = True))
+        list_flag = rule(implementation = _impl, build_setting = config.string_list(flag = True))
+        multiple = rule(implementation = _impl, build_setting = config.string(flag = True, allow_multiple = True))
+        repeatable = rule(implementation = _impl, build_setting = config.string_list(flag = True, repeatable = True))
+        """);
+    scratch.file(
+        workspace + "flags/BUILD",
+        """
+        load(":defs.bzl", "int_flag", "list_flag", "multiple", "repeatable")
+        int_flag(name = "count", build_setting_default = 0)
+        list_flag(name = "list", build_setting_default = [])
+        multiple(name = "multiple", build_setting_default = "default")
+        repeatable(name = "repeatable", build_setting_default = [])
+        """);
+
+    new CanonicalizeTester()
+        .includeDefaultValues()
+        .args(
+            "--//flags:count=0",
+            "--//flags:list=one,two",
+            "--//flags:multiple=one",
+            "--//flags:multiple=two",
+            "--//flags:repeatable=one",
+            "--//flags:repeatable=two")
+        .test(
+            "--//flags:count=0",
+            "--//flags:list=one,two",
+            "--//flags:multiple=one",
+            "--//flags:multiple=two",
+            "--//flags:repeatable=one",
+            "--//flags:repeatable=two");
+  }
+
   private class CanonicalizeTester {
 
     private String policy;

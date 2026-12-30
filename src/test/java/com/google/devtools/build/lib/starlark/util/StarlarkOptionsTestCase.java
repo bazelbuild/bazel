@@ -19,15 +19,19 @@ import static com.google.common.truth.Truth.assertThat;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
+import com.google.devtools.build.lib.cmdline.TargetParsingException;
+import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.pkgcache.LoadingOptions;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
-import com.google.devtools.build.lib.runtime.BlazeOptionHandler;
 import com.google.devtools.build.lib.runtime.ClientOptions;
 import com.google.devtools.build.lib.runtime.CommonCommandOptions;
 import com.google.devtools.build.lib.runtime.KeepGoingOption;
 import com.google.devtools.build.lib.runtime.StarlarkOptionsParser;
 import com.google.devtools.build.lib.runtime.UiOptions;
+import com.google.devtools.build.lib.server.FailureDetails.TargetPatterns;
+import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
+import com.google.devtools.build.lib.skyframe.TargetPatternPhaseValue;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.common.options.OptionPriority.PriorityCategory;
 import com.google.devtools.common.options.OptionsBase;
@@ -65,19 +69,33 @@ public class StarlarkOptionsTestCase extends BuildViewTestCase {
             .build();
     starlarkOptionsParser =
         StarlarkOptionsParser.builder()
-            .buildSettingLoader(
-                new BlazeOptionHandler.SkyframeExecutorTargetLoader(
-                    skyframeExecutor, PathFragment.EMPTY_FRAGMENT, reporter))
+            .buildSettingLoader(this::loadBuildSetting)
             .nativeOptionsParser(optionsParser)
             .build();
+  }
+
+  private Target loadBuildSetting(String label)
+      throws InterruptedException, TargetParsingException {
+    TargetPatternPhaseValue value =
+        skyframeExecutor.loadTargetPatternsWithoutFilters(
+            reporter,
+            ImmutableList.of(label),
+            PathFragment.EMPTY_FRAGMENT,
+            SkyframeExecutor.DEFAULT_THREAD_COUNT,
+            /* keepGoing= */ false);
+    var targets = value.getTargets(reporter, skyframeExecutor.getPackageManager());
+    if (targets.size() != 1) {
+      throw new TargetParsingException(
+          "user-defined flags must reference exactly one target",
+          TargetPatterns.Code.TARGET_FORMAT_INVALID);
+    }
+    return Iterables.getOnlyElement(targets);
   }
 
   protected void setAllowNonFlagBuildSettings(boolean allowNonFlagBuildSettings) {
     starlarkOptionsParser =
         StarlarkOptionsParser.builder()
-            .buildSettingLoader(
-                new BlazeOptionHandler.SkyframeExecutorTargetLoader(
-                    skyframeExecutor, PathFragment.EMPTY_FRAGMENT, reporter))
+            .buildSettingLoader(this::loadBuildSetting)
             .nativeOptionsParser(optionsParser)
             .allowNonFlagBuildSettings(allowNonFlagBuildSettings)
             .build();
