@@ -309,7 +309,9 @@ public abstract class SandboxOptions extends OptionsBase {
               + " blocking action completion. Asynchronous deletion uses a single thread while a"
               + " command is running, but ramps up to as many threads as the value of this flag"
               + " once the server becomes idle. Set to `auto` to use as many threads as the number"
-              + " of CPUs. A server shutdown blocks on any pending asynchronous deletions.")
+              + " of CPUs. When the server shuts down, another process finishes the"
+              + " pending deletions. On Windows, and with --noallow_server_subprocesses, the"
+              + " shutdown waits for them instead.")
   public abstract int getAsyncTreeDeleteIdleThreads();
 
   @Option(

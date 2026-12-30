@@ -1007,6 +1007,36 @@ EOF
     || fail "${sandbox_stash} should be cleaned up after bazel shutdown"
 }
 
+# No later server uses the same sandbox directory if the output base changes, so
+# the server that shuts down has to get rid of its files.
+function test_shared_sandbox_base_cleaned_after_shutdown() {
+  mkdir pkg
+  cat >pkg/BUILD <<'EOF'
+genrule(name = "a", outs = ["a.out"], cmd = "echo > $@")
+EOF
+  local -r shared="${TEST_TMPDIR}/shared_sandbox_base"
+  mkdir "${shared}"
+
+  local i
+  for i in 1 2; do
+    bazel --output_base="${TEST_TMPDIR}/output_base_${i}" build \
+      --sandbox_base="${shared}" //pkg:a >"${TEST_log}" 2>&1 \
+      || fail "Expected build to succeed"
+    [[ -d "$(echo "${shared}"/*/sandbox_stash/Genrule)" ]] \
+      || fail "No stash below ${shared}"
+    bazel --output_base="${TEST_TMPDIR}/output_base_${i}" shutdown
+
+    # Another process deletes the files, which can take a moment longer.
+    local left
+    for _ in $(seq 1 150); do
+      left="$(find "${shared}" -mindepth 2 ! -name _moved_trash_dir)"
+      [[ -n "${left}" ]] || break
+      sleep 0.2
+    done
+    [[ -z "${left}" ]] || fail "Not deleted after the shutdown: ${left}"
+  done
+}
+
 function test_sandbox_reuse_stashes_cleaned_on_shutdown_multi_action() {
   mkdir -p pkg
   cat >pkg/custom_rule.bzl <<'EOF'
