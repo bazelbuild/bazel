@@ -49,6 +49,7 @@ import com.google.devtools.build.lib.util.io.FileOutErr;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.SortedMap;
@@ -209,9 +210,9 @@ public abstract class AbstractSpawnStrategy implements SandboxedSpawnStrategy {
     @Nullable private final SandboxedSpawnStrategy.StopConcurrentSpawns stopConcurrentSpawns;
     private final Duration timeout;
 
-    // Memoize the input mapping so that prefetchInputs can reuse it instead of recomputing it.
-    // TODO(ulfjack): Guard against client modification of this map.
-    private SortedMap<PathFragment, ActionInput> lazyInputMapping;
+    // Prefetch can run well before a local execution slot becomes available. Reuse
+    // its expanded mapping while reachable without retaining it across that wait.
+    @Nullable private WeakReference<SortedMap<PathFragment, ActionInput>> lazyInputMapping;
 
     @Nullable private Digest digest;
 
@@ -270,7 +271,10 @@ public abstract class AbstractSpawnStrategy implements SandboxedSpawnStrategy {
     public SortedMap<PathFragment, ActionInput> getInputMapping(boolean willAccessRepeatedly) {
       // Return previously computed copy if present.
       if (lazyInputMapping != null) {
-        return lazyInputMapping;
+        var mapping = lazyInputMapping.get();
+        if (mapping != null) {
+          return mapping;
+        }
       }
 
       SortedMap<PathFragment, ActionInput> inputMapping;
@@ -285,7 +289,7 @@ public abstract class AbstractSpawnStrategy implements SandboxedSpawnStrategy {
       // This reduces memory usage in the case where remote caching/execution is
       // used, and the expected cache hit rate is high.
       if (willAccessRepeatedly) {
-        lazyInputMapping = inputMapping;
+        lazyInputMapping = new WeakReference<>(inputMapping);
       }
       return inputMapping;
     }
