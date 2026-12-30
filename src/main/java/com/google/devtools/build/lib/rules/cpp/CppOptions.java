@@ -839,7 +839,7 @@ public abstract class CppOptions extends FragmentOptions {
 
   @Option(
       name = "experimental_generate_llvm_lcov",
-      defaultValue = "false",
+      defaultValue = "true",
       documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
       effectTags = {OptionEffectTag.AFFECTS_OUTPUTS, OptionEffectTag.LOADING_AND_ANALYSIS},
       metadataTags = {OptionMetadataTag.EXPERIMENTAL},
