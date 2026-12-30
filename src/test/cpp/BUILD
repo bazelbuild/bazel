@@ -34,6 +34,22 @@ cc_test(
 )
 
 cc_test(
+    name = "verify_server_process_test",
+    size = "small",
+    srcs = ["verify_server_process_test.cc"],
+    target_compatible_with = select({
+        "//src/conditions:linux": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//src/main/cpp:blaze_util",
+        "//src/main/cpp/util:filesystem",
+        "@com_google_googletest//:gtest",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "option_processor_test",
     size = "small",
     srcs = ["option_processor_test.cc"],

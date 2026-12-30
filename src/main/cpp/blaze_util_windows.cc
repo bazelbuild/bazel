@@ -909,8 +909,6 @@ bool VerifyServerProcess(int pid, const blaze_util::Path& output_base) {
   bool file_present = blaze_util::ReadFile(
       output_base.GetRelative("server/server.starttime"), &recorded_start_time);
 
-  // If start time file got deleted, but PID file didn't, assume that this is an
-  // old Bazel process that doesn't know how to write start time files yet.
   return !file_present || recorded_start_time == absl::StrCat(start_time);
 }
 
