@@ -25,8 +25,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import build.bazel.remote.execution.v2.Action;
@@ -75,6 +78,7 @@ import com.google.devtools.build.lib.clock.JavaClock;
 import com.google.devtools.build.lib.events.NullEventHandler;
 import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.util.SpawnBuilder;
+import com.google.devtools.build.lib.remote.ChannelConnectionWithServerCapabilitiesFactory.ChannelConnectionWithServerCapabilities;
 import com.google.devtools.build.lib.remote.RemoteRetrier.ExponentialBackoff;
 import com.google.devtools.build.lib.remote.Retrier.Backoff;
 import com.google.devtools.build.lib.remote.common.ActionKey;
@@ -538,6 +542,33 @@ public class GrpcCacheClientTest {
     // assert
     assertThat(Status.fromThrowable(t.getCause()).getCode()).isEqualTo(Status.Code.DATA_LOSS);
     latch.await();
+  }
+
+  @Test
+  public void getAuthority_retriesFailureAndReusesSuccessfulLookup() throws Exception {
+    var factory = mock(ChannelConnectionWithServerCapabilitiesFactory.class);
+    when(factory.maxConcurrency()).thenReturn(1);
+    var transport = InProcessChannelBuilder.forName(fakeServerName).directExecutor().build();
+    var connection =
+        new ChannelConnectionWithServerCapabilities(
+            transport, Single.just(ServerCapabilities.getDefaultInstance()));
+    doReturn(Single.error(new IOException("unavailable")), Single.just(connection))
+        .when(factory)
+        .create();
+    var pool = spy(new ReferenceCountedChannel(factory));
+    channels.add(pool);
+    var client =
+        new GrpcCacheClient(
+            pool,
+            CallCredentialsProvider.NO_CREDENTIALS,
+            Options.getDefaults(RemoteOptions.class),
+            mock(RemoteRetrier.class),
+            DIGEST_UTIL);
+
+    assertThrows(IOException.class, () -> getFromFuture(client.getAuthority()));
+    assertThat(getFromFuture(client.getAuthority())).isEqualTo(transport.authority());
+    assertThat(getFromFuture(client.getAuthority())).isEqualTo(transport.authority());
+    verify(pool, times(2)).withChannelFuture(any());
   }
 
   @Test
