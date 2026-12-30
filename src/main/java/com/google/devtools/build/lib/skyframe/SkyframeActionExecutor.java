@@ -51,6 +51,7 @@ import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.ActionLookupValue;
 import com.google.devtools.build.lib.actions.ActionOutputDirectoryHelper;
 import com.google.devtools.build.lib.actions.ActionOutputDirectoryHelper.CreateOutputDirectoryException;
+import com.google.devtools.build.lib.actions.ActionOutputsInUseEvent;
 import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.ActionResult;
 import com.google.devtools.build.lib.actions.ActionResultReceivedEvent;
@@ -1266,11 +1267,24 @@ public final class SkyframeActionExecutor {
                 // This call generally deletes any files at locations that are declared outputs of
                 // the action, although some actions perform additional work, while others
                 // intentionally keep previous outputs in place.
-                action.prepare(
-                    actionExecutionContext.getExecRoot(),
-                    actionExecutionContext.getPathResolver(),
-                    outputService.bulkDeleter(),
-                    useArchivedTreeArtifacts(action));
+                try {
+                  prepareAction();
+                } catch (IOException e) {
+                  // An idle persistent worker may run or have loaded a previous output, which
+                  // Windows then can't delete. Posted to the reporter since the listener drops
+                  // events of rewound actions.
+                  var outputsInUse = new ActionOutputsInUseEvent(action);
+                  reporter.post(outputsInUse);
+                  if (!outputsInUse.released()) {
+                    throw e;
+                  }
+                  try {
+                    prepareAction();
+                  } catch (IOException retryException) {
+                    retryException.addSuppressed(e);
+                    throw retryException;
+                  }
+                }
               } catch (IOException e) {
                 logger.atWarning().withCause(e).log(
                     "failed to delete output files before executing action: '%s'", action);
@@ -1310,6 +1324,14 @@ public final class SkyframeActionExecutor {
           notifyActionCompletion(env.getListener(), !lostInputs);
         }
       }
+    }
+
+    private void prepareAction() throws IOException, InterruptedException {
+      action.prepare(
+          actionExecutionContext.getExecRoot(),
+          actionExecutionContext.getPathResolver(),
+          outputService.bulkDeleter(),
+          useArchivedTreeArtifacts(action));
     }
 
     private String getOwnerLabelAsString(Action action) {

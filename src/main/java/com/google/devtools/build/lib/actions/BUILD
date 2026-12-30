@@ -50,6 +50,7 @@ java_library(
         "ActionChangePrunedEvent.java",
         "ActionCompletionEvent.java",
         "ActionExecutedEvent.java",
+        "ActionOutputsInUseEvent.java",
         "ActionProgressEvent.java",
         "ActionResultReceivedEvent.java",
         "ActionScanningCompletedEvent.java",
