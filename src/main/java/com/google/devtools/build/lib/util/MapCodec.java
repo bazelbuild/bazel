@@ -15,15 +15,15 @@ package com.google.devtools.build.lib.util;
 
 import com.google.devtools.build.lib.util.io.RecordAlignedBufferedOutputStream;
 import com.google.devtools.build.lib.vfs.Path;
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
-import java.io.ByteArrayInputStream;
 import java.io.DataInput;
 import java.io.DataInputStream;
 import java.io.DataOutput;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /** Converts map entries between their in-memory and on-disk representations. */
@@ -37,7 +37,7 @@ public abstract class MapCodec<K, V> {
 
   private static final int MAGIC = 0x20071105;
   private static final int MIN_MAPFILE_SIZE = 16;
-  private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
+  private static final int READ_BUFFER_SIZE = 64 * 1024;
   private static final int ENTRY_MAGIC = 0xfe;
 
   /** Reads a key from a {@link DataInput}. */
@@ -61,78 +61,39 @@ public abstract class MapCodec<K, V> {
   public record Entry<K, V>(K key, @Nullable V value) {}
 
   /**
-   * Creates a new reader.
-   *
-   * <p>The file contents are eagerly read into memory, under the assumption that they will be
-   * iterated to completion in short order.
+   * Reads the map entries in file order and passes them to {@code consumer}.
    *
    * @param path the path to the file to read
    * @param version the expected version number
+   * @param consumer receives each decoded entry, including tombstones
    * @throws IncompatibleFormatException if the on-disk data is in an incompatible format
    * @throws IOException if data corruption is detected or some other I/O error occurs
    */
-  public Reader createReader(Path path, long version) throws IOException {
+  public void readEntries(Path path, long version, Consumer<Entry<K, V>> consumer)
+      throws IOException {
     long size = path.getFileSize();
     if (size < MIN_MAPFILE_SIZE) {
       throw new IncompatibleFormatException("%s is too short: %s bytes".formatted(path, size));
     }
-    if (size > MAX_ARRAY_SIZE) {
-      throw new IncompatibleFormatException("%s is too long: %s bytes".formatted(path, size));
-    }
-
-    // Read the whole file upfront as a performance optimization (minimize syscalls).
-    byte[] bytes;
-    try (InputStream in = path.getInputStream()) {
-      bytes = in.readAllBytes();
-    }
-
-    DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
-
-    if (in.readLong() != MAGIC) {
-      // Not a PersistentMap.
-      throw new IncompatibleFormatException("Bad magic number");
-    }
-    long persistedVersion = in.readLong();
-    if (persistedVersion != version) {
-      // Incompatible version.
-      throw new IncompatibleFormatException(
-          "Incompatible version: want %d, got %d".formatted(version, persistedVersion));
-    }
-
-    return new Reader(in);
-  }
-
-  /** Reads key/value pairs from a {@link DataInputStream}. */
-  public final class Reader implements AutoCloseable {
-    private final DataInputStream in;
-
-    private Reader(DataInputStream in) {
-      this.in = in;
-    }
-
-    /** Closes the reader, releasing associated resources and rendering it unusable. */
-    @Override
-    public void close() throws IOException {
-      in.close();
-    }
-
-    /**
-     * Reads an {@link Entry}.
-     *
-     * @return the entry, or null if there are no more entries.
-     */
-    @Nullable
-    public Entry<K, V> readEntry() throws IOException {
-      if (in.available() == 0) {
-        return null;
+    try (var in =
+        new DataInputStream(new BufferedInputStream(path.getInputStream(), READ_BUFFER_SIZE))) {
+      if (in.readLong() != MAGIC) {
+        throw new IncompatibleFormatException("Bad magic number");
       }
-      if (in.readUnsignedByte() != ENTRY_MAGIC) {
-        throw new IOException("Corrupted entry separator");
+      long persistedVersion = in.readLong();
+      if (persistedVersion != version) {
+        throw new IncompatibleFormatException(
+            "Incompatible version: want %d, got %d".formatted(version, persistedVersion));
       }
-      K key = readKey(in);
-      boolean hasValue = in.readBoolean();
-      V value = hasValue ? readValue(in) : null;
-      return new Entry<>(key, value);
+      int marker;
+      while ((marker = in.read()) != -1) {
+        if (marker != ENTRY_MAGIC) {
+          throw new IOException("Corrupted entry separator");
+        }
+        K key = readKey(in);
+        V value = in.readBoolean() ? readValue(in) : null;
+        consumer.accept(new Entry<>(key, value));
+      }
     }
   }
 
