@@ -326,6 +326,79 @@ public class WorkerPoolTest {
   }
 
   @Test
+  public void testRetireWorkers_retiresWorkerPassedToBlockedThread() throws Exception {
+    WorkerKey key = createWorkerKey(fileSystem, "mnem", false);
+    Worker passedOn = workerPool.borrowWorker(key);
+    Worker other = workerPool.borrowWorker(key);
+    TestThread blockedBorrowThread =
+        new TestThread(
+            () -> assertThat(workerPool.borrowWorker(key)).isSameInstanceAs(passedOn));
+    blockedBorrowThread.start();
+    waitUntilBlocked(blockedBorrowThread);
+    // The pool is locked here, so the thread can't do anything between these two calls.
+    doAnswer(
+            args -> {
+              workerPool.returnWorker(key, passedOn);
+              workerPool.retireWorkers();
+              return false;
+            })
+        .when(factoryMock)
+        .validateWorker(key, other);
+
+    workerPool.returnWorker(key, other);
+
+    blockedBorrowThread.joinAndAssertState(10000);
+    workerPool.returnWorker(key, passedOn);
+    verify(factoryMock).destroyWorker(key, passedOn);
+    assertThat(workerPool.getIdleWorkers()).isEmpty();
+    assertThat(workerPool.getNumActive(key)).isEqualTo(0);
+    assertThat(workerPool.getMaxTotalPerKey(key)).isEqualTo(2);
+  }
+
+  @Test
+  public void testRetireWorkers_retiresProcessOfMultiplexWorkerThatIsBeingCreated()
+      throws Exception {
+    WorkerKey key = createWorkerKey(fileSystem, "mnem", true);
+    doAnswer(args -> createProxy(key)).when(factoryMock).create(key);
+    Worker idle = workerPool.borrowWorker(key);
+    doAnswer(
+            args -> {
+              Worker worker = createProxy(key);
+              workerPool.returnWorker(key, idle);
+              workerPool.retireWorkers();
+              return worker;
+            })
+        .when(factoryMock)
+        .create(key);
+
+    Worker worker = workerPool.borrowWorker(key);
+    workerPool.returnWorker(key, worker);
+
+    verify(factoryMock).destroyWorker(key, idle);
+    verify(factoryMock).destroyWorker(key, worker);
+    assertThat(workerPool.getIdleWorkers()).isEmpty();
+    assertThat(workerPool.getNumActive(key)).isEqualTo(0);
+    assertThat(workerPool.getMaxTotalPerKey(key)).isEqualTo(2);
+  }
+
+  private Worker createProxy(WorkerKey key) {
+    Path logFile = fileSystem.getPath("/logDir");
+    return new WorkerProxy(
+        key,
+        workerIds++,
+        logFile,
+        WorkerMultiplexerManager.getInstance(key, logFile),
+        fileSystem.getPath("/workDir"));
+  }
+
+  private static void waitUntilBlocked(Thread thread) {
+    while (thread.getState() != Thread.State.WAITING) {
+      assertThat(thread.getState()).isNotEqualTo(Thread.State.TERMINATED);
+      Thread.yield();
+    }
+  }
+
+  @Test
   public void testGetIdleWorkers() throws Exception {
     WorkerKey workerKey = createWorkerKey(fileSystem, "mnem", false);
     Worker worker1 = workerPool.borrowWorker(workerKey);
