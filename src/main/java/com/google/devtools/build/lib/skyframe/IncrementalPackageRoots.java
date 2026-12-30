@@ -13,18 +13,13 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe;
 
-import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static com.google.common.util.concurrent.Uninterruptibles.awaitTerminationUninterruptibly;
 
 import com.google.common.base.Ascii;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Sets;
 import com.google.common.eventbus.EventBus;
 import com.google.common.eventbus.Subscribe;
-import com.google.common.util.concurrent.Futures;
-import com.google.common.util.concurrent.ListenableFuture;
-import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.devtools.build.lib.actions.PackageRoots;
@@ -33,8 +28,8 @@ import com.google.devtools.build.lib.buildtool.SymlinkForest;
 import com.google.devtools.build.lib.buildtool.SymlinkForest.SymlinkPlantingException;
 import com.google.devtools.build.lib.cmdline.IgnoredSubdirectories;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
-import com.google.devtools.build.lib.collect.nestedset.NestedSet.Node;
 import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
@@ -45,11 +40,14 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Root;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.GuardedBy;
@@ -70,14 +68,15 @@ public class IncrementalPackageRoots implements PackageRoots {
 
   @GuardedBy("stateLock")
   @Nullable
-  private Set<NestedSet.Node> donePackages = Sets.newConcurrentHashSet();
+  private Set<NestedSet.Node> donePackages = new HashSet<>();
 
-  // Only tracks the symlinks lazily planted after the first eager planting wave.
+  // Only tracks symlinks of the main repository planted after the first eager planting wave.
   @GuardedBy("stateLock")
-  @Nullable
-  private Set<Path> lazilyPlantedSymlinks = Sets.newConcurrentHashSet();
+  private final Set<Path> lazilyPlantedSymlinks = new HashSet<>();
 
-  private final ListeningExecutorService symlinkPlantingPool;
+  @GuardedBy("stateLock")
+  private final Set<RepositoryName> attemptedExternalRepositories = new HashSet<>();
+
   private final Object stateLock = new Object();
   private final Path execroot;
   private final Root singleSourceRoot;
@@ -111,11 +110,6 @@ public class IncrementalPackageRoots implements PackageRoots {
     this.allowExternalRepositories = allowExternalRepositories;
     this.createOutputPath = createOutputPath;
     this.fallbackPackageRootLookup = fallbackPackageRootLookup;
-    this.symlinkPlantingPool =
-        MoreExecutors.listeningDecorator(
-            Executors.newFixedThreadPool(
-                SYMLINK_PLANTING_PARALLELISM,
-                new ThreadFactoryBuilder().setNameFormat("Non-eager Symlink planter %d").build()));
   }
 
   public static IncrementalPackageRoots createAndRegisterToEventBus(
@@ -284,118 +278,118 @@ public class IncrementalPackageRoots implements PackageRoots {
   @Subscribe
   public void lazilyPlantSymlinks(TopLevelTargetReadyForSymlinkPlanting event)
       throws AbruptExitException {
-    if (allowExternalRepositories || !maybeConflictingBaseNamesLowercase.isEmpty()) {
-      Set<NestedSet.Node> donePackagesLocalRef;
-      Set<Path> lazilyPlantedSymlinksLocalRef;
-      // May still race with analysisFinished, hence the synchronization.
-      synchronized (stateLock) {
-        if (donePackages == null || lazilyPlantedSymlinks == null) {
-          return;
-        }
-        donePackagesLocalRef = donePackages;
-        lazilyPlantedSymlinksLocalRef = lazilyPlantedSymlinks;
+    // Hold the lock until all symlinks are planted, so that none is planted after a shutdown.
+    synchronized (stateLock) {
+      if (donePackages == null) {
+        return;
       }
-
-      // Initial capacity: arbitrarily chosen.
-      // This list doesn't need to be thread-safe, as items are added sequentially.
-      List<ListenableFuture<Void>> futures = new ArrayList<>(128);
+      if (!allowExternalRepositories && maybeConflictingBaseNamesLowercase.isEmpty()) {
+        return;
+      }
+      Map<RepositoryName, Path> newRepositories = new HashMap<>();
+      List<Exception> failures = Collections.synchronizedList(new ArrayList<>());
       recursiveRegisterAndPlantMissingSymlinks(
-          event.transitivePackagesForSymlinkPlanting(),
-          donePackagesLocalRef,
-          lazilyPlantedSymlinksLocalRef,
-          futures);
-
-      // Now wait on the futures. After that, we can be sure that the symlinks have been planted.
-      try {
-        Futures.whenAllSucceed(futures).call(() -> null, directExecutor()).get();
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        // Bail
-      } catch (ExecutionException e) {
-        if (e.getCause() instanceof AbruptExitException) {
-          throw (AbruptExitException) e.getCause();
-        }
-        throw new IllegalStateException("Unexpected exception", e);
+          event.transitivePackagesForSymlinkPlanting(), newRepositories, failures);
+      plantSymlinksToExternalRepositories(newRepositories, failures);
+      if (!failures.isEmpty()) {
+        throwAbruptExitException(failures.getFirst());
       }
     }
   }
 
   @Subscribe
   public void analysisFinished(AnalysisPhaseCompleteEvent unused) {
-    shutdown(false);
+    shutdown();
   }
 
   /**
-   * Lazily plant the required symlinks that couldn't be planted in the initial eager planting wave.
+   * Records the roots of the packages and plants the symlinks in the main repository that couldn't
+   * be planted in the initial eager planting wave because of potential conflicts.
    *
-   * <p>There are 2 possibilities: either we're planting symlinks to the external repos, or there's
-   * potentially conflicting symlinks detected.
+   * <p>Adds the external repositories that no event has needed so far to {@code newRepositories}.
    */
+  @GuardedBy("stateLock")
   private void recursiveRegisterAndPlantMissingSymlinks(
       NestedSet<Package.Metadata> packages,
-      Set<Node> donePackagesRef,
-      Set<Path> lazilyPlantedSymlinksRef,
-      List<ListenableFuture<Void>> futures) {
+      Map<RepositoryName, Path> newRepositories,
+      List<Exception> failures) {
     // Optimization to prune subsequent traversals.
     // A false negative does not affect correctness.
-    if (!donePackagesRef.add(packages.toNode())) {
+    if (!donePackages.add(packages.toNode())) {
       return;
     }
 
-    synchronized (symlinkPlantingPool) {
-      // Some other thread shut down the executor, exit now.
-      if (symlinkPlantingPool.isShutdown()) {
-        return;
-      }
-      for (Package.Metadata pkg : packages.getLeaves()) {
-        futures.add(
-            symlinkPlantingPool.submit(
-                () -> plantSingleSymlinkForPackage(pkg, lazilyPlantedSymlinksRef)));
+    for (Package.Metadata pkg : packages.getLeaves()) {
+      PackageIdentifier pkgId = pkg.packageIdentifier();
+      if (isExternalRepository(pkgId)) {
+        threadSafeExternalRepoPackageRootsMap.putIfAbsent(pkgId, pkg.sourceRoot());
+        if (attemptedExternalRepositories.add(pkgId.getRepository())) {
+          newRepositories.put(pkgId.getRepository(), pkg.sourceRoot().asPath());
+        }
+      } else if (!maybeConflictingBaseNamesLowercase.isEmpty()) {
+        try {
+          plantPotentiallyConflictingSymlink(pkgId);
+        } catch (SymlinkPlantingException | RuntimeException e) {
+          failures.add(e);
+        }
       }
     }
     for (NestedSet<Package.Metadata> transitive : packages.getNonLeaves()) {
-      recursiveRegisterAndPlantMissingSymlinks(
-          transitive, donePackagesRef, lazilyPlantedSymlinksRef, futures);
+      recursiveRegisterAndPlantMissingSymlinks(transitive, newRepositories, failures);
     }
   }
 
-  private Void plantSingleSymlinkForPackage(
-      Package.Metadata pkg, Set<Path> lazilyPlantedSymlinksRef) throws AbruptExitException {
-    try {
-      PackageIdentifier pkgId = pkg.packageIdentifier();
-      if (isExternalRepository(pkgId)) {
-        threadSafeExternalRepoPackageRootsMap.putIfAbsent(
-            pkg.packageIdentifier(), pkg.sourceRoot());
-        SymlinkForest.plantSingleSymlinkForExternalRepo(
-            pkgId.getRepository(),
-            pkg.sourceRoot().asPath(),
-            execroot,
-            lazilyPlantedSymlinksRef);
-      } else if (!maybeConflictingBaseNamesLowercase.isEmpty()) {
-        String originalBaseName = pkgId.getTopLevelDir();
-        String baseNameLowercase = Ascii.toLowerCase(originalBaseName);
+  @GuardedBy("stateLock")
+  private void plantPotentiallyConflictingSymlink(PackageIdentifier pkgId)
+      throws SymlinkPlantingException {
+    String originalBaseName = pkgId.getTopLevelDir();
+    String baseNameLowercase = Ascii.toLowerCase(originalBaseName);
 
-        // As Skymeld only supports single package path at the moment, we only seek to symlink to
-        // the top-level dir i.e. what's directly under the source root.
-        Path link = execroot.getRelative(originalBaseName);
-        Path target = singleSourceRoot.getRelative(originalBaseName);
+    // As Skymeld only supports single package path at the moment, we only seek to symlink to
+    // the top-level dir i.e. what's directly under the source root.
+    Path link = execroot.getRelative(originalBaseName);
+    Path target = singleSourceRoot.getRelative(originalBaseName);
 
-        if (originalBaseName.isEmpty()
-            || !maybeConflictingBaseNamesLowercase.contains(baseNameLowercase)
-            || !SymlinkForest.symlinkShouldBePlanted(
-                prefix, ignoredPaths, originalBaseName, target)) {
-          // We should have already eagerly planted a symlink for this, or there's nothing to do.
-          return null;
-        }
-
-        if (lazilyPlantedSymlinksRef.add(link)) {
-          SymlinkForest.plantPotentiallyConflictingSymlink(link, target);
-        }
-      }
-    } catch (IOException | SymlinkPlantingException e) {
-      throwAbruptExitException(e);
+    if (originalBaseName.isEmpty()
+        || !maybeConflictingBaseNamesLowercase.contains(baseNameLowercase)
+        || !SymlinkForest.symlinkShouldBePlanted(prefix, ignoredPaths, originalBaseName, target)) {
+      // We should have already eagerly planted a symlink for this, or there's nothing to do.
+      return;
     }
-    return null;
+
+    if (lazilyPlantedSymlinks.add(link)) {
+      SymlinkForest.plantPotentiallyConflictingSymlink(link, target);
+    }
+  }
+
+  private void plantSymlinksToExternalRepositories(
+      Map<RepositoryName, Path> repositories, List<Exception> failures) {
+    if (repositories.isEmpty()) {
+      return;
+    }
+    ExecutorService executor =
+        repositories.size() == 1
+            ? MoreExecutors.newDirectExecutorService()
+            : Executors.newFixedThreadPool(
+                SYMLINK_PLANTING_PARALLELISM,
+                new ThreadFactoryBuilder().setNameFormat("Non-eager Symlink planter %d").build());
+    try {
+      repositories.forEach(
+          (repository, source) ->
+              executor.execute(
+                  () -> {
+                    try {
+                      SymlinkForest.plantSingleSymlinkForExternalRepo(
+                          repository, source, execroot, new HashSet<>());
+                    } catch (IOException | RuntimeException e) {
+                      failures.add(e);
+                    }
+                  }));
+    } finally {
+      executor.shutdown();
+      // Later events don't try these symlinks again, so finish them even if interrupted.
+      awaitTerminationUninterruptibly(executor);
+    }
   }
 
   private static void throwAbruptExitException(Exception e) throws AbruptExitException {
@@ -414,17 +408,13 @@ public class IncrementalPackageRoots implements PackageRoots {
     return !pkgId.getRepository().isMain();
   }
 
-  public void shutdown() {
-    shutdown(true);
-  }
-
   /**
    * Drops the intermediate states and stop receiving new events.
    *
    * <p>This essentially makes this instance read-only. Should be called when and only when all
    * analysis work is done in the build to free up some memory.
    */
-  private void shutdown(boolean now) {
+  public void shutdown() {
     // This instance is retained after a build via ArtifactFactory, so it's important that we remove
     // the reference to the eventBus here for it to be GC'ed.
     if (eventBus != null) {
@@ -433,18 +423,9 @@ public class IncrementalPackageRoots implements PackageRoots {
     }
     synchronized (stateLock) {
       donePackages = null;
-      lazilyPlantedSymlinks = null;
+      lazilyPlantedSymlinks.clear();
+      attemptedExternalRepositories.clear();
       maybeConflictingBaseNamesLowercase = ImmutableSet.of();
-    }
-    synchronized (symlinkPlantingPool) {
-      if (!symlinkPlantingPool.isShutdown()) {
-        if (now) {
-          symlinkPlantingPool.shutdownNow();
-        } else {
-          symlinkPlantingPool.shutdown();
-        }
-        awaitTerminationUninterruptibly(symlinkPlantingPool);
-      }
     }
   }
 }
