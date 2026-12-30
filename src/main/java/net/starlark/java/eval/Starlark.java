@@ -59,6 +59,9 @@ public final class Starlark {
   /** The Starlark None value. */
   public static final NoneType NONE = NoneType.NONE;
 
+  /** The Starlark {@code ...} value. */
+  public static final EllipsisValue ELLIPSIS = EllipsisValue.ELLIPSIS;
+
   /**
    * A sentinel value passed to optional parameters of StarlarkMethod-annotated methods to indicate
    * that no argument value was supplied.
@@ -357,6 +360,8 @@ public final class Starlark {
       return "dict";
     } else if (c.equals(NoneType.class)) {
       return "NoneType";
+    } else if (c.equals(EllipsisValue.class)) {
+      return "EllipsisType";
     } else if (c.equals(StarlarkFunction.class)) {
       return "function";
     } else if (c.equals(RangeList.class)) {

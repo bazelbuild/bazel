@@ -94,6 +94,13 @@ public class TypeResolverTest {
     assertThat(evalType("int")).isEqualTo(Types.INT);
     assertThat(evalType("float")).isEqualTo(Types.FLOAT);
     assertThat(evalType("str")).isEqualTo(Types.STR);
+    assertThat(evalType("EllipsisType")).isEqualTo(Types.ELLIPSIS);
+
+    var exception =
+        assertThrows(SyntaxError.Exception.class, () -> evalType("EllipsisType[bool]"));
+    assertThat(exception)
+        .hasMessageThat()
+        .isEqualTo("'EllipsisType' is not a type constructor, cannot be applied to '[bool]'");
   }
 
   @Test
