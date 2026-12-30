@@ -14,7 +14,9 @@ Unlike other events, `Aborted` does not have a corresponding ID type, because
 the `Aborted` event *replaces* events of other types. This event indicates that
 the build terminated early and the event ID it appears under was not produced
 normally. `Aborted` contains an enum and human-friendly description to explain
-why the build did not complete.
+why the build did not complete. For some loading failures, it also has a
+`failureDetail` with a machine-readable code and, if known, what the failure is
+about and where it occurred.
 
 For example, if a build is evaluating a target when the user interrupts Bazel,
 BEP contains an event like the following:
@@ -31,6 +33,61 @@ BEP contains an event like the following:
   },
   "aborted": {
     "reason": "USER_INTERRUPTED"
+  }
+}
+```
+
+A package that can't be loaded, or is loaded with errors, is also reported with
+an `Aborted` event, even in commands that don't build anything, such as `query`.
+With `--keep_going`, there is one for each such package; otherwise, Bazel stops
+early and reports at least the first failure. There is no such event for packages
+that load without errors, or for packages that Bazel loads only to resolve
+Starlark flags on the command line:
+
+```json
+{
+  "id": {
+    "package": {
+      "name": "//foo/bar"
+    }
+  },
+  "aborted": {
+    "reason": "LOADING_FAILURE",
+    "description": "no such package 'foo/bar': ...",
+    "failureDetail": {
+      "message": "...",
+      "subject": "foo/bar",
+      "packageLoading": {
+        "code": "BUILD_FILE_MISSING"
+      }
+    }
+  }
+}
+```
+
+If a target refers to a target that doesn't exist, although its package loads,
+the event has the label of the missing target. There is one event for each such
+label, even if several targets refer to it. Without `--keep_going`, Bazel stops
+early and reports at least the first label. Queries can also report labels that
+aren't in their result, for example with `--notool_deps`:
+
+```json
+{
+  "id": {
+    "unconfiguredLabel": {
+      "label": "//foo/bar:missing"
+    }
+  },
+  "aborted": {
+    "reason": "LOADING_FAILURE",
+    "description": "no such target '//foo/bar:missing': ...",
+    "failureDetail": {
+      "message": "no such target '//foo/bar:missing': ...",
+      "subject": "//foo/bar:missing",
+      "packageLoading": {
+        "code": "TARGET_MISSING"
+      }
+    }
   }
 }
 ```

@@ -602,6 +602,8 @@ public final class DependencyResolver {
                 e.getDetailedExitCode()));
       }
       case ToolchainException e -> {
+        // Skyframe doesn't replay the events of the targets that toolchain resolution looked up.
+        MissingTargetEvent.maybePost(listener, e);
         ConfiguredValueCreationException cvce =
             e.asConfiguredValueCreationException(targetAndConfiguration);
         listener.handle(Event.error(target.getLocation(), cvce.getMessage()));
@@ -890,7 +892,7 @@ public final class DependencyResolver {
         new AnalysisFailedCause(
             targetAndConfiguration.getLabel(),
             configurationIdMessage(targetAndConfiguration.getConfiguration()),
-            createDetailedExitCode(message));
+            createDetailedExitCode(message).withLocationIfAbsent(location));
     return new DependencyEvaluationException(
         new ConfiguredValueCreationException(
             location,

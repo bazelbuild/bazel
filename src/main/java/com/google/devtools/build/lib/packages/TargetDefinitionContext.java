@@ -836,7 +836,7 @@ public abstract class TargetDefinitionContext implements StarlarkThreadContext {
       }
       DetailedExitCode detailedExitCode = event.getProperty(DetailedExitCode.class);
       if (detailedExitCode != null && detailedExitCode.getFailureDetail() != null) {
-        return detailedExitCode.getFailureDetail();
+        return detailedExitCode.withLocationIfAbsent(event.getLocation()).getFailureDetail();
       }
       if (containsErrors()) {
         if (undetailedEvents == null) {

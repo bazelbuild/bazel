@@ -61,6 +61,7 @@ import com.google.devtools.build.lib.rules.Alias;
 import com.google.devtools.build.lib.skyframe.AspectCreationException;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
 import com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException;
+import com.google.devtools.build.lib.skyframe.MissingTargetEvent;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.config.PlatformMappingException;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
@@ -279,7 +280,12 @@ final class DependencyProducer
       Target parentTarget = parameters.target();
       parameters
           .transitiveState()
-          .addTransitiveCause(new LoadingFailedCause(toLabel, e.getDetailedExitCode()));
+          .addTransitiveCause(
+              new LoadingFailedCause(
+                  toLabel,
+                  e.getDetailedExitCode()
+                      .withLocationIfAbsent(TargetUtils.getLocationMaybe(parentTarget))));
+      MissingTargetEvent.maybePost(parameters.eventHandler(), e);
       parameters
           .eventHandler()
           .handle(

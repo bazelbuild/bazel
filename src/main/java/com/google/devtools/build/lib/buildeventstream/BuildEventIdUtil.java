@@ -20,6 +20,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Bui
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId.ActionCompletedId;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId.ConfigurationId;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.List;
@@ -213,6 +214,12 @@ public final class BuildEventIdUtil {
     BuildEventId.UnconfiguredLabelId labelId =
         BuildEventId.UnconfiguredLabelId.newBuilder().setLabel(internLabel(label)).build();
     return BuildEventId.newBuilder().setUnconfiguredLabel(labelId).build();
+  }
+
+  public static BuildEventId packageId(PackageIdentifier packageId) {
+    return BuildEventId.newBuilder()
+        .setPackage(BuildEventId.PackageId.newBuilder().setName(packageId.getCanonicalForm()))
+        .build();
   }
 
   public static BuildEventId aspectCompleted(

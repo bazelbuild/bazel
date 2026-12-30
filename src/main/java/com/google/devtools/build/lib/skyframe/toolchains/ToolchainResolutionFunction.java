@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.skyframe.toolchains.RegisteredToolchainsFun
 import com.google.devtools.build.lib.skyframe.toolchains.SingleToolchainResolutionFunction.InvalidConfigurationDuringToolchainResolutionException;
 import com.google.devtools.build.lib.skyframe.toolchains.SingleToolchainResolutionValue.SingleToolchainResolutionKey;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainTypeLookupUtil.InvalidToolchainTypeException;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionException;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -394,6 +395,8 @@ public class ToolchainResolutionFunction implements SkyFunction {
   /** Exception used when a toolchain type is required but no matching toolchain is found. */
   static final class UnresolvedToolchainsException extends ToolchainException {
 
+    private final Label firstMissingToolchainType;
+
     UnresolvedToolchainsException(
         PlatformInfo targetPlatformInfo, SequencedSet<ToolchainTypeInfo> missingToolchainTypes) {
       this(targetPlatformInfo, missingToolchainTypes, ImmutableMap.of());
@@ -404,11 +407,17 @@ public class ToolchainResolutionFunction implements SkyFunction {
         SequencedSet<ToolchainTypeInfo> missingToolchainTypes,
         Map<ToolchainTypeInfo, String> missingToolchainDiagnostics) {
       super(getMessage(targetPlatformInfo, missingToolchainTypes, missingToolchainDiagnostics));
+      this.firstMissingToolchainType = missingToolchainTypes.getFirst().typeLabel();
     }
 
     @Override
     protected Code getDetailedCode() {
       return Code.NO_MATCHING_TOOLCHAIN;
+    }
+
+    @Override
+    public DetailedExitCode getDetailedExitCode() {
+      return super.getDetailedExitCode().withSubjectIfAbsent(firstMissingToolchainType.toString());
     }
 
     private static String getMessage(

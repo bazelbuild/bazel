@@ -20,6 +20,8 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId;
 import com.google.devtools.build.lib.buildeventstream.GenericBuildEvent;
+import com.google.devtools.build.lib.cmdline.TargetParsingException;
+import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import java.util.Collection;
 import java.util.List;
 
@@ -28,11 +30,14 @@ public final class PatternExpandingError implements BuildEvent {
 
   private final List<String> pattern;
   private final String message;
+  private final FailureDetail failureDetail;
   private final boolean skipped;
 
-  private PatternExpandingError(List<String> pattern, String message, boolean skipped) {
+  private PatternExpandingError(
+      List<String> pattern, TargetParsingException exception, boolean skipped) {
     this.pattern = pattern;
-    this.message = message;
+    this.message = exception.getMessage();
+    this.failureDetail = exception.getDetailedExitCode().getFailureDetail();
     this.skipped = skipped;
   }
 
@@ -40,18 +45,19 @@ public final class PatternExpandingError implements BuildEvent {
     return pattern;
   }
 
-  public static PatternExpandingError failed(List<String> pattern, String message) {
-    return new PatternExpandingError(pattern, message, false);
+  public static PatternExpandingError failed(
+      List<String> pattern, TargetParsingException exception) {
+    return new PatternExpandingError(pattern, exception, false);
   }
 
-  public static PatternExpandingError failed(String term, String message) {
-    return new PatternExpandingError(ImmutableList.of(term), message, false);
+  public static PatternExpandingError failed(String term, TargetParsingException exception) {
+    return new PatternExpandingError(ImmutableList.of(term), exception, false);
   }
 
   // This is unused right now - when we generate the error, we don't know if we're in keep_going
   // mode or not.
-  public static PatternExpandingError skipped(String term, String message) {
-    return new PatternExpandingError(ImmutableList.of(term), message, true);
+  public static PatternExpandingError skipped(String term, TargetParsingException exception) {
+    return new PatternExpandingError(ImmutableList.of(term), exception, true);
   }
 
   @Override
@@ -74,6 +80,7 @@ public final class PatternExpandingError implements BuildEvent {
         BuildEventStreamProtos.Aborted.newBuilder()
             .setReason(BuildEventStreamProtos.Aborted.AbortReason.LOADING_FAILURE)
             .setDescription(message)
+            .setFailureDetail(failureDetail)
             .build();
     return GenericBuildEvent.protoChaining(this).setAborted(failure).build();
   }

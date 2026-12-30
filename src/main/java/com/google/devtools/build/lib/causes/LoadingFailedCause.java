@@ -22,6 +22,7 @@ import com.google.devtools.build.lib.util.DetailedExitCode;
  */
 public class LoadingFailedCause extends LabelCause {
   public LoadingFailedCause(Label label, DetailedExitCode detailedExitCode) {
-    super(label, detailedExitCode);
+    // Dependent targets are reported with this exit code, but the failure is about this label.
+    super(label, detailedExitCode.withSubjectIfAbsent(label.toString()));
   }
 }

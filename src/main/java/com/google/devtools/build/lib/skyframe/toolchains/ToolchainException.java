@@ -22,7 +22,6 @@ import com.google.devtools.build.lib.causes.Cause;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.server.FailureDetails;
-import com.google.devtools.build.lib.server.FailureDetails.Analysis;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Toolchain.Code;
 import com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException;
@@ -67,16 +66,24 @@ public abstract class ToolchainException extends Exception implements DetailedEx
    */
   public ConfiguredValueCreationException asConfiguredValueCreationException(
       TargetAndConfiguration targetAndConfiguration) {
+    DetailedExitCode detailedExitCode = getDetailedExitCode();
+    // Targets that depend on this one are reported with the exit code of the cause, so it keeps the
+    // code and subject of the failure.
     Cause cause =
         new AnalysisFailedCause(
             targetAndConfiguration.getLabel(),
             configurationIdMessage(targetAndConfiguration.getConfiguration()),
-            createDetailedExitCode(
-                StringUtil.formatNested(
-                    String.format(
-                        "While resolving toolchains for target %s",
-                        targetAndConfiguration.getLabel()),
-                    getMessage())));
+            DetailedExitCode.of(
+                    detailedExitCode.getExitCode(),
+                    detailedExitCode.getFailureDetail().toBuilder()
+                        .setMessage(
+                            StringUtil.formatNested(
+                                String.format(
+                                    "While resolving toolchains for target %s",
+                                    targetAndConfiguration.getLabel()),
+                                getMessage()))
+                        .build())
+                .withLocationIfAbsent(targetAndConfiguration.getTarget().getLocation()));
     return new ConfiguredValueCreationException(
         targetAndConfiguration.getTarget(),
         targetAndConfiguration.getConfiguration().getEventId(),
@@ -84,7 +91,7 @@ public abstract class ToolchainException extends Exception implements DetailedEx
             String.format("While resolving toolchains for target %s", targetAndConfiguration),
             getMessage()),
         NestedSetBuilder.create(Order.STABLE_ORDER, cause),
-        getDetailedExitCode());
+        detailedExitCode);
   }
 
   public static ConfigurationId configurationIdMessage(
@@ -93,14 +100,5 @@ public abstract class ToolchainException extends Exception implements DetailedEx
       return ConfigurationId.newBuilder().setId("none").build();
     }
     return ConfigurationId.newBuilder().setId(configuration.checksum()).build();
-  }
-
-  private static DetailedExitCode createDetailedExitCode(String message) {
-    return DetailedExitCode.of(
-        FailureDetail.newBuilder()
-            .setMessage(message)
-            .setAnalysis(
-                Analysis.newBuilder().setCode(Analysis.Code.CONFIGURED_VALUE_CREATION_FAILED))
-            .build());
   }
 }
