@@ -324,10 +324,10 @@ public final class SandboxHelpers {
    * not allow deleting an open file, so an unchanged copy must be kept rather than recopied.
    *
    * <p>A copy is kept if its size and digest match the input's metadata from {@link
-   * SandboxInputs#getInputMetadata}. The persistent worker's own {@code workerFiles} cannot change
-   * while the worker lives, since their digests are part of the worker key, so a copy of one is
-   * also kept if its size and modification time match its source. Any other copy is deleted and
-   * copied again.
+   * SandboxInputs#getInputMetadata}. If a copy of one of the worker's own {@code workerFiles} can't
+   * be read, because the worker has it open exclusively, it is kept if its size and modification
+   * time match its source, since a new worker would open it like that again. Any other copy is
+   * deleted and copied again.
    */
   public static void cleanExisting(
       Path root,
@@ -363,6 +363,7 @@ public final class SandboxHelpers {
         parent = parent.getParentDirectory();
       }
     }
+    EditTimestamp timestamp = new EditTimestamp(root);
     if (sandboxContents == null) {
       cleanRecursively(
           root,
@@ -372,7 +373,8 @@ public final class SandboxHelpers {
           workDir,
           prefixDirs,
           treeDeleter,
-          workerFiles);
+          workerFiles,
+          timestamp);
     } else {
       cleanRecursivelyWithInMemoryContents(
           root,
@@ -384,7 +386,8 @@ public final class SandboxHelpers {
           prefixDirs,
           treeDeleter,
           sandboxContents,
-          workerFiles);
+          workerFiles,
+          timestamp);
     }
   }
 
@@ -402,7 +405,8 @@ public final class SandboxHelpers {
       Set<PathFragment> prefixDirs,
       TreeDeleter treeDeleter,
       SandboxContents stashContents,
-      Set<PathFragment> workerFiles)
+      Set<PathFragment> workerFiles,
+      EditTimestamp timestamp)
       throws IOException, InterruptedException {
     Preconditions.checkNotNull(stashContents);
     for (var dirent : stashContents.fileMap().entrySet()) {
@@ -431,7 +435,12 @@ public final class SandboxHelpers {
         // The input was staged as a copy, whose source may have changed; see cleanExisting.
         shouldKeep =
             isUnchangedCopy(
-                absPath, pathRelativeToWorkDir, expectedTarget.asFragment(), inputs, workerFiles);
+                absPath,
+                pathRelativeToWorkDir,
+                expectedTarget.asFragment(),
+                inputs,
+                workerFiles,
+                timestamp);
       }
       if (shouldKeep) {
         Preconditions.checkState(inputsToCreate.remove(pathRelativeToWorkDir));
@@ -477,7 +486,8 @@ public final class SandboxHelpers {
             prefixDirs,
             treeDeleter,
             dirent.getValue(),
-            workerFiles);
+            workerFiles,
+            timestamp);
         dirsToCreate.remove(pathRelativeToWorkDir);
       } else {
         treeDeleter.deleteTree(absPath);
@@ -507,7 +517,8 @@ public final class SandboxHelpers {
       Path workDir,
       Set<PathFragment> prefixDirs,
       @Nullable TreeDeleter treeDeleter,
-      Set<PathFragment> workerFiles)
+      Set<PathFragment> workerFiles,
+      EditTimestamp timestamp)
       throws IOException, InterruptedException {
     for (Dirent dirent : root.readdir(Symlinks.NOFOLLOW)) {
       if (Thread.interrupted()) {
@@ -527,7 +538,12 @@ public final class SandboxHelpers {
           inputsToCreate.remove(pathRelativeToWorkDir);
         } else if (FILE.equals(dirent.getType())
             && isUnchangedCopy(
-                absPath, pathRelativeToWorkDir, targetPath.get(), inputs, workerFiles)) {
+                absPath,
+                pathRelativeToWorkDir,
+                targetPath.get(),
+                inputs,
+                workerFiles,
+                timestamp)) {
           // An unchanged copy that the running worker may hold open; see cleanExisting.
           inputsToCreate.remove(pathRelativeToWorkDir);
         } else if (DIRECTORY.equals(dirent.getType())) {
@@ -551,7 +567,8 @@ public final class SandboxHelpers {
               workDir,
               prefixDirs,
               treeDeleter,
-              workerFiles);
+              workerFiles,
+              timestamp);
           dirsToCreate.remove(pathRelativeToWorkDir);
         } else {
           if (treeDeleter == null) {
@@ -577,10 +594,17 @@ public final class SandboxHelpers {
       PathFragment input,
       PathFragment target,
       SandboxInputs inputs,
-      Set<PathFragment> workerFiles)
+      Set<PathFragment> workerFiles,
+      EditTimestamp timestamp)
       throws IOException {
-    return (workerFiles.contains(input) && hasSameSizeAndModificationTime(copy, target))
-        || hasSizeAndDigestOfInput(copy, input, inputs);
+    try {
+      return hasSizeAndDigestOfInput(copy, input, inputs, timestamp);
+    } catch (IOException e) {
+      if (workerFiles.contains(input) && hasSameSizeAndModificationTime(copy, target)) {
+        return true;
+      }
+      throw e;
+    }
   }
 
   /**
@@ -602,11 +626,12 @@ public final class SandboxHelpers {
 
   /**
    * Returns whether {@code copy} is a regular file with the size and digest that {@code inputs}
-   * knows for {@code input}. The copy is only read once as long as it doesn't change, since {@link
-   * DigestUtils} remembers its digest.
+   * knows for {@code input}. The copy is usually only read once as long as it doesn't change, since
+   * {@link DigestUtils} remembers its digest.
    */
   private static boolean hasSizeAndDigestOfInput(
-      Path copy, PathFragment input, SandboxInputs inputs) throws IOException {
+      Path copy, PathFragment input, SandboxInputs inputs, EditTimestamp timestamp)
+      throws IOException {
     FileArtifactValue metadata = inputs.getInputMetadata(input);
     byte[] digest = metadata == null ? null : metadata.getDigest();
     if (digest == null || digest.length == 0) {
@@ -616,11 +641,36 @@ public final class SandboxHelpers {
     if (stat == null || !stat.isFile() || stat.getSize() != metadata.getSize()) {
       return false;
     }
-    // On Windows, the change time is looked up when it is first needed. DigestUtils only needs it
-    // after reading the file, but then a write in between would be cached under the old digest.
-    var unused = stat.getLastChangeTimeNanos();
     return Arrays.equals(
-        DigestUtils.getDigestWithManualFallback(copy, SyscallCache.NO_CACHE, stat), digest);
+        timestamp.isAfter(stat.getLastChangeTimeNanos())
+            ? DigestUtils.getDigestWithManualFallback(copy, SyscallCache.NO_CACHE, stat)
+            : copy.getDigest(),
+        digest);
+  }
+
+  /**
+   * Tells whether the contents of a file can be remembered for its change time.
+   *
+   * <p>An edit in the same tick of the file system's clock as the last change can leave the change
+   * time as it is. So the last change must be older than a timestamp, which is only taken when none
+   * is known that is late enough. Any edit after that gives the file times at or after it.
+   */
+  private static final class EditTimestamp {
+    private final Path dir;
+    private long timestamp = Long.MIN_VALUE;
+
+    /** See {@link #takeContentMapTimestamp} for {@code dir}. */
+    EditTimestamp(Path dir) {
+      this.dir = dir;
+    }
+
+    /** Returns whether every later edit of a file gives it a time after {@code fileTime}. */
+    boolean isAfter(long fileTime) throws IOException {
+      if (fileTime >= timestamp) {
+        timestamp = takeContentMapTimestamp(dir);
+      }
+      return fileTime < timestamp;
+    }
   }
 
   /**
