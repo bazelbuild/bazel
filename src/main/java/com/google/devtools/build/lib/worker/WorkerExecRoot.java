@@ -79,7 +79,7 @@ final class WorkerExecRoot {
     // TODO(tjgq): Consider doing this asynchronously in between worker invocations.
     if (sandboxContents != null) {
       SandboxHelpers.updateContentMap(
-          workDir.getParentDirectory(), sandboxContentsTimestamp, sandboxContents);
+          workDir.getParentDirectory(), execRoot, sandboxContentsTimestamp, sandboxContents);
     }
 
     // Then do a full traversal of the parent directory of `workDir`. This will use what we computed
@@ -106,7 +106,8 @@ final class WorkerExecRoot {
     if (useInMemoryTracking) {
       sandboxContents = SandboxHelpers.createContentMap(workDir, execRoot, inputs, outputs);
       sandboxContentsTimestamp =
-          SandboxHelpers.takeContentMapTimestamp(workDir.getParentDirectory());
+          SandboxHelpers.takeContentMapTimestamp(
+              workDir.getParentDirectory().getParentDirectory());
     }
   }
 
