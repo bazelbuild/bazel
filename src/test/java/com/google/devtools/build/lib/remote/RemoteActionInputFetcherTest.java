@@ -14,6 +14,7 @@
 package com.google.devtools.build.lib.remote;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 
@@ -286,6 +287,64 @@ public class RemoteActionInputFetcherTest extends ActionInputPrefetcherTestBase 
   }
 
   @Test
+  public void rewoundActionOutput_localDeletedAndNotInCache_lost() throws Exception {
+    Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
+    Artifact a = createLocalArtifact("file", "hello world", metadata);
+    AbstractActionInputPrefetcher prefetcher = createPrefetcher(new HashMap<>());
+
+    // The action is rewound again, which deletes its output.
+    prefetcher.handleRewoundActionOutputs(ImmutableList.of(a));
+    a.getPath().delete();
+
+    var e =
+        assertThrows(
+            BulkTransferException.class,
+            () ->
+                wait(
+                    prefetcher.prefetchFilesInterruptibly(
+                        action,
+                        metadata.keySet(),
+                        metadata::get,
+                        Priority.MEDIUM,
+                        Reason.INPUTS)));
+
+    assertThat(
+            e.getLostArtifacts(execPath -> execPath.equals(a.getExecPath()) ? a : null)
+                .byDigest()
+                .values())
+        .containsExactly(a);
+  }
+
+  @Test
+  public void rewoundActionOutput_localDeletedAndConsumedThroughSymlinkArtifact_redownloaded()
+      throws Exception {
+    Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
+    Map<HashCode, byte[]> cas = new HashMap<>();
+    Artifact target = createLocalArtifact("target", "hello world", metadata);
+    FileArtifactValue targetMetadata = metadata.remove(target);
+    cas.put(HashCode.fromBytes(targetMetadata.getDigest()), "hello world".getBytes(UTF_8));
+    Path linkPath = artifactRoot.getRoot().getRelative("link");
+    linkPath.createSymbolicLink(target.getPath());
+    Artifact link = ActionsTestUtil.createArtifact(artifactRoot, linkPath);
+    metadata.put(
+        link,
+        FileArtifactValue.createFromExistingWithResolvedPath(
+            targetMetadata, target.getPath().asFragment()));
+    AbstractActionInputPrefetcher prefetcher = createPrefetcher(cas);
+
+    // Only the action that generates the target is rewound, so the symlink still exists.
+    prefetcher.handleRewoundActionOutputs(ImmutableList.of(target));
+    target.getPath().delete();
+
+    wait(
+        prefetcher.prefetchFilesInterruptibly(
+            action, metadata.keySet(), metadata::get, Priority.MEDIUM, Reason.INPUTS));
+
+    assertThat(linkPath.isSymbolicLink()).isTrue();
+    assertThat(FileSystemUtils.readContent(linkPath, UTF_8)).isEqualTo("hello world");
+  }
+
+  @Test
   public void prefetchFiles_execRootOnOverlayFileSystem_replacesParentFile() throws Exception {
     Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
     Map<HashCode, byte[]> cas = new HashMap<>();
@@ -311,6 +370,21 @@ public class RemoteActionInputFetcherTest extends ActionInputPrefetcherTestBase 
 
     assertThat(FileSystemUtils.readContent(a.getPath(), StandardCharsets.UTF_8))
         .isEqualTo("hello world");
+  }
+
+  /** Creates an artifact with the metadata of the output of a locally executed action. */
+  private Artifact createLocalArtifact(
+      String rootRelativePath, String contents, Map<ActionInput, FileArtifactValue> metadata)
+      throws IOException {
+    Path path = artifactRoot.getRoot().getRelative(rootRelativePath);
+    path.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContent(path, UTF_8, contents);
+    Artifact artifact = ActionsTestUtil.createArtifact(artifactRoot, path);
+    metadata.put(
+        artifact,
+        FileArtifactValue.createForNormalFile(
+            path.getDigest(), FileContentsProxy.create(path.stat()), path.getFileSize()));
+    return artifact;
   }
 
   private CombinedCache newCombinedCache(DigestUtil digestUtil, Map<HashCode, byte[]> cas) {
