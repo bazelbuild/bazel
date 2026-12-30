@@ -67,7 +67,6 @@ import com.google.devtools.build.lib.actions.SpawnResult;
 import com.google.devtools.build.lib.actions.SpawnResult.Status;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperException;
-import com.google.devtools.build.lib.clock.JavaClock;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.events.Event;
@@ -107,7 +106,7 @@ import com.google.devtools.build.lib.vfs.OutputService;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SyscallCache;
-import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.build.lib.vfs.util.EmulatedSymlinksFileSystem;
 import com.google.devtools.common.options.Options;
 import com.google.protobuf.ByteString;
 import java.io.IOException;
@@ -145,7 +144,7 @@ public class RemoteSpawnCacheTest {
 
   @Mock private Predicate<ActionAnalysisMetadata> wasRewound;
 
-  private FileSystem fs;
+  private EmulatedSymlinksFileSystem fs;
   private boolean renameReplacesDirectories = true;
   private DigestUtil digestUtil;
   private Path execRoot;
@@ -331,6 +330,13 @@ public class RemoteSpawnCacheTest {
   }
 
   private static Spawn pathMappedSpawnWithTreeOutput(String configSegment, ArtifactRoot root) {
+    return pathMappedSpawnWithOutput(
+        configSegment,
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            root, "%s/bin/dir".formatted(configSegment)));
+  }
+
+  private static Spawn pathMappedSpawnWithOutput(String configSegment, Artifact output) {
     return new SimpleSpawn(
         new FakeOwner("Mnemonic", "Progress Message", "//dummy:label"),
         ImmutableList.of("tool"),
@@ -341,9 +347,7 @@ public class RemoteSpawnCacheTest {
             ImmutableList.of(
                 ActionInputHelper.fromPath("bazel-bin/%s/bin/input".formatted(configSegment)))),
         /* tools= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-        /* outputs= */ ImmutableSet.of(
-            ActionsTestUtil.createTreeArtifactWithGeneratingAction(
-                root, "%s/bin/dir".formatted(configSegment))),
+        /* outputs= */ ImmutableSet.of(output),
         /* mandatoryOutputs= */ null,
         ResourceSet.ZERO,
         execPath ->
@@ -400,7 +404,7 @@ public class RemoteSpawnCacheTest {
   public final void setUp() throws Exception {
     MockitoAnnotations.initMocks(this);
     fs =
-        new InMemoryFileSystem(new JavaClock(), DigestHashFunction.SHA256) {
+        new EmulatedSymlinksFileSystem() {
           @Override
           public void renameTo(PathFragment sourcePath, PathFragment targetPath)
               throws IOException {
@@ -411,6 +415,7 @@ public class RemoteSpawnCacheTest {
             super.renameTo(sourcePath, targetPath);
           }
         };
+    fs.setEmulateSymlinks(false);
     digestUtil = new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
     execRoot = fs.getPath("/exec/root");
     execRoot.createDirectoryAndParents();
@@ -1044,6 +1049,103 @@ public class RemoteSpawnCacheTest {
         .isEqualTo("hello");
     onUploadComplete.get().run();
     assertThat(cache.getInFlightExecutionsSize()).isEqualTo(0);
+  }
+
+  @Test
+  public void pathMappedActionWithSymlinkToExistingFileIsDeduplicatedWithEmulatedSymlinks()
+      throws Exception {
+    Path target = execRoot.getRelative("target");
+    assertSymlinkIsDeduplicatedWithEmulatedSymlinks(target.asFragment(), target);
+  }
+
+  @Test
+  public void pathMappedActionWithRelativeSymlinkIsDeduplicatedWithEmulatedSymlinks()
+      throws Exception {
+    assertSymlinkIsDeduplicatedWithEmulatedSymlinks(
+        PathFragment.create("target"), execRoot.getRelative("bazel-bin/k8-opt/bin/target"));
+  }
+
+  private void assertSymlinkIsDeduplicatedWithEmulatedSymlinks(
+      PathFragment firstTarget, Path expectedSecondTarget) throws Exception {
+    ArtifactRoot outputRoot = ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "bazel-bin");
+    Artifact firstLink =
+        ActionsTestUtil.createUnresolvedSymlinkArtifact(outputRoot, "k8-fastbuild/bin/link");
+    Artifact secondLink =
+        ActionsTestUtil.createUnresolvedSymlinkArtifact(outputRoot, "k8-opt/bin/link");
+    firstLink.getPath().getParentDirectory().createDirectoryAndParents();
+    firstLink.getPath().createSymbolicLink(firstTarget);
+    expectedSecondTarget.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContent(expectedSecondTarget, UTF_8, "hello");
+
+    deduplicateWithEmulatedSymlinks(
+        pathMappedSpawnWithOutput("k8-fastbuild", firstLink),
+        pathMappedSpawnWithOutput("k8-opt", secondLink));
+
+    assertThat(secondLink.getPath().readSymbolicLink())
+        .isEqualTo(expectedSecondTarget.asFragment());
+  }
+
+  @Test
+  public void pathMappedActionWithSymlinksInTreeOutputIsDeduplicatedWithEmulatedSymlinks()
+      throws Exception {
+    ArtifactRoot outputRoot = ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "bazel-bin");
+    Path firstDir = execRoot.getRelative("bazel-bin/k8-fastbuild/bin/dir");
+    Path secondDir = execRoot.getRelative("bazel-bin/k8-opt/bin/dir");
+    firstDir.getRelative("subdir").createDirectoryAndParents();
+    FileSystemUtils.writeContent(firstDir.getRelative("file"), UTF_8, "hello");
+    // Sorted before the target, so that the link can't rely on the order of the directory entries.
+    firstDir.getRelative("a_file_link").createSymbolicLink(PathFragment.create("file"));
+    firstDir.getRelative("a_dir_link").createSymbolicLink(PathFragment.create("subdir"));
+    firstDir.getRelative("subdir/link").createSymbolicLink(PathFragment.create("../file"));
+    secondDir.createDirectoryAndParents();
+
+    deduplicateWithEmulatedSymlinks(
+        pathMappedSpawnWithTreeOutput("k8-fastbuild", outputRoot),
+        pathMappedSpawnWithTreeOutput("k8-opt", outputRoot));
+
+    assertThat(FileSystemUtils.readContent(secondDir.getRelative("a_file_link"), UTF_8))
+        .isEqualTo("hello");
+    assertThat(secondDir.getRelative("a_dir_link").readSymbolicLink())
+        .isEqualTo(secondDir.getRelative("subdir").asFragment());
+    assertThat(FileSystemUtils.readContent(secondDir.getRelative("subdir/link"), UTF_8))
+        .isEqualTo("hello");
+  }
+
+  /**
+   * Deduplicates the second spawn against the first one, whose outputs must already exist. Only
+   * Bazel emulates symlinks, so the first spawn's outputs can contain native ones.
+   */
+  private void deduplicateWithEmulatedSymlinks(Spawn firstSpawn, Spawn secondSpawn)
+      throws Exception {
+    RemoteSpawnCache cache = createRemoteSpawnCache();
+    FakeActionInputFileCache firstFakeFileCache = new FakeActionInputFileCache(execRoot);
+    firstFakeFileCache.createScratchInput(
+        Iterables.getOnlyElement(firstSpawn.getInputFiles().flatten()), "xyz");
+    SpawnExecutionContext firstPolicy =
+        createSpawnExecutionContext(firstSpawn, execRoot, firstFakeFileCache, outErr);
+    FakeActionInputFileCache secondFakeFileCache = new FakeActionInputFileCache(execRoot);
+    secondFakeFileCache.createScratchInput(
+        Iterables.getOnlyElement(secondSpawn.getInputFiles().flatten()), "xyz");
+    SpawnExecutionContext secondPolicy =
+        createSpawnExecutionContext(secondSpawn, execRoot, secondFakeFileCache, outErr);
+
+    RemoteExecutionService remoteExecutionService = cache.getRemoteExecutionService();
+    Mockito.doCallRealMethod().when(remoteExecutionService).waitForAndReuseOutputs(any(), any());
+    Mockito.doNothing().when(remoteExecutionService).uploadOutputs(any(), any(), any(), any());
+
+    try (CacheHandle firstCacheHandle = cache.lookup(firstSpawn, firstPolicy)) {
+      firstCacheHandle.store(
+          new SpawnResult.Builder()
+              .setExitCode(0)
+              .setStatus(Status.SUCCESS)
+              .setRunnerName("test")
+              .build());
+    }
+    fs.setEmulateSymlinks(true);
+    CacheHandle secondCacheHandle = cache.lookup(secondSpawn, secondPolicy);
+
+    assertThat(secondCacheHandle.hasResult()).isTrue();
+    assertThat(secondCacheHandle.getResult().getRunnerName()).isEqualTo("deduplicated");
   }
 
   @Test
