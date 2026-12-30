@@ -197,7 +197,7 @@ java_library(
     srcs = ["NoTestsFound.java"],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
-        "//src/main/java/com/google/devtools/build/lib/util:exit_code",
+        "//src/main/java/com/google/devtools/build/lib/util:detailed_exit_code",
         "//third_party/java/guava:collect",
     ],
 )

@@ -183,9 +183,7 @@ public class TestCommand implements BlazeCommand {
                           FailureDetails.TestCommand.newBuilder().setCode(Code.TEST_WITH_NOANALYZE))
                       .build())
               : buildResult.getDetailedExitCode();
-      env.getEventBus()
-          .post(
-              new TestingCompleteEvent(detailedExitCode.getExitCode(), buildResult.getStopTime()));
+      env.getEventBus().post(new TestingCompleteEvent(detailedExitCode, buildResult.getStopTime()));
       return BlazeCommandResult.detailedExitCode(detailedExitCode);
     }
 
@@ -203,23 +201,20 @@ public class TestCommand implements BlazeCommand {
                       .setTestCommand(
                           FailureDetails.TestCommand.newBuilder().setCode(Code.NO_TEST_TARGETS))
                       .build());
-          env.getEventBus()
-              .post(new NoTestsFound(detailedExitCode.getExitCode(), buildResult.getStopTime()));
+          env.getEventBus().post(new NoTestsFound(detailedExitCode, buildResult.getStopTime()));
           return BlazeCommandResult.detailedExitCode(detailedExitCode);
         }
         env.getEventBus()
             .post(
                 new TestingCompleteEvent(
-                    buildResult.getDetailedExitCode().getExitCode(), buildResult.getStopTime()));
+                    buildResult.getDetailedExitCode(), buildResult.getStopTime()));
         return BlazeCommandResult.detailedExitCode(buildResult.getDetailedExitCode());
       }
       // This can happen if there were errors in the target parsing or loading phase.
       String message = "Couldn't start the build. Unable to run tests";
       env.getReporter().handle(Event.error(message));
       DetailedExitCode detailedExitCode = buildResult.getDetailedExitCode();
-      env.getEventBus()
-          .post(
-              new TestingCompleteEvent(detailedExitCode.getExitCode(), buildResult.getStopTime()));
+      env.getEventBus().post(new TestingCompleteEvent(detailedExitCode, buildResult.getStopTime()));
       return BlazeCommandResult.detailedExitCode(detailedExitCode);
     }
 
@@ -236,8 +231,7 @@ public class TestCommand implements BlazeCommand {
                           FailureDetails.TestCommand.newBuilder().setCode(Code.NO_TEST_TARGETS))
                       .build())
               : buildResult.getDetailedExitCode();
-      env.getEventBus()
-          .post(new NoTestsFound(detailedExitCode.getExitCode(), buildResult.getStopTime()));
+      env.getEventBus().post(new NoTestsFound(detailedExitCode, buildResult.getStopTime()));
       return BlazeCommandResult.detailedExitCode(detailedExitCode);
     }
 
@@ -257,8 +251,7 @@ public class TestCommand implements BlazeCommand {
     DetailedExitCode detailedExitCode =
         DetailedExitCode.DetailedExitCodeComparator.chooseMoreImportantWithFirstIfTie(
             buildResult.getDetailedExitCode(), testResults);
-    env.getEventBus()
-        .post(new TestingCompleteEvent(detailedExitCode.getExitCode(), buildResult.getStopTime()));
+    env.getEventBus().post(new TestingCompleteEvent(detailedExitCode, buildResult.getStopTime()));
     return BlazeCommandResult.detailedExitCode(detailedExitCode);
   }
 

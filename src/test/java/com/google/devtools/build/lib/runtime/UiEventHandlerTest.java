@@ -31,6 +31,7 @@ import com.google.devtools.build.lib.actions.RunningActionEvent;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil.NullAction;
 import com.google.devtools.build.lib.analysis.AnalysisPhaseCompleteEvent;
+import com.google.devtools.build.lib.analysis.NoBuildRequestFinishedEvent;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
@@ -310,6 +311,21 @@ public class UiEventHandlerTest {
       // Unterminated strings are saved in memory and not pushed out at all.
       assertThat(output.flushed).isEmpty();
       assertThat(output.writtenSinceFlush).isEmpty();
+    }
+
+    @Test
+    public void noBuildFinished_withoutCurses_doesNotRepeatProgressBar() {
+      uiOptions.setShowProgress(true);
+      uiOptions.setUseCursesEnum(UseCurses.NO);
+      createUiEventHandler();
+      output.flush();
+      output.flushed.clear();
+
+      uiEventHandler.noBuildFinished(
+          new NoBuildRequestFinishedEvent(DetailedExitCode.success(), /* finishTimeMillis= */ 0));
+
+      output.flush();
+      assertThat(String.join("", output.flushed)).isEmpty();
     }
 
     private Event output(String message) {

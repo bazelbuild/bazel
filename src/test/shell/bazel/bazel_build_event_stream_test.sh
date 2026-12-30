@@ -327,4 +327,108 @@ EOF
   expect_not_log "arg2"
 }
 
+# Runs a Bazel command that has to fail, and checks that its build event stream
+# has one last message and one finished event with the given failure detail.
+# Usage: expect_failure_detail <category> <code> <command> [args...]
+function expect_failure_detail() {
+  local -r category="$1" code="$2" command="$3"
+  shift 3
+  rm -f bep.txt
+  bazel "$command" --build_event_text_file=bep.txt "$@" >& "$TEST_log" \
+    && fail "expected bazel $command $* to fail"
+  check_failure_detail "$category" "$code"
+}
+
+# Checks the build event stream in bep.txt. An empty code matches any code.
+function check_failure_detail() {
+  local -r category="$1" code="$2"
+  cat bep.txt >> "$TEST_log"
+  expect_log_once '^finished {'
+  expect_log_once '^last_message: true'
+  sed -n '/^finished {/,/^}/p' bep.txt > "$TEST_log"
+  expect_log_once '^  failure_detail {'
+  expect_log_once "^    $category {"
+  [[ -z "$code" ]] || expect_log_once "^      code: $code\$"
+}
+
+function test_failure_detail_unknown_module() {
+  mkdir registry
+  echo 'bazel_dep(name = "unknown_module", version = "1.0")' > MODULE.bazel
+  local -r registry="--registry=file://$PWD/registry"
+
+  expect_failure_detail external_deps "" build "$registry" //pkg:main
+  expect_failure_detail external_deps "" query "$registry" //pkg:main
+}
+
+function test_failure_detail_invalid_options() {
+  expect_failure_detail command OPTIONS_PARSE_FAILURE build --unknown_option
+  expect_failure_detail command OPTIONS_PARSE_FAILURE query --unknown_option
+  expect_failure_detail fetch_command OPTIONS_INVALID fetch --nofetch
+}
+
+function test_failure_detail_query() {
+  expect_failure_detail package_loading TARGET_MISSING query //pkg:unknown
+}
+
+function test_failure_detail_run() {
+  cat > pkg/BUILD <<'EOF'
+genrule(
+  name = "fail",
+  outs = ["fail.out"],
+  cmd = "false",
+  executable = True,
+)
+EOF
+  expect_failure_detail run_command NO_TARGET_SPECIFIED run
+  expect_failure_detail spawn NON_ZERO_EXIT run //pkg:fail
+}
+
+function test_failure_detail_test() {
+  add_rules_shell "MODULE.bazel"
+  cat > pkg/BUILD <<'EOF'
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+  name = "failing_test",
+  srcs = ["failing_test.sh"],
+)
+
+filegroup(name = "no_test")
+EOF
+  printf '#!/bin/sh\nexit 1\n' > pkg/failing_test.sh
+  chmod +x pkg/failing_test.sh
+  expect_failure_detail test_command TESTS_FAILED test //pkg:failing_test
+  expect_failure_detail test_command NO_TEST_TARGETS test //pkg:no_test
+}
+
+function test_failure_detail_interrupt() {
+  touch BUILD
+  cat > slow_repo.bzl <<'EOF'
+def _impl(ctx):
+    ctx.execute(["sh", "-c", "touch '%s'; sleep 300" % ctx.attr.started])
+
+slow_repo = repository_rule(_impl, attrs = {"started": attr.string()})
+EOF
+  local command started pid
+  for command in fetch query; do
+    started="$PWD/started_$command"
+    cat > MODULE.bazel <<EOF
+slow_repo = use_repo_rule("//:slow_repo.bzl", "slow_repo")
+slow_repo(name = "slow", started = "$started")
+EOF
+    rm -f bep.txt
+    bazel "$command" --build_event_text_file=bep.txt @slow//:all \
+      >& "$TEST_log" &
+    pid=$!
+    # No time limit of its own: a slow machine can need long to get here.
+    while [[ ! -e "$started" ]] && kill -0 "$pid" 2>/dev/null; do
+      sleep 1
+    done
+    [[ -e "$started" ]] || fail "bazel $command did not start the repo rule"
+    kill -SIGINT "$pid"
+    wait "$pid" && fail "expected bazel $command to be interrupted"
+    check_failure_detail interrupted INTERRUPTED
+  done
+}
+
 run_suite "Bazel-specific integration tests for the build-event stream"

@@ -15,11 +15,11 @@
 package com.google.devtools.build.lib.analysis;
 
 import com.google.devtools.build.lib.buildeventstream.BuildCompletingEvent;
-import com.google.devtools.build.lib.util.ExitCode;
+import com.google.devtools.build.lib.util.DetailedExitCode;
 
 /** {@link BuildEvent} indicating that a request that does not involve building as finished. */
 public final class NoBuildRequestFinishedEvent extends BuildCompletingEvent {
-  public NoBuildRequestFinishedEvent(ExitCode exitCode, long finishTimeMillis) {
-    super(exitCode, finishTimeMillis);
+  public NoBuildRequestFinishedEvent(DetailedExitCode detailedExitCode, long finishTimeMillis) {
+    super(detailedExitCode, finishTimeMillis);
   }
 }

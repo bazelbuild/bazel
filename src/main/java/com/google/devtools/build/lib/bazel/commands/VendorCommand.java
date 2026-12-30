@@ -209,7 +209,7 @@ public final class VendorCommand implements BlazeCommand {
     env.getEventBus()
         .post(
             new NoBuildRequestFinishedEvent(
-                result.getExitCode(), env.getRuntime().getClock().currentTimeMillis()));
+                result.getDetailedExitCode(), env.getRuntime().getClock().currentTimeMillis()));
     return result;
   }
 

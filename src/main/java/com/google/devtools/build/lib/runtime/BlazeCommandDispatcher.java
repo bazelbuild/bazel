@@ -31,6 +31,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.io.Flushables;
 import com.google.devtools.build.lib.analysis.NoBuildEvent;
+import com.google.devtools.build.lib.analysis.NoBuildRequestFinishedEvent;
 import com.google.devtools.build.lib.analysis.config.CoreOptionConverters;
 import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.bugreport.Crash;
@@ -544,14 +545,8 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
       // Early exit. We need to guarantee that the ErrOut and Reporter setup below never error out,
       // so any invariants they need must be checked before this point.
       if (!earlyExitCode.isSuccess()) {
-        replayEarlyExitEvents(
-            outErr,
-            optionHandler,
-            storedEventHandler,
-            env,
-            new NoBuildEvent(
-                commandName, firstContactTime, false, true, env.getCommandId().toString()));
-        result = BlazeCommandResult.detailedExitCode(earlyExitCode);
+        replayEarlyExitEvents(outErr, optionHandler, storedEventHandler, env);
+        result = exitEarly(env, commandName, firstContactTime, earlyExitCode);
         return result;
       }
 
@@ -658,7 +653,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
       } catch (AbruptExitException e) {
         logger.atInfo().withCause(e).log("Error before command");
         reporter.handle(Event.error(e.getMessage()));
-        result = BlazeCommandResult.detailedExitCode(e.getDetailedExitCode());
+        result = exitEarly(env, commandName, firstContactTime, e.getDetailedExitCode());
         return result;
       }
 
@@ -683,10 +678,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
           earlyExitCode = e.getDetailedExitCode();
         }
         if (!earlyExitCode.isSuccess()) {
-          reporter.post(
-              new NoBuildEvent(
-                  commandName, firstContactTime, false, true, env.getCommandId().toString()));
-          result = BlazeCommandResult.detailedExitCode(earlyExitCode);
+          result = exitEarly(env, commandName, firstContactTime, earlyExitCode);
           return result;
         }
 
@@ -721,10 +713,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
           earlyExitCode = e.getDetailedExitCode();
         }
         if (!earlyExitCode.isSuccess()) {
-          reporter.post(
-              new NoBuildEvent(
-                  commandName, firstContactTime, false, true, env.getCommandId().toString()));
-          result = BlazeCommandResult.detailedExitCode(earlyExitCode);
+          result = exitEarly(env, commandName, firstContactTime, earlyExitCode);
           return result;
         }
         try (SilentCloseable c =
@@ -745,10 +734,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
           env.setInvocationPolicyFlags(invocationPolicyFlagListBuilder.build());
         }
         if (!earlyExitCode.isSuccess()) {
-          reporter.post(
-              new NoBuildEvent(
-                  commandName, firstContactTime, false, true, env.getCommandId().toString()));
-          result = BlazeCommandResult.detailedExitCode(earlyExitCode);
+          result = exitEarly(env, commandName, firstContactTime, earlyExitCode);
           return result;
         }
 
@@ -758,10 +744,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
           earlyExitCode = optionHandler.parseStarlarkOptions(env, args);
         }
         if (!earlyExitCode.isSuccess()) {
-          reporter.post(
-              new NoBuildEvent(
-                  commandName, firstContactTime, false, true, env.getCommandId().toString()));
-          result = BlazeCommandResult.detailedExitCode(earlyExitCode);
+          result = exitEarly(env, commandName, firstContactTime, earlyExitCode);
           return result;
         }
       }
@@ -928,8 +911,7 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
       OutErr outErr,
       BlazeOptionHandler optionHandler,
       StoredEventHandler storedEventHandler,
-      CommandEnvironment env,
-      NoBuildEvent noBuildEvent) {
+      CommandEnvironment env) {
     PrintingEventHandler printingEventHandler =
         new PrintingEventHandler(outErr, EventKind.ALL_EVENTS);
 
@@ -948,7 +930,32 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
     for (Postable post : storedEventHandler.getPosts()) {
       env.getEventBus().post(post);
     }
-    env.getEventBus().post(noBuildEvent);
+  }
+
+  /**
+   * Returns the result of a command that fails before {@link BlazeCommand#exec} is called.
+   *
+   * <p>Since the command can't do it, this posts the events that start and finish the build event
+   * stream.
+   */
+  private BlazeCommandResult exitEarly(
+      CommandEnvironment env,
+      String commandName,
+      long firstContactTime,
+      DetailedExitCode detailedExitCode) {
+    env.getEventBus()
+        .post(
+            new NoBuildEvent(
+                commandName,
+                firstContactTime,
+                /* separateFinishedEvent= */ true,
+                /* showProgress= */ true,
+                env.getCommandId().toString()));
+    env.getEventBus()
+        .post(
+            new NoBuildRequestFinishedEvent(
+                detailedExitCode, runtime.getClock().currentTimeMillis()));
+    return BlazeCommandResult.detailedExitCode(detailedExitCode);
   }
 
   private static Optional<String> retrieveBadOption(ImmutableList<Event> events) {

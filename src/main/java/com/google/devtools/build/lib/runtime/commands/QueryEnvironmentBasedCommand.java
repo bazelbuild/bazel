@@ -92,12 +92,12 @@ public abstract class QueryEnvironmentBasedCommand implements BlazeCommand {
       MemoryProfiler.instance().markPhase(ProfilePhase.FINISH);
       Profiler.instance().markPhase(ProfilePhase.FINISH);
     } catch (InterruptedException e) {
-      return reportAndCreateInterruptResult(env, "Profile finish operation interrupted");
+      result = reportAndCreateInterruptResult(env, "Profile finish operation interrupted");
     }
     env.getEventBus()
         .post(
             new NoBuildRequestFinishedEvent(
-                result.getExitCode(), env.getRuntime().getClock().currentTimeMillis()));
+                result.getDetailedExitCode(), env.getRuntime().getClock().currentTimeMillis()));
     return result;
   }
 

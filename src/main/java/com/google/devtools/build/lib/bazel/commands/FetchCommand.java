@@ -82,11 +82,6 @@ public final class FetchCommand implements BlazeCommand {
 
   @Override
   public BlazeCommandResult exec(CommandEnvironment env, OptionsParsingResult options) {
-    BlazeCommandResult invalidResult = validateOptions(env, options);
-    if (invalidResult != null) {
-      return invalidResult;
-    }
-
     env.getEventBus()
         .post(
             new NoBuildEvent(
@@ -95,6 +90,19 @@ public final class FetchCommand implements BlazeCommand {
                 /* separateFinishedEvent= */ true,
                 /* showProgress= */ true,
                 env.getCommandId().toString()));
+    BlazeCommandResult result = execInternal(env, options);
+    env.getEventBus()
+        .post(
+            new NoBuildRequestFinishedEvent(
+                result.getDetailedExitCode(), env.getRuntime().getClock().currentTimeMillis()));
+    return result;
+  }
+
+  private BlazeCommandResult execInternal(CommandEnvironment env, OptionsParsingResult options) {
+    BlazeCommandResult invalidResult = validateOptions(env, options);
+    if (invalidResult != null) {
+      return invalidResult;
+    }
 
     FetchOptions fetchOptions = options.getOptions(FetchOptions.class);
     if (fetchOptions.getForce()) {
@@ -137,10 +145,6 @@ public final class FetchCommand implements BlazeCommand {
       return createFailedBlazeCommandResult(env.getReporter(), message);
     }
 
-    env.getEventBus()
-        .post(
-            new NoBuildRequestFinishedEvent(
-                result.getExitCode(), env.getRuntime().getClock().currentTimeMillis()));
     return result;
   }
 

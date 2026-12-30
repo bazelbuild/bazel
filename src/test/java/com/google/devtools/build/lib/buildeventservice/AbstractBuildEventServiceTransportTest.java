@@ -58,6 +58,7 @@ import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
 import com.google.devtools.build.lib.clock.JavaClock;
 import com.google.devtools.build.lib.server.FailureDetails.BuildProgress;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
+import com.google.devtools.build.lib.server.FailureDetails.Spawn;
 import com.google.devtools.build.lib.testutil.FoundationTestCase;
 import com.google.devtools.build.lib.testutil.ManualClock;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
@@ -139,9 +140,14 @@ public abstract class AbstractBuildEventServiceTransportTest extends FoundationT
           "/pwd");
   private final BuildEvent progress = ProgressEvent.progressUpdate(1);
   private final BuildEvent success =
-      new BuildCompletingEvent(ExitCode.SUCCESS, System.currentTimeMillis()) {};
+      new BuildCompletingEvent(DetailedExitCode.success(), System.currentTimeMillis()) {};
   private final BuildEvent failed =
-      new BuildCompletingEvent(ExitCode.BUILD_FAILURE, System.currentTimeMillis()) {};
+      new BuildCompletingEvent(
+          DetailedExitCode.of(
+              FailureDetail.newBuilder()
+                  .setSpawn(Spawn.newBuilder().setCode(Spawn.Code.NON_ZERO_EXIT))
+                  .build()),
+          System.currentTimeMillis()) {};
 
   @Before
   public void setUp() {
