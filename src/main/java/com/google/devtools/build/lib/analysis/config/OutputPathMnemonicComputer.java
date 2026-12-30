@@ -185,8 +185,19 @@ public final class OutputPathMnemonicComputer {
     if (buildOptions.hasNoConfig()) {
       // Historically, the noconfig output path mnemonic had the compilation mode.
       // See NoConfigTransition.
-      return new Result(
-          coreOptions.getCompilationMode() + "-noconfig", /* dependsOnBaseline= */ false);
+      String mnemonic = coreOptions.getCompilationMode() + "-noconfig";
+      // Each variant of the no-config configuration that inherits non-default analysis phase flags
+      // gets its own output directory. --check_visibility is excluded because Skycache shares
+      // entries between builds that only differ in it, which requires their output paths to match.
+      String diffFragment =
+          computeNameFragmentWithDiff(
+              CommonOptions.noConfigOptions(buildOptions),
+              CommonOptions.defaultNoConfigOptions(),
+              /* explicitInOutputPathOptions= */ ImmutableSet.of("check_visibility"));
+      if (!diffFragment.isEmpty()) {
+        mnemonic += "-" + diffFragment;
+      }
+      return new Result(mnemonic, /* dependsOnBaseline= */ false);
     }
 
     PlatformOptions platformOptions = buildOptions.get(PlatformOptions.class);

@@ -52,6 +52,9 @@ public final class CommonOptions {
   private static final ImmutableMap<AnalysisPhaseFlags, BuildOptions> NO_CONFIG_OPTIONS =
       createNoConfigOptions();
 
+  private static final BuildOptions DEFAULT_NO_CONFIG_OPTIONS =
+      NO_CONFIG_OPTIONS.get(AnalysisPhaseFlags.of(Options.getDefaults(CoreOptions.class)));
+
   private static ImmutableMap<AnalysisPhaseFlags, BuildOptions> createNoConfigOptions() {
     var noConfigOptions = ImmutableMap.<AnalysisPhaseFlags, BuildOptions>builder();
     var values = new boolean[] {false, true};
@@ -111,6 +114,14 @@ public final class CommonOptions {
             verboseVisibilityErrors,
             enforceTransitiveVisibility,
             checkTestonlyForOutputFiles));
+  }
+
+  /**
+   * Returns the no-config options for targets reached from a configuration with default values for
+   * all flags that configure Bazel's analysis phase.
+   */
+  static BuildOptions defaultNoConfigOptions() {
+    return DEFAULT_NO_CONFIG_OPTIONS;
   }
 
   /**

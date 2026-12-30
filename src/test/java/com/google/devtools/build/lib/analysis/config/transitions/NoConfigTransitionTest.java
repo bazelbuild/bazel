@@ -13,8 +13,10 @@
 // limitations under the License.
 package com.google.devtools.build.lib.analysis.config.transitions;
 
+import static com.google.common.collect.Iterables.getOnlyElement;
 import static com.google.common.truth.Truth.assertThat;
 
+import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
@@ -229,6 +231,113 @@ public class NoConfigTransitionTest extends BuildViewTestCase {
     // the exact same no-config configuration without forking.
     assertThat(CommonOptions.noConfigOptions(execConfig.getOptions()))
         .isSameInstanceAs(noConfigOptions);
+  }
+
+  @Test
+  public void analysisPhaseFlagVariants_haveDistinctOutputDirectories() throws Exception {
+    // The exec transition propagates the analysis phase flags, but the execution platform's flags
+    // change one of them. The no-config target is thus reached in two variants of the no-config
+    // configuration.
+    scratch.file(
+        "foo/defs.bzl",
+        """
+        def _gen_impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name + ".txt")
+            ctx.actions.write(out, "constant")
+            return [DefaultInfo(files = depset([out]))]
+
+        gen = rule(implementation = _gen_impl)
+
+        consumer = rule(
+            implementation = lambda ctx: [],
+            attrs = {"dep": attr.label(cfg = config.none())},
+        )
+
+        exec_parent = rule(
+            implementation = lambda ctx: [],
+            attrs = {"exec_dep": attr.label(cfg = "exec")},
+        )
+        """);
+    scratch.file(
+        "foo/BUILD",
+        """
+        load(":defs.bzl", "consumer", "exec_parent", "gen")
+
+        platform(
+            name = "exec_platform",
+            flags = ["--verbose_visibility_errors"],
+        )
+
+        gen(name = "gen")
+
+        consumer(
+            name = "consumer",
+            dep = ":gen",
+        )
+
+        exec_parent(
+            name = "exec_parent",
+            exec_dep = ":consumer",
+        )
+        """);
+    useConfiguration("--extra_execution_platforms=//foo:exec_platform");
+
+    ConfiguredTarget gen =
+        getDirectPrerequisite(getConfiguredTarget("//foo:consumer"), "//foo:gen");
+    ConfiguredTarget execConsumer =
+        getDirectPrerequisite(getConfiguredTarget("//foo:exec_parent"), "//foo:consumer");
+    ConfiguredTarget variantGen = getDirectPrerequisite(execConsumer, "//foo:gen");
+
+    assertThat(gen.getConfigurationKey()).isNotEqualTo(variantGen.getConfigurationKey());
+    Artifact out = getOnlyElement(getFilesToBuild(gen).toList());
+    Artifact variantOut = getOnlyElement(getFilesToBuild(variantGen).toList());
+    assertThat(out.getRoot().getExecPath().getParentDirectory().getBaseName())
+        .isEqualTo("fastbuild-noconfig");
+    assertThat(variantOut.getRoot().getExecPath().getParentDirectory().getBaseName())
+        .matches("fastbuild-noconfig-ST-[0-9a-f]{12}");
+  }
+
+  @Test
+  public void checkVisibility_doesNotAffectOutputDirectory() throws Exception {
+    // Skycache reuses entries uploaded with --check_visibility in builds with --nocheck_visibility,
+    // so the output directory of the no-config configuration must not depend on it.
+    scratch.file(
+        "foo/defs.bzl",
+        """
+        def _gen_impl(ctx):
+            out = ctx.actions.declare_file(ctx.label.name + ".txt")
+            ctx.actions.write(out, "constant")
+            return [DefaultInfo(files = depset([out]))]
+
+        gen = rule(implementation = _gen_impl)
+
+        consumer = rule(
+            implementation = lambda ctx: [],
+            attrs = {"dep": attr.label(cfg = config.none())},
+        )
+        """);
+    scratch.file(
+        "foo/BUILD",
+        """
+        load(":defs.bzl", "consumer", "gen")
+
+        gen(name = "gen")
+
+        consumer(
+            name = "consumer",
+            dep = ":gen",
+        )
+        """);
+    useConfiguration("--nocheck_visibility");
+
+    ConfiguredTarget gen =
+        getDirectPrerequisite(getConfiguredTarget("//foo:consumer"), "//foo:gen");
+
+    assertThat(gen.getConfigurationKey().getOptions().get(CoreOptions.class).getCheckVisibility())
+        .isFalse();
+    Artifact out = getOnlyElement(getFilesToBuild(gen).toList());
+    assertThat(out.getRoot().getExecPath().getParentDirectory().getBaseName())
+        .isEqualTo("fastbuild-noconfig");
   }
 
   @Test
