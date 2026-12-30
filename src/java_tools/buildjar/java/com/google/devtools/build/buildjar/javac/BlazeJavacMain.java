@@ -35,6 +35,7 @@ import com.sun.tools.javac.api.ClientCodeWrapper.Trusted;
 import com.sun.tools.javac.api.JavacTaskImpl;
 import com.sun.tools.javac.api.JavacTool;
 import com.sun.tools.javac.file.CacheFSInfo;
+import com.sun.tools.javac.file.FSInfo;
 import com.sun.tools.javac.file.JavacFileManager;
 import com.sun.tools.javac.main.Main.Result;
 import com.sun.tools.javac.main.Option;
@@ -111,7 +112,7 @@ public class BlazeJavacMain {
 
     Context context = new Context();
     BlazeJavacStatistics.preRegister(context);
-    CacheFSInfo.preRegister(context);
+    context.put(FSInfo.class, new DeclaredClassPathFsInfo());
     setupBlazeJavaCompiler(arguments.plugins(), context);
     BlazeJavacStatistics.Builder builder = context.get(BlazeJavacStatistics.Builder.class);
 
@@ -128,7 +129,6 @@ public class BlazeJavacMain {
     Log.instance(context).setWriters(errWriter);
     Options options = Options.instance(context);
     options.put("-Xlint:path", "path");
-    options.put("expandJarClassPaths", "false");
 
     try (ClassloaderMaskingFileManager fileManager = new ClassloaderMaskingFileManager(context)) {
 
@@ -423,4 +423,15 @@ public class BlazeJavacMain {
   }
 
   private BlazeJavacMain() {}
+
+  /**
+   * Compiles against the jars Bazel passes and no others. javac otherwise adds the files that a
+   * jar's {@code Class-Path} manifest attribute names, which are not inputs of the action.
+   */
+  private static final class DeclaredClassPathFsInfo extends CacheFSInfo {
+    @Override
+    public List<Path> getJarClassPath(Path file) {
+      return ImmutableList.of();
+    }
+  }
 }
