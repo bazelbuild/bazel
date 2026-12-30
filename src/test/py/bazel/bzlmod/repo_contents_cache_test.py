@@ -734,6 +734,134 @@ class RepoContentsCacheTest(test_base.TestBase):
         ['--noexperimental_check_external_other_files']
     )
 
+  def startWorkerThatUsesRepo(self):
+    """Builds //:out with a worker that keeps using a file in @my_repo.
+
+    Returns:
+      The arguments that build it, and the cache entry of @my_repo.
+    """
+    self.AddBazelDep('rules_java')
+    with open(self.Path('MODULE.bazel'), 'a') as f:
+      f.write('repo = use_repo_rule("//:repo.bzl", "repo")\n')
+      f.write('repo(name = "my_repo")\n')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'data.txt\'])")',
+            '  rctx.file("data.txt", "contents")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.ScratchFile(
+        'defs.bzl',
+        [
+            'def _impl(ctx):',
+            '    out = ctx.actions.declare_file(ctx.label.name)',
+            "    flags = ctx.actions.declare_file(ctx.label.name + '.flags')",
+            "    ctx.actions.write(flags, '')",
+            '    ctx.actions.run(',
+            '        executable = ctx.executable._tool,',
+            '        arguments = [',
+            '            ctx.file.data.path,',
+            '            out.path,',
+            "            '@' + flags.path,",
+            '        ],',
+            '        inputs = [ctx.file.src, ctx.file.data, flags],',
+            '        outputs = [out],',
+            "        mnemonic = 'ReadData',",
+            '        execution_requirements = {',
+            "            'supports-workers': '1',",
+            "            'requires-worker-protocol': 'json',",
+            '        },',
+            '    )',
+            '    return DefaultInfo(files = depset([out]))',
+            'read_data = rule(',
+            '    implementation = _impl,',
+            '    attrs = {',
+            "        'src': attr.label(allow_single_file = True),",
+            "        'data': attr.label(allow_single_file = True),",
+            "        '_tool': attr.label(",
+            "            default = '//:tool',",
+            "            cfg = 'exec',",
+            '            executable = True,',
+            '        ),',
+            '    },',
+            ')',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD.bazel',
+        [
+            'load("@rules_java//java:java_binary.bzl", "java_binary")',
+            'load(":defs.bzl", "read_data")',
+            'java_binary(',
+            '    name = "tool",',
+            '    srcs = ["Tool.java"],',
+            '    main_class = "Tool",',
+            ')',
+            'read_data(',
+            '    name = "out",',
+            '    src = "src.txt",',
+            '    data = "@my_repo//:data.txt",',
+            ')',
+        ],
+    )
+    # Resolves the path once, as a JVM does with its java.home.
+    self.ScratchFile(
+        'Tool.java',
+        [
+            'import java.nio.file.*;',
+            'import java.util.Scanner;',
+            'public class Tool {',
+            '  public static void main(String[] args) throws Exception {',
+            '    Path data = Path.of(args[0]).toRealPath();',
+            '    Scanner requests = new Scanner(System.in);',
+            '    while (requests.hasNextLine()) {',
+            '      requests.nextLine();',
+            '      Files.copy(data, Path.of(args[1]));',
+            '      System.out.println("{\\"exitCode\\": 0}");',
+            '    }',
+            '  }',
+            '}',
+        ],
+    )
+    args = ['build', '--strategy=ReadData=worker', '//:out']
+    self.ScratchFile('src.txt', ['1'])
+    _, _, stderr = self.RunBazel(args)
+    self.assertRegex('\n'.join(stderr), r'processes: .*\bworker\b')
+    return args, os.readlink(self.repoDir('my_repo'))
+
+  def deleteEntry(self, contents_dir):
+    os.remove(contents_dir + '.recorded_inputs')
+    shutil.rmtree(contents_dir)
+
+  def assertWorkerUsesNewRepo(self, args):
+    self.ScratchFile('src.txt', ['2'])
+    _, _, stderr = self.RunBazel(args)
+    self.assertRegex('\n'.join(stderr), r'processes: .*\bworker\b')
+    self.AssertFileContentContains(self.Path('bazel-bin/out'), 'contents')
+
+  def testWorkerRestartedAfterItsRepoWasDeleted(self):
+    args, old_entry = self.startWorkerThatUsesRepo()
+
+    # As garbage collection does.
+    self.deleteEntry(old_entry)
+
+    self.assertWorkerUsesNewRepo(args)
+
+  def testWorkerRestartedAfterItsRepoWasFetchedAgain(self):
+    args, old_entry = self.startWorkerThatUsesRepo()
+
+    # The repo now links to a new entry with the same contents, and garbage
+    # collection can delete the old one, which no repo links to.
+    self.RunBazel(['fetch', '--repo=@my_repo', '--force'])
+    self.assertNotEqual(os.readlink(self.repoDir('my_repo')), old_entry)
+    self.deleteEntry(old_entry)
+
+    self.assertWorkerUsesNewRepo(args)
+
   def testGcOfLinkedDuplicateRollsOverToRemainingEntry(self):
     self.setUpRepoUsedByAction()
     self.RunBazel(['build', '//:gen'])
