@@ -91,6 +91,8 @@ public final class Runfiles implements RunfilesApi {
   // It is important to declare this *after* the DUMMY_SYMLINK_EXPANDER to avoid NPEs
   public static final Runfiles EMPTY = new Builder().build();
 
+  private static final int MAX_LINK_CHUNK_SIZE = 256;
+
   private static final PathFragment REPO_MAPPING_PATH_FRAGMENT =
       PathFragment.create("_repo_mapping");
 
@@ -442,15 +444,41 @@ public final class Runfiles implements RunfilesApi {
     }
 
     if (allArtifacts == null) {
-      allArtifacts =
-          NestedSetBuilder.<Artifact>stableOrder()
-              .addTransitive(artifacts)
-              .addAll(Iterables.transform(symlinks.toList(), SymlinkEntry::getArtifact))
-              .addAll(Iterables.transform(rootSymlinks.toList(), SymlinkEntry::getArtifact))
-              .buildUnowned();
+      var builder = NestedSetBuilder.<Artifact>stableOrder().addTransitive(artifacts);
+      var links = symlinks.toList();
+      var roots = rootSymlinks.toList();
+      if (Math.max(links.size(), roots.size()) >= MAX_LINK_CHUNK_SIZE) {
+        addLinkTargets(builder, Iterables.concat(links, roots));
+      } else {
+        builder.addAll(Iterables.transform(links, SymlinkEntry::getArtifact));
+        builder.addAll(Iterables.transform(roots, SymlinkEntry::getArtifact));
+      }
+      allArtifacts = builder.buildUnowned();
     }
 
     return allArtifacts;
+  }
+
+  // Many binaries link the same libraries. Cut on paths so that the nested set interner
+  // can share the same run of artifacts even after an insertion earlier in the list.
+  // Select about one path in 64, keeping chunks between 16 and 256 links plus a final tail.
+  private static void addLinkTargets(
+      NestedSetBuilder<Artifact> builder, Iterable<SymlinkEntry> links) {
+    var chunk = NestedSetBuilder.<Artifact>stableOrder();
+    int count = 0;
+    for (SymlinkEntry link : links) {
+      Artifact target = link.getArtifact();
+      chunk.add(target);
+      int hash = target.getExecPath().hashCode();
+      if (++count == MAX_LINK_CHUNK_SIZE || (count >= 16 && ((hash ^ (hash >>> 16)) & 63) == 0)) {
+        builder.addTransitive(chunk.buildUnowned());
+        chunk = NestedSetBuilder.stableOrder();
+        count = 0;
+      }
+    }
+    if (count != 0) {
+      builder.addTransitive(chunk.buildUnowned());
+    }
   }
 
   /**

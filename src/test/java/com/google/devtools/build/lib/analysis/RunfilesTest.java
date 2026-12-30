@@ -244,6 +244,34 @@ public final class RunfilesTest extends FoundationTestCase {
   }
 
   @Test
+  public void allArtifacts_manyOverlappingLinks_preservesFirstOccurrences() {
+    ArtifactRoot root = ArtifactRoot.asSourceRoot(Root.fromPath(scratch.resolve("/workspace")));
+    var artifacts = ImmutableList.<Artifact>builder();
+    for (int i = 0; i < 1009; i++) {
+      artifacts.add(ActionsTestUtil.createArtifact(root, "lib/model" + i + ".pyc"));
+    }
+    var files = artifacts.build();
+    var linked = files.subList(0, 513);
+    var onlyAtRoot = files.subList(linked.size(), files.size()).reverse();
+    for (int size : new int[] {0, 1, 17}) {
+      var builder = new Runfiles.Builder();
+      int firstDirect = linked.size() - size;
+      var direct = linked.subList(firstDirect, linked.size());
+      direct.forEach(builder::addArtifact);
+      for (int i = 0; i < 3072; i++) {
+        builder.addSymlink(PathFragment.create("link" + i), linked.get(i % linked.size()));
+      }
+      for (int i = files.size() - 1; i >= 0; i--) {
+        builder.addRootSymlink(PathFragment.create("root" + i), files.get(i));
+      }
+      var expected = Iterables.concat(direct, linked.subList(0, firstDirect), onlyAtRoot);
+      assertThat(builder.build().getAllArtifacts().toList())
+          .containsExactlyElementsIn(expected)
+          .inOrder();
+    }
+  }
+
+  @Test
   public void testMergeEmptyWithNonEmpty() throws Exception {
     ArtifactRoot root = ArtifactRoot.asSourceRoot(Root.fromPath(scratch.resolve("/workspace")));
     Artifact artifactA = ActionsTestUtil.createArtifact(root, "a/target");
