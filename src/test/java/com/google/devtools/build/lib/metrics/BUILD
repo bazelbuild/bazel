@@ -114,6 +114,7 @@ java_test(
     deps = [
         "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/metrics:resource_collector",
+        "//src/main/java/com/google/devtools/build/lib/shell",
         "//third_party/java/guava:collect",
         "//third_party/java/junit",
         "//third_party/java/mockito",
