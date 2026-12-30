@@ -341,6 +341,11 @@ public class IncrementalInMemoryNodeEntry extends AbstractInMemoryNodeEntry<Dirt
     return !hasUnsignaledDeps();
   }
 
+  final synchronized void signalDonePrefix(int count) {
+    checkNotNull(dirtyBuildingState).signalDonePrefix(count);
+    checkState(hasUnsignaledDeps(), this);
+  }
+
   /**
    * Creates a {@link DirtyBuildingState} for the case where this node is done and is being marked
    * dirty.

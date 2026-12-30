@@ -172,6 +172,9 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
 
   @Nullable private List<Reportable> eventsToReport = null;
 
+  // Sticky for this evaluation attempt. Plain SkyValues never carry events.
+  private boolean needsEventScan;
+
   static SkyFunctionEnvironment create(
       SkyKey skyKey,
       GroupedDeps previouslyRequestedDeps,
@@ -244,6 +247,9 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
         evaluatorContext.getGraph().prefetchDeps(skyKey, oldDeps, previouslyRequestedDeps);
     Collection<SkyKey> keysToPrefetch =
         excludedKeys != null ? excludedKeys : previouslyRequestedDeps.getAllElementsAsIterable();
+    if (excludedKeys != null) {
+      needsEventScan = true;
+    }
     NodeBatch batch = evaluatorContext.getGraph().getBatch(skyKey, Reason.PREFETCH, keysToPrefetch);
     ImmutableMap.Builder<SkyKey, SkyValue> depValuesBuilder =
         ImmutableMap.builderWithExpectedSize(keysToPrefetch.size());
@@ -269,6 +275,9 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
             .noteInconsistencyAndMaybeThrow(
                 skyKey, ImmutableList.of(depKey), Inconsistency.BUILDING_PARENT_FOUND_UNDONE_CHILD);
         throw new UndonePreviouslyRequestedDeps(ImmutableList.of(depKey));
+      }
+      if (!depDone || valueMaybeWithMetadata instanceof ValueWithMetadata) {
+        needsEventScan = true;
       }
       depValuesBuilder.put(depKey, !depDone ? NULL_MARKER : valueMaybeWithMetadata);
       if (depDone) {
@@ -318,7 +327,15 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
     }
 
     GroupedDeps depKeys = entry.getTemporaryDirectDeps();
-    if ((eventsToReport == null || eventsToReport.isEmpty()) && depKeys.isEmpty()) {
+    if ((eventsToReport == null || eventsToReport.isEmpty())
+        && (depKeys.isEmpty()
+            || (expectDoneDeps
+                && getClass() == SkyFunctionEnvironment.class
+                && !needsEventScan
+                && bubbleErrorInfo == null
+                && errorInfo == null
+                && depKeys.numElements()
+                    == previouslyRequestedDepsValues.size() + newlyRequestedDepsValues.size()))) {
       return NestedSetBuilder.emptySet(Order.STABLE_ORDER);
     }
 
@@ -612,6 +629,9 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
   SkyValue processDepEntry(SkyKey depKey, @Nullable NodeEntry depEntry)
       throws InterruptedException {
     SkyValue valueOrNullMarker = getValueOrNullMarker(depEntry);
+    if (valueOrNullMarker == NULL_MARKER || valueOrNullMarker instanceof ValueWithMetadata) {
+      needsEventScan = true;
+    }
     processDepValue(depKey, valueOrNullMarker);
     newlyRequestedDepsValues.put(depKey, valueOrNullMarker);
     if (valueOrNullMarker != NULL_MARKER) {
@@ -1052,6 +1072,7 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
 
   @Override
   public void registerDependencies(Iterable<SkyKey> keys) {
+    needsEventScan = true;
     checkState(
         maxTransitiveSourceVersion == null,
         "Dependency registration not supported when tracking max transitive source versions");
