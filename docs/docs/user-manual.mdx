@@ -772,6 +772,8 @@ an float, or a keyword (HOST_RAM or HOST_CPUS) optionally followed by `[-|*`floa
 `--local_resources=cpu=HOST_CPUS-1`).
 The flags are independent; one or both may be set. By default, Bazel estimates
 the amount of RAM and number of CPU cores directly from the local system's configuration.
+Local actions get 67% of the RAM, or what the maximum heap size of the Bazel server
+(`--host_jvm_args=-Xmx`) leaves if that is less, but at least 33%.
 
 #### `--[no]build_runfile_links` {#build-runfile-links}
 
