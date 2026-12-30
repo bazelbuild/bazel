@@ -59,6 +59,25 @@ public abstract class PathAbstractTest {
   }
 
   @Test
+  public void testGetChildWorks() {
+    Path path = create("/foo/bar");
+    assertThat(path.getChild("hi")).isEqualTo(create("/foo/bar/hi"));
+    assertThat(path.getChild(".hi")).isEqualTo(create("/foo/bar/.hi"));
+    assertThat(path.getChild("..hi")).isEqualTo(create("/foo/bar/..hi"));
+  }
+
+  @Test
+  public void testGetChildRejectsInvalidBaseNames() {
+    Path path = create("/foo/bar");
+    assertThrows(IllegalArgumentException.class, () -> path.getChild(""));
+    assertThrows(IllegalArgumentException.class, () -> path.getChild("."));
+    assertThrows(IllegalArgumentException.class, () -> path.getChild(".."));
+    assertThrows(IllegalArgumentException.class, () -> path.getChild("x/y"));
+    assertThrows(IllegalArgumentException.class, () -> path.getChild("/y"));
+    assertThrows(IllegalArgumentException.class, () -> path.getChild("y/"));
+  }
+
+  @Test
   public void testNormalStringsDoNotAllocate() {
     String normal1 = "/a/b/hello.txt";
     assertThat(create(normal1).getPathString()).isSameInstanceAs(normal1);
