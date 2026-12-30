@@ -525,6 +525,10 @@ public final class SkyframeBuildView {
 
     // Intra-target conflict would mean an error in evaluationResult.
     if (!evaluationResult.hasError() && interTargetConflicts.isEmpty()) {
+      // A request that skipped conflict checking (e.g. cquery) cannot clear a previous conflict.
+      if (checkForActionConflicts) {
+        foundActionConflictInLatestCheck = false;
+      }
       return new SkyframeAnalysisResult(
           /* hasLoadingError= */ false,
           /* hasAnalysisError= */ false,
@@ -552,7 +556,11 @@ public final class SkyframeBuildView {
             .putAll(interTargetConflicts)
             .putAll(errorProcessingResult.actionConflicts()) // Intra-target conflicts.
             .buildOrThrow();
-    foundActionConflictInLatestCheck = !actionConflicts.isEmpty();
+    boolean hasActionConflicts = !actionConflicts.isEmpty();
+    // Even without inter-target checking, analysis can discover an intra-target conflict.
+    if (checkForActionConflicts || hasActionConflicts) {
+      foundActionConflictInLatestCheck = hasActionConflicts;
+    }
     ViewCreationFailedException noKeepGoingExceptionDueToConflict = null;
     // Sometimes there are action conflicts, but the actions aren't actually required to run by the
     // build. In such cases, the conflict should still be reported to the user.
@@ -577,7 +585,7 @@ public final class SkyframeBuildView {
       }
     }
 
-    if (foundActionConflictInLatestCheck) {
+    if (hasActionConflicts) {
       // In order to determine the set of configured targets transitively error free from action
       // conflict issues, we run a post-processing update() that uses the bad action map.
       TopLevelActionConflictReport topLevelActionConflictReport;
@@ -664,8 +672,8 @@ public final class SkyframeBuildView {
 
     return new SkyframeAnalysisResult(
         errorProcessingResult.hasLoadingError(),
-        evaluationResult.hasError() || foundActionConflictInLatestCheck,
-        foundActionConflictInLatestCheck,
+        evaluationResult.hasError() || hasActionConflicts,
+        hasActionConflicts,
         errorProcessingResult.analysisDetailedExitCode(),
         cts,
         evaluationResult.getWalkableGraph(),
