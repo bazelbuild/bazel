@@ -241,10 +241,11 @@ public class ActionExecutionFunction implements SkyFunction {
       }
       ImmutableMap.Builder<String, String> builder =
           ImmutableMap.builderWithExpectedSize(clientEnvironmentVariablesSet.size());
-      for (SkyKey depKey : depKeys) {
-        EnvironmentVariableValue envValue = (EnvironmentVariableValue) clientEnvLookup.get(depKey);
+      for (String name : clientEnvironmentVariablesSet) {
+        EnvironmentVariableValue envValue =
+            (EnvironmentVariableValue) clientEnvLookup.get(ClientEnvironmentFunction.key(name));
         if (envValue.value() != null) {
-          builder.put((String) depKey.argument(), envValue.value());
+          builder.put(name, envValue.value());
         }
       }
       clientEnv = builder.buildOrThrow();

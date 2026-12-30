@@ -358,7 +358,11 @@ public class CommandEnvironment {
             options.getOptions(ClientOptions.class),
             "CommandEnvironment needs its options provider to have ClientOptions loaded.");
 
-    this.clientEnv = makeMapFromMapEntries(clientOptions.getClientEnv());
+    var clientEnvBuilder = new TreeMap<String, String>(OS.ENV_VAR_NAME_ORDER);
+    for (var entry : clientOptions.getClientEnv()) {
+      clientEnvBuilder.put(entry.getKey(), entry.getValue());
+    }
+    this.clientEnv = ImmutableSortedMap.copyOfSorted(clientEnvBuilder);
     this.commandId = computeCommandId(commandOptions.getInvocationId(), warnings, attemptNumber);
     this.buildRequestId =
         commandOptions.getBuildRequestId() != null
@@ -367,12 +371,14 @@ public class CommandEnvironment {
                 ? buildRequestIdOverride
                 : UUID.randomUUID().toString();
 
-    var repoEnvBuilder =
-        new TreeMap<>(
-            commandOptions.getUseStrictRepoEnv()
-                ? Maps.filterKeys(clientEnv, ALWAYS_INHERITED_REPO_ENV::contains)
-                : clientEnv);
-    var nonstrictRepoEnvBuilder = new TreeMap<>(clientEnv);
+    var repoEnvBuilder = new TreeMap<String, String>(OS.ENV_VAR_NAME_ORDER);
+    repoEnvBuilder.putAll(
+        commandOptions.getUseStrictRepoEnv()
+            ? Maps.filterKeys(
+                clientEnv, name -> ALWAYS_INHERITED_REPO_ENV.contains(OS.canonicalEnvVarName(name)))
+            : clientEnv);
+    var nonstrictRepoEnvBuilder = new TreeMap<String, String>(OS.ENV_VAR_NAME_ORDER);
+    nonstrictRepoEnvBuilder.putAll(clientEnv);
 
     if (command.buildPhase().analyzes() || command.name().equals("info")) {
       // Compute the set of environment variables that are allowlisted on the commandline
@@ -421,8 +427,8 @@ public class CommandEnvironment {
         }
       }
     }
-    this.repoEnv = ImmutableMap.copyOf(repoEnvBuilder);
-    this.nonstrictRepoEnv = ImmutableMap.copyOf(nonstrictRepoEnvBuilder);
+    this.repoEnv = ImmutableSortedMap.copyOfSorted(repoEnvBuilder);
+    this.nonstrictRepoEnv = ImmutableSortedMap.copyOfSorted(nonstrictRepoEnvBuilder);
     this.buildResultListener = new BuildResultListener();
     this.eventBus.register(this.buildResultListener);
 
@@ -527,7 +533,7 @@ public class CommandEnvironment {
 
   /**
    * Return an unmodifiable view of the blaze client's environment when it invoked the current
-   * command.
+   * command. On Windows, variable names are looked up case-insensitively.
    */
   public ImmutableMap<String, String> getClientEnv() {
     return clientEnv;
@@ -1012,6 +1018,8 @@ public class CommandEnvironment {
    *       Windows only, {@code PATHEXT}, {@code SYSTEMDRIVE} and {@code SYSTEMROOT} are kept;
    *   <li>finally, {@code --repo_env} is applied on top of that.
    * </ul>
+   *
+   * <p>On Windows, variable names are looked up case-insensitively.
    */
   public ImmutableMap<String, String> getRepoEnv() {
     return repoEnv;

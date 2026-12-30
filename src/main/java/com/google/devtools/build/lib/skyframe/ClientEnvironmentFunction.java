@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.skyframe;
 
 import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.skyframe.AbstractSkyKey;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionName;
@@ -27,8 +28,12 @@ import javax.annotation.Nullable;
 
 /** The Skyframe function that generates values for variables of the client environment. */
 public final class ClientEnvironmentFunction implements SkyFunction {
+  /**
+   * Returns the SkyKey for the environment variable {@code keyString}, which is shared by all names
+   * referring to the same variable.
+   */
   public static Key key(String keyString) {
-    return ClientEnvironmentFunction.Key.create(keyString);
+    return ClientEnvironmentFunction.Key.create(OS.canonicalEnvVarName(keyString));
   }
 
   /** The Skyframe key for the client environment function. */

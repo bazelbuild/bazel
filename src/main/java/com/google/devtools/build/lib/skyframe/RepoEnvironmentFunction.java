@@ -18,6 +18,7 @@ import com.google.common.collect.Collections2;
 import com.google.common.collect.ImmutableSortedMap;
 import com.google.devtools.build.lib.skyframe.serialization.VisibleForSerialization;
 import com.google.devtools.build.lib.skyframe.serialization.autocodec.AutoCodec;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.skyframe.AbstractSkyKey;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionName;
@@ -56,9 +57,12 @@ public final class RepoEnvironmentFunction implements SkyFunction {
     return new EnvironmentVariableValue(repoEnv.get().get((String) skyKey.argument()));
   }
 
-  /** Returns the SkyKey to invoke this function for the environment variable {@code variable}. */
+  /**
+   * Returns the SkyKey to invoke this function for the environment variable {@code variable}, which
+   * is shared by all names referring to the same variable.
+   */
   public static Key key(String variable) {
-    return Key.create(variable);
+    return Key.create(OS.canonicalEnvVarName(variable));
   }
 
   @VisibleForSerialization
@@ -98,19 +102,19 @@ public final class RepoEnvironmentFunction implements SkyFunction {
   @Nullable
   public static ImmutableSortedMap<String, Optional<String>> getEnvironmentView(
       Environment env, Set<String> keys) throws InterruptedException {
-    var skyKeys = Collections2.transform(keys, RepoEnvironmentFunction::key);
-    SkyframeLookupResult values = env.getValuesAndExceptions(skyKeys);
+    SkyframeLookupResult values =
+        env.getValuesAndExceptions(Collections2.transform(keys, RepoEnvironmentFunction::key));
     if (env.valuesMissing()) {
       return null;
     }
 
     var result = ImmutableSortedMap.<String, Optional<String>>naturalOrder();
-    for (var key : skyKeys) {
-      var value = (EnvironmentVariableValue) values.get(key);
+    for (String key : keys) {
+      var value = (EnvironmentVariableValue) values.get(key(key));
       if (value == null) {
         return null;
       }
-      result.put(key.argument().toString(), Optional.ofNullable(value.value()));
+      result.put(key, Optional.ofNullable(value.value()));
     }
     return result.buildOrThrow();
   }
