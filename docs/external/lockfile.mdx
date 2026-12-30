@@ -50,7 +50,22 @@ lockfile. The available modes are:
     network requests, but are expected to always produce the same result. Note
     that superfluous information is ignored, not reported, so a lockfile that
     passes in this mode may nevertheless be rewritten (pruned) by `update`.
+    To also check for information that would be pruned, use
+    [`bazel mod tidy --diff`](#updating-and-checking).
 *   `off`: The lockfile is neither checked nor updated.
+
+### Checking for changes in CI {#updating-and-checking}
+
+To check that `bazel mod tidy` has been run, use:
+
+```sh
+bazel mod tidy --diff
+```
+
+This prints the changes to the module files and reports whether the lockfile
+would change, without writing these files. It exits with code 1 if changes are
+needed. The lockfile is checked according to `--lockfile_mode`: `error` doesn't
+report entries that would be pruned, and `off` ignores the lockfile.
 
 ## Lockfile Benefits {#lockfile-benefits}
 
