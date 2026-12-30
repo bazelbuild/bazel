@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.bazel.bzlmod.modcommand;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
+import com.google.devtools.build.lib.bazel.bzlmod.ExternalDepsException;
 import com.google.devtools.build.lib.bazel.bzlmod.ModuleKey;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.skyframe.SkyFunctionName;
@@ -24,8 +25,13 @@ import com.google.devtools.build.skyframe.SkyValue;
 /**
  * The registrations that {@code mod show_toolchains} and {@code mod show_execution_platforms}
  * display.
+ *
+ * @param externalDepsErrors the errors in {@code registrations} that are failures to process
+ *     external dependencies
  */
-public record BazelModRegistrationsValue(ImmutableList<ModuleRegistrations> registrations)
+public record BazelModRegistrationsValue(
+    ImmutableList<ModuleRegistrations> registrations,
+    ImmutableList<ExternalDepsException> externalDepsErrors)
     implements SkyValue {
 
   /**

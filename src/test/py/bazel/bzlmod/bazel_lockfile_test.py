@@ -1126,6 +1126,92 @@ class BazelLockfileTest(test_base.TestBase):
         stderr,
     )
 
+  def useRegistriesForAllCommands(self):
+    # The options for `build` don't apply to `mod`, but the lockfile has to be
+    # valid for all commands.
+    self.ScratchFile(
+        '.bazelrc',
+        [
+            'common --registry=' + self.main_registry.getURL(),
+            'common --registry=https://bcr.bazel.build',
+        ],
+    )
+
+  def testExitCodeWithOutdatedExtension(self):
+    self.useRegistriesForAllCommands()
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'lockfile_ext = use_extension("extension.bzl", "lockfile_ext")',
+            'use_repo(lockfile_ext, "hello")',
+            'register_toolchains("@hello//:all")',
+            'register_execution_platforms("@hello//:all")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    extension = [
+        'def impl(ctx):',
+        '    ctx.file("BUILD")',
+        'repo_rule = repository_rule(implementation = impl)',
+        'def _mod_ext_impl(ctx):',
+        '    repo_rule(name = "hello")',
+        'lockfile_ext = module_extension(implementation = _mod_ext_impl)',
+    ]
+    self.ScratchFile('extension.bzl', extension)
+    self.RunBazel(['mod', 'deps', '--lockfile_mode=update'])
+
+    extension.insert(4, '    print("changed")')
+    self.ScratchFile('extension.bzl', extension)
+
+    for args in [
+        ['mod', 'deps'],
+        ['mod', 'tidy'],
+        ['mod', 'show_repo', '@hello'],
+        ['mod', 'show_repo', '--all_visible_repos'],
+        ['mod', 'show_toolchains'],
+        ['mod', 'show_toolchains', '--toolchain_type=@hello//:type'],
+        ['mod', 'show_execution_platforms'],
+        ['fetch', '--all'],
+        ['fetch', '--repo=@hello'],
+        ['fetch', '@hello//:all'],
+        ['vendor', '--vendor_dir=vendor'],
+        ['vendor', '--vendor_dir=vendor', '--repo=@hello'],
+        ['vendor', '--vendor_dir=vendor', '--lockfile_deps'],
+        ['vendor', '--vendor_dir=vendor', '@hello//:all'],
+    ]:
+      with self.subTest(args=args):
+        exit_code, stdout, stderr = self.RunBazel(
+            args + ['--lockfile_mode=error'], allow_failure=True
+        )
+        self.AssertExitCode(exit_code, 48, stderr)
+        self.assertIn(
+            'MODULE.bazel.lock is no longer up-to-date',
+            '\n'.join(stdout + stderr),
+        )
+
+  def testExitCodeWithMissingRegistryFileHash(self):
+    self.useRegistriesForAllCommands()
+    self.ScratchFile('MODULE.bazel')
+    self.ScratchFile('BUILD.bazel')
+    self.RunBazel(['mod', 'deps', '--lockfile_mode=update'])
+
+    self.ScratchFile(
+        'MODULE.bazel', ['bazel_dep(name = "aaa", version = "1.0")']
+    )
+
+    for args in [
+        ['mod', 'deps'],
+        ['mod', 'tidy'],
+        ['fetch', '--all'],
+        ['vendor', '--vendor_dir=vendor'],
+    ]:
+      with self.subTest(args=args):
+        exit_code, _, stderr = self.RunBazel(
+            args + ['--lockfile_mode=error'], allow_failure=True
+        )
+        self.AssertExitCode(exit_code, 48, stderr)
+        self.assertIn('Missing checksum for registry file', '\n'.join(stderr))
+
   def testRemoveModuleExtensionsNotUsed(self):
     # Test that the module extension is removed from the lockfile if it is not
     # used anymore

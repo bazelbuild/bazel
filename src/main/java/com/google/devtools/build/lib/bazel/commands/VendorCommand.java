@@ -249,7 +249,7 @@ public final class VendorCommand implements BlazeCommand {
               ? e.getMessage()
               : "Unexpected error during fetching all external deps.";
       return createFailedBlazeCommandResult(
-          env.getReporter(), Code.QUERY_EVALUATION_ERROR, errorMessage);
+          env.getReporter(), Code.QUERY_EVALUATION_ERROR, errorMessage, e);
     }
 
     BazelFetchAllValue fetchAllValue = (BazelFetchAllValue) evaluationResult.get(fetchKey);
@@ -272,7 +272,7 @@ public final class VendorCommand implements BlazeCommand {
       String errorMessage =
           e.getMessage() != null ? e.getMessage() : "Unexpected error during repository fetching.";
       return createFailedBlazeCommandResult(
-          env.getReporter(), Code.QUERY_EVALUATION_ERROR, errorMessage);
+          env.getReporter(), Code.QUERY_EVALUATION_ERROR, errorMessage, e.getCause());
     }
 
     // Split repos to found and not found, vendor found ones and report others
@@ -317,7 +317,7 @@ public final class VendorCommand implements BlazeCommand {
         buildResult = TargetFetcher.fetchTargets(env, options, targets);
       } catch (TargetFetcherException e) {
         return createFailedBlazeCommandResult(
-            env.getReporter(), Code.QUERY_EVALUATION_ERROR, e.getMessage());
+            env.getReporter(), Code.QUERY_EVALUATION_ERROR, e.getMessage(), e);
       }
       buildResult.getActualTargets().stream()
           .map(ConfiguredTarget::getLookupKey)
@@ -342,7 +342,7 @@ public final class VendorCommand implements BlazeCommand {
                 ? e.getMessage()
                 : "Unexpected error while evaluating the dependencies of bazel mod tidy.";
         return createFailedBlazeCommandResult(
-            env.getReporter(), Code.QUERY_EVALUATION_ERROR, errorMessage);
+            env.getReporter(), Code.QUERY_EVALUATION_ERROR, errorMessage, e);
       }
       var modTidyValue = (BazelModTidyValue) evaluationResult.get(BazelModTidyValue.KEY);
       if (!modTidyValue.errors().isEmpty()) {
@@ -351,7 +351,8 @@ public final class VendorCommand implements BlazeCommand {
             Code.QUERY_EVALUATION_ERROR,
             String.format(
                 "Failed to process %d extension%s due to errors.",
-                modTidyValue.errors().size(), modTidyValue.errors().size() == 1 ? "" : "s"));
+                modTidyValue.errors().size(), modTidyValue.errors().size() == 1 ? "" : "s"),
+            ModCommand.findLockfileError(modTidyValue.errors()));
       }
       rootKeys.add(BazelModTidyValue.KEY);
     }
@@ -496,6 +497,19 @@ public final class VendorCommand implements BlazeCommand {
     } catch (URISyntaxException e) {
       throw new IOException("Invalid registry file URL: " + url, e);
     }
+  }
+
+  /**
+   * Reports the given message. If the cause is a failure to process external dependencies, such as
+   * an outdated lockfile, its own failure detail is kept instead of using the given code.
+   */
+  private static BlazeCommandResult createFailedBlazeCommandResult(
+      Reporter reporter, Code fetchCommandCode, String message, @Nullable Throwable cause) {
+    if (cause instanceof DetailedException detailed
+        && detailed.getDetailedExitCode().getFailureDetail().hasExternalDeps()) {
+      return createFailedBlazeCommandResult(reporter, message, detailed.getDetailedExitCode());
+    }
+    return createFailedBlazeCommandResult(reporter, fetchCommandCode, message);
   }
 
   private static BlazeCommandResult createFailedBlazeCommandResult(

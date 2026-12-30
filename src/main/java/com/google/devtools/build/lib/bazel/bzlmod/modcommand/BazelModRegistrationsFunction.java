@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.bazel.bzlmod.modcommand;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
+import com.google.devtools.build.lib.bazel.bzlmod.ExternalDepsException;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.skyframe.SkyFunction;
@@ -57,12 +58,20 @@ public final class BazelModRegistrationsFunction implements SkyFunction {
       registrations = collector.collect(key.modules());
     } catch (InvalidArgumentException e) {
       throw new BazelModRegistrationsFunctionException(e);
+    } catch (ExternalDepsException e) {
+      throw new BazelModRegistrationsFunctionException(e);
     }
-    return registrations == null ? null : new BazelModRegistrationsValue(registrations);
+    return registrations == null
+        ? null
+        : new BazelModRegistrationsValue(registrations, collector.externalDepsErrors());
   }
 
   private static final class BazelModRegistrationsFunctionException extends SkyFunctionException {
     BazelModRegistrationsFunctionException(InvalidArgumentException cause) {
+      super(cause, Transience.PERSISTENT);
+    }
+
+    BazelModRegistrationsFunctionException(ExternalDepsException cause) {
       super(cause, Transience.PERSISTENT);
     }
   }

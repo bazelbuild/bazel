@@ -42,6 +42,7 @@ import com.google.devtools.build.lib.runtime.commands.TestCommand;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.FetchCommand.Code;
+import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.RepositoryMappingValue.RepositoryMappingResolutionException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -187,7 +188,7 @@ public final class FetchCommand implements BlazeCommand {
               ? e.getMessage()
               : "Unexpected error during fetching all external deps.";
       return createFailedBlazeCommandResult(
-          env.getReporter(), Code.QUERY_EVALUATION_ERROR, message);
+          env.getReporter(), Code.QUERY_EVALUATION_ERROR, message, e);
     }
 
     env.getReporter().handle(Event.info("All external dependencies fetched successfully."));
@@ -207,7 +208,7 @@ public final class FetchCommand implements BlazeCommand {
       String message =
           e.getMessage() != null ? e.getMessage() : "Unexpected error during repository fetching.";
       return createFailedBlazeCommandResult(
-          env.getReporter(), Code.QUERY_EVALUATION_ERROR, message);
+          env.getReporter(), Code.QUERY_EVALUATION_ERROR, message, e.getCause());
     }
 
     String notFoundRepos =
@@ -234,13 +235,26 @@ public final class FetchCommand implements BlazeCommand {
       var unused = TargetFetcher.fetchTargets(env, options, targets);
     } catch (TargetFetcherException e) {
       return createFailedBlazeCommandResult(
-          env.getReporter(), Code.QUERY_EVALUATION_ERROR, e.getMessage());
+          env.getReporter(), Code.QUERY_EVALUATION_ERROR, e.getMessage(), e);
     }
     env.getReporter()
         .handle(
             Event.info(
                 "All external dependencies for the requested targets fetched successfully."));
     return BlazeCommandResult.success();
+  }
+
+  /**
+   * Reports the given message. If the cause is a failure to process external dependencies, such as
+   * an outdated lockfile, its own failure detail is kept instead of using the given code.
+   */
+  private static BlazeCommandResult createFailedBlazeCommandResult(
+      Reporter reporter, Code fetchCommandCode, String message, @Nullable Throwable cause) {
+    if (cause instanceof DetailedException detailed
+        && detailed.getDetailedExitCode().getFailureDetail().hasExternalDeps()) {
+      return createFailedBlazeCommandResult(reporter, message, detailed.getDetailedExitCode());
+    }
+    return createFailedBlazeCommandResult(reporter, fetchCommandCode, message);
   }
 
   private static BlazeCommandResult createFailedBlazeCommandResult(
