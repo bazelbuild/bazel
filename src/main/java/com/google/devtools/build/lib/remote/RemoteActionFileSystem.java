@@ -627,7 +627,8 @@ public class RemoteActionFileSystem extends FileSystem {
       remoteOutputTree.getPath(linkPath).createSymbolicLink(targetFragment, type);
     }
 
-    localFs.getPath(linkPath).createSymbolicLink(targetFragment, type);
+    AbstractActionInputPrefetcher.createSymbolicLink(
+        localFs.getPath(linkPath), targetFragment, type);
   }
 
   @Override

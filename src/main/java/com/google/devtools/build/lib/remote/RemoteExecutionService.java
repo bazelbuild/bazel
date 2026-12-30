@@ -128,6 +128,7 @@ import com.google.devtools.build.lib.vfs.OsPathPolicy;
 import com.google.devtools.build.lib.vfs.OutputService;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.SymlinkTargetType;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.worker.WorkerKey;
 import com.google.devtools.build.lib.worker.WorkerOptions;
@@ -1019,14 +1020,16 @@ public class RemoteExecutionService {
       // BwoB may no longer eagerly create these directories), we don't delete the directory
       // beforehand.
       try {
-        symlink.path().createSymbolicLink(symlink.target());
+        AbstractActionInputPrefetcher.createSymbolicLink(
+            symlink.path(), symlink.target(), SymlinkTargetType.UNSPECIFIED);
       } catch (IOException e) {
         if (!symlink.path().isDirectory(Symlinks.NOFOLLOW)) {
           throw e;
         }
         // Retry after deleting the directory.
         symlink.path().delete();
-        symlink.path().createSymbolicLink(symlink.target());
+        AbstractActionInputPrefetcher.createSymbolicLink(
+            symlink.path(), symlink.target(), SymlinkTargetType.UNSPECIFIED);
       }
     }
   }
