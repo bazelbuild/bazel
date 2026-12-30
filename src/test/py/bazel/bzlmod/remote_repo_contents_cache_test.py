@@ -546,11 +546,7 @@ class RemoteRepoContentsCacheTest(
     # stdout. A cache that doesn't check stdout when serving an action result
     # can return the entry after evicting that blob, which must not keep the
     # entry from being rewritten.
-    self.StopRemoteWorker()
-    self._worker_port = self.StartRemoteWorker(
-        ['--noaction_cache_integrity_check']
-    )
-    self.ScratchFile('.bazelrc', self.BazelrcLines())
+    self.UseUnverifiedRemoteCache()
     self.ScratchFile(
         'MODULE.bazel',
         [
