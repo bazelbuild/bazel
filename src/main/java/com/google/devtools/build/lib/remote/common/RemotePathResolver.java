@@ -104,7 +104,7 @@ public interface RemotePathResolver {
 
     @Override
     public Path outputPathToLocalPath(String outputPath) {
-      return execRoot.getRelative(outputPath);
+      return execRoot.getRelativeDescendant(outputPath);
     }
 
     @Override
@@ -221,8 +221,10 @@ public interface RemotePathResolver {
       }
 
       private PathFragment inverseMap(PathFragment path) {
-        return Preconditions.checkNotNull(
-            inverse.get(path), "Failed to find original path for mapped path %s", path);
+        PathFragment originalPath = inverse.get(path);
+        Preconditions.checkArgument(
+            originalPath != null, "Failed to find original path for mapped path %s", path);
+        return originalPath;
       }
     };
   }
