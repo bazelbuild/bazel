@@ -27,6 +27,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.ImmutableSortedMap;
+import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.ActionOwner;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -66,6 +67,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -81,6 +83,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -766,6 +769,61 @@ public final class CompactSpawnLogContextTest extends SpawnLogContextTestBase {
                 .addInputs(fileWithContents("failing_set_file"))
                 .addInputs(fileWithContents("succeeding_input"))
                 .build());
+  }
+
+  @Test
+  public void testDirectoryIsWalkedWhileVisitorPoolIsBusy() throws Exception {
+    // Tree outputs are walked on the filesystem.
+    TreeArtifact treeOutput =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(outputDir, "tree");
+    for (String child : ImmutableList.of("dir1/file1", "dir1/dir2/file2", "file3")) {
+      Path path = treeOutput.getPath().getRelative(child);
+      path.getParentDirectory().createDirectoryAndParents();
+      writeFile(path, child);
+    }
+    Spawn spawn = defaultSpawnBuilder().withOutputs(treeOutput).build();
+    SpawnLogContext context = createSpawnLogContext();
+
+    // Occupy every thread of the visitor pool, which is shared by all spawns being logged, as
+    // other spawns' directory walks do on a busy build. Logging this spawn must not wait for them.
+    int poolThreads = CompactSpawnLogContext.VISITOR_POOL.getParallelism();
+    CountDownLatch poolBusy = new CountDownLatch(poolThreads);
+    AtomicBoolean released = new AtomicBoolean();
+    for (int i = 0; i < poolThreads; i++) {
+      CompactSpawnLogContext.VISITOR_POOL.execute(
+          () -> {
+            poolBusy.countDown();
+            // Sleep rather than block on a synchronizer, which the pool may compensate for by
+            // starting another thread.
+            while (!released.get()) {
+              Uninterruptibles.sleepUninterruptibly(Duration.ofMillis(1));
+            }
+          });
+    }
+    ExecutorService executor = Executors.newCachedThreadPool();
+    try {
+      poolBusy.await();
+      executor.submit(() -> logSpawn(context, spawn, fs)).get(60, SECONDS);
+    } finally {
+      released.set(true);
+      executor.shutdownNow();
+    }
+
+    closeAndAssertLog(
+        context,
+        defaultSpawnExecBuilder()
+            .addListedOutputs(PRODUCT_NAME + "-out/k8-fastbuild/bin/tree")
+            .addActualOutputs(treeFile("dir1/dir2/file2"))
+            .addActualOutputs(treeFile("dir1/file1"))
+            .addActualOutputs(treeFile("file3"))
+            .build());
+  }
+
+  private File treeFile(String child) {
+    return File.newBuilder()
+        .setPath(PRODUCT_NAME + "-out/k8-fastbuild/bin/tree/" + child)
+        .setDigest(getDigest(child))
+        .build();
   }
 
   /**
