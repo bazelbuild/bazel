@@ -307,9 +307,12 @@ public final class RepositoryFetchFunction implements SkyFunction {
 
     if (shouldUseCachedRepoContents(env, repoDefinition)) {
       // Make sure marker file is up-to-date; correctly describes the current repository state
-      // A repo that links to a cache entry that is gone, or that is in the layout of older Bazel
-      // versions, is set up again.
+      // A repo that links to a cache entry that is gone, that is in the layout of older Bazel
+      // versions, or that isn't read-only as requested, or vice versa, is set up again.
       if (digestWriter.areRepositoryAndMarkerFileConsistent(env).isEmpty()
+          && !(repoContentsCache.isEnabled()
+              && repoContentsCache.isLinkedToEntryWithOtherReadOnlySetting(
+                  repoRoot, digestWriter.predeclaredInputHash))
           && repoContentsCache.useLinkedEntry(repositoryName.getName(), repoRoot)
               == LinkedEntry.USABLE) {
         return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
@@ -438,7 +441,8 @@ public final class RepositoryFetchFunction implements SkyFunction {
                     repositoryName.getName(),
                     repoRoot,
                     digestWriter.markerPath,
-                    digestWriter.predeclaredInputHash);
+                    digestWriter.predeclaredInputHash,
+                    env.getListener());
           } catch (IOException e) {
             throw new RepositoryFunctionException(
                 new IOException(
