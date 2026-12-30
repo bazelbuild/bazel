@@ -284,6 +284,36 @@ public final class BlazeCommandDispatcherTest {
   }
 
   @Test
+  public void crashInFinishPreviousCommand_isHandled() throws Exception {
+    AtomicReference<DetailedExitCode> shutdownExitCode = new AtomicReference<>();
+    initializeRuntimeInternal(
+        new BlazeModule() {
+          @Override
+          public void finishPreviousCommand(CommandEnvironment env) {
+            throw new IllegalStateException("finishPreviousCommand failed");
+          }
+
+          @Override
+          public void blazeShutdownOnCrash(DetailedExitCode exitCode) {
+            shutdownExitCode.set(exitCode);
+          }
+        });
+    runtime.overrideCommands(ImmutableList.of(bar));
+    BlazeCommandDispatcher dispatch =
+        new BlazeCommandDispatcher(runtime, BugReporter.defaultInstance());
+
+    BlazeCommandResult result = dispatch.exec(ImmutableList.of("bar"), "clientdesc", outErr);
+
+    assertThat(BugReport.getAndResetLastCrashingThrowableIfInTest())
+        .hasMessageThat()
+        .isEqualTo("finishPreviousCommand failed");
+    assertThat(result.shutdown()).isTrue();
+    assertThat(result.getExitCode()).isEqualTo(ExitCode.BLAZE_INTERNAL_ERROR);
+    assertThat(shutdownExitCode.get()).isEqualTo(result.getDetailedExitCode());
+    assertThat(outErr.outAsLatin1()).isEmpty();
+  }
+
+  @Test
   public void crashPreventsNewCommand() throws Exception {
     CountDownLatch commandStarted = new CountDownLatch(1);
     BlazeCommand hangingCommand =

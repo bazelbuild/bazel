@@ -166,7 +166,6 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
   @Nullable private ImmutableSet<BuildEventTransport> bepTransports;
   @Nullable private String buildRequestId;
   @Nullable private String invocationId;
-  @Nullable private String prevInvocationId;
   @Nullable private Reporter reporter;
   @Nullable private BuildEventStreamer streamer;
   @Nullable private ScheduledExecutorService outErrFlushExecutor;
@@ -251,11 +250,14 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
     return e.getCause() instanceof TimeoutException;
   }
 
-  private void waitForPreviousInvocation(boolean isShutdown) {
+  private void waitForPreviousInvocation(CommandEnvironment cmdEnv, boolean isShutdown) {
     if (closeFuturesWithTimeoutsMap.isEmpty()) {
       return;
     }
 
+    Reporter reporter = cmdEnv.getReporter();
+    // Only beforeCommand() moves on to the ID of the new invocation.
+    String prevInvocationId = invocationId;
     String prevInvocationIdMsg;
     if (prevInvocationId != null) {
       prevInvocationIdMsg = "(ID: " + prevInvocationId + ")";
@@ -263,7 +265,7 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
       prevInvocationIdMsg = "";
     }
 
-    ConnectivityStatus status = connectivityProvider.getStatus(CONNECTIVITY_CACHE_KEY);
+    ConnectivityStatus status = getConnectivityProvider(cmdEnv).getStatus(CONNECTIVITY_CACHE_KEY);
     if (status.status != ConnectivityStatus.Status.OK) {
       reporter.handle(
           Event.info(
@@ -362,16 +364,30 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
   }
 
   @Override
+  public void finishPreviousCommand(CommandEnvironment cmdEnv) {
+    // This applies to all commands, including those that don't use BES themselves, for example:
+    //   bazel build (..run with async BES..)
+    //   bazel info
+    boolean commandIsShutdown = Objects.equals(cmdEnv.getCommandName(), "shutdown");
+    waitForPreviousInvocation(cmdEnv, commandIsShutdown);
+    if (commandIsShutdown && uploaderFactoryToCleanup != null) {
+      uploaderFactoryToCleanup.shutdown();
+    }
+  }
+
+  private static ConnectivityStatusProvider getConnectivityProvider(CommandEnvironment cmdEnv) {
+    return Preconditions.checkNotNull(
+        cmdEnv.getRuntime().getBlazeModule(ConnectivityStatusProvider.class),
+        "No ConnectivityStatusProvider found in modules list");
+  }
+
+  @Override
   public void beforeCommand(CommandEnvironment cmdEnv) throws AbruptExitException {
-    this.prevInvocationId = this.invocationId;
     this.invocationId = cmdEnv.getCommandId().toString();
     this.buildRequestId = cmdEnv.getBuildRequestId();
     this.reporter = cmdEnv.getReporter();
 
-    this.connectivityProvider =
-        Preconditions.checkNotNull(
-            cmdEnv.getRuntime().getBlazeModule(ConnectivityStatusProvider.class),
-            "No ConnectivityStatusProvider found in modules list");
+    this.connectivityProvider = getConnectivityProvider(cmdEnv);
 
     OptionsParsingResult parsingResult = cmdEnv.getOptions();
     this.besOptions = Preconditions.checkNotNull(parsingResult.getOptions(optionsClass()));
@@ -400,16 +416,6 @@ public abstract class BuildEventServiceModule<OptionsT extends BuildEventService
 
     buildEventOutputStreamFactory = createBuildEventOutputStreamFactory(cmdEnv);
     CountingArtifactGroupNamer artifactGroupNamer = new CountingArtifactGroupNamer();
-
-    // We need to wait for the previous invocation before we check the list of allowed commands to
-    // allow completing previous runs using BES, for example:
-    //   bazel build (..run with async BES..)
-    //   bazel info <-- Doesn't run with BES unless we wait before checking {@code allowedCommands}.
-    boolean commandIsShutdown = Objects.equals(cmdEnv.getCommandName(), "shutdown");
-    waitForPreviousInvocation(commandIsShutdown);
-    if (commandIsShutdown && uploaderFactoryToCleanup != null) {
-      uploaderFactoryToCleanup.shutdown();
-    }
 
     if (!allowedCommands(besOptions).contains(cmdEnv.getCommandName())) {
       // Exit early if the running command isn't supported.
