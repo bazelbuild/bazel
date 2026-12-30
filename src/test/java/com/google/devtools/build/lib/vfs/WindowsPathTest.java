@@ -17,7 +17,9 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.testing.EqualsTester;
+import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.vfs.WindowsOsPathPolicy.ShortPathResolver;
+import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.Test;
@@ -162,6 +164,19 @@ public class WindowsPathTest extends PathAbstractTest {
     assertThat(osPathPolicy.needsToNormalize("D:/")).isEqualTo(WindowsOsPathPolicy.NORMALIZED);
     assertThat(osPathPolicy.needsToNormalize("D:/foo./bar.."))
         .isEqualTo(WindowsOsPathPolicy.NORMALIZED);
+  }
+
+  @Test
+  public void testStatDriveRootOfInMemoryFileSystem() throws Exception {
+    var fileSystem = new InMemoryFileSystem(BlazeClock.instance(), DigestHashFunction.SHA256);
+    Path driveRoot = fileSystem.getPath("C:/");
+
+    // The root of a drive only exists once something is in it.
+    assertThat(driveRoot.statIfFound(Symlinks.NOFOLLOW)).isNull();
+    fileSystem.getPath("C:/foo").createDirectoryAndParents();
+
+    assertThat(driveRoot.stat(Symlinks.NOFOLLOW).isDirectory()).isTrue();
+    assertThat(driveRoot.stat(Symlinks.FOLLOW).isDirectory()).isTrue();
   }
 
   private static String normalize(OsPathPolicy osPathPolicy, String str) {
