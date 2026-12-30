@@ -27,7 +27,6 @@ import io.reactivex.rxjava3.core.Single;
 import io.reactivex.rxjava3.core.SingleObserver;
 import io.reactivex.rxjava3.disposables.Disposable;
 import io.reactivex.rxjava3.disposables.SerialDisposable;
-import io.reactivex.rxjava3.functions.Action;
 import io.reactivex.rxjava3.subjects.AsyncSubject;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -194,6 +193,19 @@ public class SharedConnectionFactory implements ConnectionPool {
     return Single.defer(() -> createWithToken(token));
   }
 
+  /**
+   * Like {@link #tryCreate()}, but takes a permit whose holder has offered it, or returns {@code
+   * null} if there is none.
+   */
+  @Nullable
+  Single<SharedConnection> tryCreateFromOffer() {
+    TokenBucket<Integer>.Lease offer = tokenBucket.tryTakeOffer();
+    if (offer == null) {
+      return null;
+    }
+    return Single.defer(() -> createWithToken(offer.revoke()));
+  }
+
   private Single<SharedConnection> createWithToken(int token) {
     return acquireConnection()
         .doOnError(ignored -> tokenBucket.addToken(token))
@@ -202,7 +214,7 @@ public class SharedConnectionFactory implements ConnectionPool {
             conn ->
                 new SharedConnection(
                     conn,
-                    /* onClose= */ () -> tokenBucket.addToken(token),
+                    tokenBucket.lease(token),
                     fatalErrorPredicate,
                     /* onFatalError= */ () -> {
                       synchronized (this) {
@@ -219,17 +231,17 @@ public class SharedConnectionFactory implements ConnectionPool {
   /** A {@link Connection} which wraps an underlying connection and is shared between consumers. */
   public static class SharedConnection implements Connection {
     private final Connection connection;
-    private final Action onClose;
+    private final TokenBucket<Integer>.Lease permit;
     private final Predicate<Throwable> fatalErrorPredicate;
     private final Runnable onFatalError;
 
-    public SharedConnection(
+    private SharedConnection(
         Connection connection,
-        Action onClose,
+        TokenBucket<Integer>.Lease permit,
         Predicate<Throwable> fatalErrorPredicate,
         Runnable onFatalError) {
       this.connection = connection;
-      this.onClose = onClose;
+      this.permit = permit;
       this.fatalErrorPredicate = fatalErrorPredicate;
       this.onFatalError = onFatalError;
     }
@@ -255,13 +267,19 @@ public class SharedConnectionFactory implements ConnectionPool {
       };
     }
 
+    /**
+     * Lets a new call that finds no free permit take the one of this connection. Until then, the
+     * connection stays in use. May be called once.
+     *
+     * @param onTaken cancels the use of this connection. May be called before this method returns
+     */
+    public void offerPermit(Runnable onTaken) {
+      permit.offer(onTaken);
+    }
+
     @Override
-    public void close() throws IOException {
-      try {
-        onClose.run();
-      } catch (Throwable t) {
-        throw new IOException(t);
-      }
+    public void close() {
+      permit.end();
     }
 
     /** Returns the underlying connection this shared connection built on */

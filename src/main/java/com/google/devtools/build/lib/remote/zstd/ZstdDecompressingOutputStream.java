@@ -59,6 +59,20 @@ public final class ZstdDecompressingOutputStream extends OutputStream {
     zis.transferTo(out);
   }
 
+  /** Returns whether the data written so far ends with a complete frame. */
+  public boolean isAtFrameEnd() {
+    // ZstdInputStreamNoFinalizer doesn't expose this. But at the end of its input, it returns -1
+    // after a complete frame, and without setContinuous it throws within one.
+    zis.setContinuous(false);
+    try {
+      return zis.read() == -1;
+    } catch (IOException e) {
+      return false;
+    } finally {
+      zis.setContinuous(true);
+    }
+  }
+
   @Override
   public void close() throws IOException {
     closeShallow();

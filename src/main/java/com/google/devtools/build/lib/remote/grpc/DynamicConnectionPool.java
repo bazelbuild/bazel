@@ -80,7 +80,8 @@ public class DynamicConnectionPool implements ConnectionPool {
    *
    * <p>This will try to find a factory that has available connections at this moment. If no factory
    * has available connections, and the number of factories is less than {@link #maxConnections}, it
-   * will create a new {@link SharedConnectionFactory}.
+   * will create a new {@link SharedConnectionFactory}. Otherwise, it takes a permit that its
+   * holder has offered, or waits for one.
    */
   private Single<SharedConnection> createConnection() {
     if (closed.get()) {
@@ -100,9 +101,15 @@ public class DynamicConnectionPool implements ConnectionPool {
             new SharedConnectionFactory(connectionFactory, maxConcurrencyPerConnection);
         factories.add(factory);
         return factory.tryCreate();
-      } else {
-        return nextFactory().create();
       }
+
+      for (int times = 0; times < factories.size(); ++times) {
+        Single<SharedConnection> connection = nextFactory().tryCreateFromOffer();
+        if (connection != null) {
+          return connection;
+        }
+      }
+      return nextFactory().create();
     }
   }
 

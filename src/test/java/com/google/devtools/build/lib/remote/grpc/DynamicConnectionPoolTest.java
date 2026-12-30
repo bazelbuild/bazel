@@ -101,6 +101,44 @@ public class DynamicConnectionPoolTest {
   }
 
   @Test
+  public void create_takesOfferedPermitOnlyIfNoConnectionCanBeCreated() {
+    DynamicConnectionPool pool =
+        new DynamicConnectionPool(
+            connectionFactory, /* maxConcurrencyPerConnection= */ 1, /* maxConnections= */ 2);
+    AtomicInteger taken = new AtomicInteger(0);
+    SharedConnection offered = pool.create().blockingGet();
+    offered.offerPermit(taken::incrementAndGet);
+
+    pool.create().test().assertValue(conn -> conn.getUnderlyingConnection() == connection1);
+    assertThat(taken.get()).isEqualTo(0);
+    pool.create().test().assertValue(conn -> conn.getUnderlyingConnection() == connection0);
+    assertThat(taken.get()).isEqualTo(1);
+
+    // The permit belongs to the new holder.
+    offered.close();
+    pool.create().test().assertEmpty();
+  }
+
+  @Test
+  public void create_takesOfferedPermitOfAnyConnection() {
+    DynamicConnectionPool pool =
+        new DynamicConnectionPool(
+            connectionFactory, /* maxConcurrencyPerConnection= */ 1, /* maxConnections= */ 2);
+    pool.create().test().assertComplete();
+    SharedConnection last = pool.create().blockingGet();
+
+    // Independent of the connection whose turn it is.
+    for (int i = 1; i <= 3; i++) {
+      AtomicBoolean taken = new AtomicBoolean(false);
+      last.offerPermit(() -> taken.set(true));
+      TestObserver<SharedConnection> observer = pool.create().test();
+      observer.assertValue(conn -> conn.getUnderlyingConnection() == connection1);
+      assertThat(taken.get()).isTrue();
+      last = observer.values().get(0);
+    }
+  }
+
+  @Test
   public void create_pendingConnectionCreationAndExceedingMaxConcurrent_createNewConnection() {
     AtomicBoolean terminated = new AtomicBoolean(false);
     ConnectionFactory connectionFactory = mock(ConnectionFactory.class);

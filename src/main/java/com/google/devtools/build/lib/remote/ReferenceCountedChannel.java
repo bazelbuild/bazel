@@ -140,6 +140,27 @@ public class ReferenceCountedChannel implements ReferenceCounted {
         withChannel(channel -> RxFutures.toSingle(() -> source.apply(channel), directExecutor())));
   }
 
+  /** A function that makes a call and may offer the call's permit before the call has ended. */
+  @FunctionalInterface
+  public interface ConnectionFunction<T> {
+    ListenableFuture<T> apply(Channel channel, SharedConnection connection)
+        throws IOException, InterruptedException;
+  }
+
+  /**
+   * Like {@link #withChannelFuture}, but also passes the connection to {@code source}, for {@link
+   * SharedConnection#offerPermit}.
+   */
+  @CheckReturnValue
+  public <T> ListenableFuture<T> withConnectionFuture(ConnectionFunction<T> source) {
+    return RxFutures.toListenableFuture(
+        withSharedConnection(
+            connection ->
+                RxFutures.toSingle(
+                    () -> source.apply(getUnderlying(connection).getChannel(), connection),
+                    directExecutor())));
+  }
+
   public <T> T withChannelBlocking(IOFunction<Channel, T> source)
       throws IOException, InterruptedException {
     return blockingGet(withChannel(channel -> Single.just(source.apply(channel))));
@@ -196,19 +217,21 @@ public class ReferenceCountedChannel implements ReferenceCounted {
   private <T> Single<T> withChannelConnection(
       Function<ChannelConnectionWithServerCapabilities, ? extends SingleSource<? extends T>>
           source) {
+    return withSharedConnection(connection -> source.apply(getUnderlying(connection)));
+  }
+
+  private static ChannelConnectionWithServerCapabilities getUnderlying(
+      SharedConnection connection) {
+    return (ChannelConnectionWithServerCapabilities) connection.getUnderlyingConnection();
+  }
+
+  private <T> Single<T> withSharedConnection(
+      Function<SharedConnection, ? extends SingleSource<? extends T>> source) {
     return dynamicConnectionPool
         .create()
         .flatMap(
             sharedConnection ->
-                Single.using(
-                    () -> sharedConnection,
-                    conn -> {
-                      var connection =
-                          (ChannelConnectionWithServerCapabilities)
-                              sharedConnection.getUnderlyingConnection();
-                      return source.apply(connection);
-                    },
-                    SharedConnection::close));
+                Single.using(() -> sharedConnection, source, SharedConnection::close));
   }
 
   @Override

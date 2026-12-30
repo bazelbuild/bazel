@@ -25,6 +25,8 @@ import io.reactivex.rxjava3.subjects.Subject;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.GuardedBy;
@@ -35,6 +37,16 @@ public class TokenBucket<T> implements Closeable {
   private final ConcurrentLinkedDeque<T> tokens;
   // Serialized, as tokens are added from the callbacks of concurrently closing connections.
   private final Subject<T> tokenSubject;
+
+  private final Object offersLock = new Object();
+
+  // At most one of offers and waiting has elements: whichever comes second takes or hands over the
+  // token.
+  @GuardedBy("offersLock")
+  private final Set<Lease> offers = new LinkedHashSet<>();
+
+  @GuardedBy("offersLock")
+  private final Set<Acquisition> waiting = new LinkedHashSet<>();
 
   public TokenBucket() {
     this(ImmutableList.of());
@@ -64,8 +76,96 @@ public class TokenBucket<T> implements Closeable {
     return tokens.pollFirst();
   }
 
+  /** Returns the lease for a token acquired from this bucket. */
+  public Lease lease(T token) {
+    return new Lease(token);
+  }
+
+  /**
+   * Takes a token that its holder has offered, or returns {@code null} if there is none. The caller
+   * must call {@link Lease#revoke} before it uses the token.
+   */
+  @Nullable
+  public Lease tryTakeOffer() {
+    synchronized (offersLock) {
+      var iterator = offers.iterator();
+      if (!iterator.hasNext()) {
+        return null;
+      }
+      Lease lease = iterator.next();
+      iterator.remove();
+      lease.ended = true;
+      return lease;
+    }
+  }
+
+  /**
+   * The right to use a token, which ends when the holder returns the token or, after it has offered
+   * the token, when an acquisition takes it.
+   */
+  public final class Lease {
+    private final T token;
+
+    // Guarded by offersLock. GuardedBy doesn't support the access to another lease in tryTakeOffer.
+    private boolean ended = false;
+
+    // Written before the lease is published in offers and not changed afterwards.
+    @Nullable private Runnable onTaken;
+
+    private Lease(T token) {
+      this.token = token;
+    }
+
+    /**
+     * Allows an acquisition that finds no free token to take this one. May be called once.
+     *
+     * @param onTaken stops the use of the token. Called at most once, possibly before this method
+     *     returns, and without holding a lock
+     */
+    public void offer(Runnable onTaken) {
+      while (true) {
+        Acquisition acquisition;
+        synchronized (offersLock) {
+          if (ended) {
+            return;
+          }
+          this.onTaken = onTaken;
+          var iterator = waiting.iterator();
+          if (!iterator.hasNext()) {
+            offers.add(this);
+            return;
+          }
+          acquisition = iterator.next();
+          iterator.remove();
+        }
+        if (acquisition.take(this)) {
+          return;
+        }
+      }
+    }
+
+    /** Returns the token to the bucket, unless the lease has already ended. */
+    public void end() {
+      synchronized (offersLock) {
+        if (ended) {
+          return;
+        }
+        ended = true;
+        offers.remove(this);
+      }
+      addToken(token);
+    }
+
+    /** Makes the previous holder stop using the token, and returns it. */
+    T revoke() {
+      onTaken.run();
+      return token;
+    }
+  }
+
   /**
    * Returns a cold {@link Single} which will start the token acquisition process upon subscription.
+   * If the bucket is empty, it takes an offered token, or waits for one that is added or offered.
    */
   public Single<T> acquireToken() {
     return new Single<T>() {
@@ -74,6 +174,7 @@ public class TokenBucket<T> implements Closeable {
         var acquisition = new Acquisition(observer);
         observer.onSubscribe(acquisition);
         tokenSubject.subscribe(acquisition);
+        acquisition.takeOfferOrWait();
       }
     };
   }
@@ -109,6 +210,57 @@ public class TokenBucket<T> implements Closeable {
       }
     }
 
+    void takeOfferOrWait() {
+      Lease offer;
+      synchronized (lock) {
+        if (disposed || done) {
+          return;
+        }
+        synchronized (offersLock) {
+          offer = tryTakeOffer();
+          if (offer == null) {
+            waiting.add(this);
+            return;
+          }
+        }
+        done = true;
+      }
+      disposeUpstream();
+      downstream.onSuccess(offer.revoke());
+    }
+
+    /**
+     * Takes the token of a lease whose holder has just removed this acquisition from {@code
+     * waiting}. Returns false if this acquisition doesn't need a token anymore.
+     */
+    boolean take(Lease lease) {
+      boolean taken;
+      synchronized (lock) {
+        if (disposed || done) {
+          return false;
+        }
+        synchronized (offersLock) {
+          taken = !lease.ended;
+          lease.ended = true;
+        }
+        done = taken;
+      }
+      if (taken) {
+        disposeUpstream();
+        downstream.onSuccess(lease.revoke());
+      } else {
+        // The holder has returned the token in the meantime, possibly to another acquisition.
+        takeOfferOrWait();
+      }
+      return true;
+    }
+
+    private void stopWaiting() {
+      synchronized (offersLock) {
+        waiting.remove(this);
+      }
+    }
+
     @Override
     public void onNext(@NonNull T ignored) {
       T token;
@@ -121,6 +273,7 @@ public class TokenBucket<T> implements Closeable {
           return;
         }
         done = true;
+        stopWaiting();
       }
       disposeUpstream();
       downstream.onSuccess(token);
@@ -133,6 +286,7 @@ public class TokenBucket<T> implements Closeable {
           return;
         }
         done = true;
+        stopWaiting();
       }
       downstream.onError(new IllegalStateException(e));
     }
@@ -144,6 +298,7 @@ public class TokenBucket<T> implements Closeable {
           return;
         }
         done = true;
+        stopWaiting();
       }
       downstream.onError(new IllegalStateException("closed"));
     }
@@ -152,6 +307,7 @@ public class TokenBucket<T> implements Closeable {
     public void dispose() {
       synchronized (lock) {
         disposed = true;
+        stopWaiting();
       }
       disposeUpstream();
     }
@@ -180,6 +336,9 @@ public class TokenBucket<T> implements Closeable {
   @Override
   public void close() throws IOException {
     tokens.clear();
+    synchronized (offersLock) {
+      offers.clear();
+    }
     tokenSubject.onComplete();
   }
 }
