@@ -318,6 +318,10 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
    * existence of tree artifact directories or previously downloaded files) must be discarded.
    */
   protected final boolean forceRefetch(Path path) {
+    if (rewoundActionOutputs.isEmpty()) {
+      return false;
+    }
+
     // Caches for download operations and output directory creation need to be disregarded for the
     // outputs of rewound actions as they may have been deleted after they were first created.
     // Compare as fragments since execRoot may be located on a file system overlaying the host file
@@ -499,10 +503,14 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
         return immediateVoidFuture();
       }
 
-      var symlinks = getSymlinks(input, inputPath, metadata, metadataSupplier);
+      var location = resolveInputLinks(input, inputPath, metadata, metadataSupplier);
+      var symlinks = location.symlinks();
       // On Windows, the type of symlink depends on the target file and the target may have to
       // exist, so we plant symlinks in reverse order and only after any download has completed.
-      var plantSymlinks = concat(Lists.transform(symlinks.reverse(), this::plantSymlink));
+      var plantSymlinks =
+          symlinks.isEmpty()
+              ? Completable.complete()
+              : concat(Lists.transform(symlinks.reverse(), this::plantSymlink));
 
       if (!canDownloadFile(inputPath, metadata)) {
         // If the artifact is a declared ("unresolved") symlink, it can't be "downloaded", but the
@@ -517,41 +525,38 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
         inputPath = symlink.resolveOne(inputPath);
       }
 
-      @Nullable Path treeRootPath = maybeGetTreeRoot(input, metadataSupplier);
-
       Completable result =
           downloadFileNoCheckRx(
                   action,
                   input,
                   inputPath,
-                  treeRootPath,
+                  location.resolvedTreeRoot(),
                   directoriesByTreeRoot,
                   input,
                   metadata,
                   priority,
                   reason)
-              .onErrorResumeNext(e -> Completable.error(maybeOverrideMissingInput(e, input)))
-              .andThen(plantSymlinks);
-
+              .onErrorResumeNext(e -> Completable.error(maybeOverrideMissingInput(e, input)));
+      if (!symlinks.isEmpty()) {
+        result = result.andThen(plantSymlinks);
+      }
       return toListenableFuture(result);
     } catch (IOException | InterruptedException e) {
       return immediateFailedFuture(e);
     }
   }
 
-  /**
-   * For an input belonging to a tree artifact, returns the resolved path of the tree artifact root.
-   * Otherwise, returns null.
-   *
-   * <p>Some artifacts (notably, those created by {@code ctx.actions.symlink}) are materialized in
-   * the output tree as a symlink to another artifact, as indicated by the {@link
-   * FileArtifactValue#getResolvedPath()} field in their metadata.
-   */
-  @Nullable
-  private Path maybeGetTreeRoot(ActionInput input, MetadataSupplier metadataSupplier)
+  private record InputLinks(ImmutableList<Symlink> symlinks, @Nullable Path resolvedTreeRoot) {}
+
+  /** A tree file inherits its symlinks from the parent whose permissions we must restore. */
+  private InputLinks resolveInputLinks(
+      ActionInput input,
+      Path inputPath,
+      FileArtifactValue metadata,
+      MetadataSupplier metadataSupplier)
       throws IOException, InterruptedException {
     if (!(input instanceof TreeFileArtifact treeFile)) {
-      return null;
+      return new InputLinks(getSymlinks(inputPath, metadata), null);
     }
     TreeArtifact treeArtifact = treeFile.getParent();
     FileArtifactValue treeMetadata = metadataSupplier.getMetadata(treeArtifact);
@@ -563,13 +568,13 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
       //     created, but we're currently unable to prefetch the file(s) it points to.
       // TODO: b/401575099 - Treating fileset more like runfiles could make the tree metadata
       //  available for case (2).
-      return null;
+      return new InputLinks(ImmutableList.of(), null);
     }
+    Path treePath = treeArtifact.getPath();
     PathFragment resolvedPath = treeMetadata.getResolvedPath();
-    if (resolvedPath != null) {
-      return treeArtifact.getPath().getFileSystem().getPath(resolvedPath);
-    }
-    return treeArtifact.getPath();
+    return new InputLinks(
+        getSymlinks(treePath, treeMetadata),
+        resolvedPath == null ? treePath : treePath.getFileSystem().getPath(resolvedPath));
   }
 
   /**
@@ -583,27 +588,8 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
    * <p>Paths in external repos backed by the remote repo contents cache may be (part of) a chain of
    * symlinks created by the repo rule, which has to be reproduced verbatim on disk.
    */
-  private ImmutableList<Symlink> getSymlinks(
-      ActionInput input,
-      Path inputPath,
-      FileArtifactValue metadata,
-      MetadataSupplier metadataSupplier)
-      throws IOException, InterruptedException {
-    if (input instanceof TreeFileArtifact treeFile) {
-      TreeArtifact treeArtifact = treeFile.getParent();
-      FileArtifactValue treeMetadata = metadataSupplier.getMetadata(treeArtifact);
-      if (treeMetadata == null) {
-        // There are two cases where tree metadata is legitimately not available:
-        // (1) If the file is the output of an action expanded from an action template. In this
-        //     case, the symlink optimization is intentionally not supported.
-        // (2) If the file is part of an input fileset. In this case, a symlink has already been
-        //     created, but we're currently unable to prefetch the file(s) it points to.
-        // TODO: b/401575099 - Treating fileset more like runfiles could make the tree metadata
-        //  available for case (2).
-        return ImmutableList.of();
-      }
-      return getSymlinks(treeArtifact, treeArtifact.getPath(), treeMetadata, metadataSupplier);
-    }
+  private ImmutableList<Symlink> getSymlinks(Path inputPath, FileArtifactValue metadata)
+      throws IOException {
     if ((metadata.isRemote() || metadata.getType() == FileStateType.SYMLINK)
         && !inputPath.startsWith(execRoot)) {
       // A path in an external repo, e.g. a source artifact consumed by an action or a file

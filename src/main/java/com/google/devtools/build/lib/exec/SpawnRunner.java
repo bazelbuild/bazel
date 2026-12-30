@@ -327,6 +327,10 @@ public interface SpawnRunner {
       return actionExecutionContext.bustCaches();
     }
 
+    protected Iterable<? extends ActionInput> inputsToPrefetch() {
+      return getInputMapping(/* willAccessRepeatedly= */ true).values();
+    }
+
     @Override
     public final ListenableFuture<Void> prefetchInputs() {
       if (Spawns.shouldPrefetchInputsForLocalExecution(spawn)) {
@@ -335,7 +339,7 @@ public interface SpawnRunner {
             .prefetchFiles(
                 spawn.getResourceOwner(),
                 spawn,
-                () -> getInputMapping(/* willAccessRepeatedly= */ true).values(),
+                this::inputsToPrefetch,
                 getInputMetadataProvider(),
                 Priority.MEDIUM,
                 Reason.INPUTS);

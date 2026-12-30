@@ -40,6 +40,7 @@ import com.google.devtools.build.lib.exec.util.FakeActionInputFileCache;
 import com.google.devtools.build.lib.exec.util.SpawnBuilder;
 import com.google.devtools.build.lib.skyframe.TreeArtifactValue;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
@@ -324,6 +325,42 @@ public final class SpawnInputExpanderTest {
         .containsExactly(
             PathFragment.create("runfiles/" + MAIN_REPO_DIR_NAME + "/treeArtifact/file1"), file1,
             PathFragment.create("runfiles/" + MAIN_REPO_DIR_NAME + "/treeArtifact/file2"), file2);
+  }
+
+  @Test
+  public void prefetchAndStagingUseLastInputAtEachPath() throws Exception {
+    var inputs = new PrefetchInputs();
+    var a = createTreeArtifact("a");
+    var b = createTreeArtifact("b");
+    var ax = TreeFileArtifact.createTreeOutput(a, "lib/x");
+    var ay = TreeFileArtifact.createTreeOutput(a, "lib/y");
+    var bx = TreeFileArtifact.createTreeOutput(b, "x");
+    FileSystemUtils.writeContentAsLatin1(bx.getPath(), "x");
+    var md = FileArtifactValue.createForTesting(bx);
+    var outer = TreeArtifactValue.newBuilder(a).putChild(ax, md).putChild(ay, md).build();
+    var inner = TreeArtifactValue.newBuilder(b).putChild(bx, md).build();
+    var dir = PathFragment.create("runfiles");
+    var lib = dir.getRelative("lib");
+    var x = lib.getRelative("x");
+    var y = lib.getRelative("y");
+    var alias = PathFragment.create("alias");
+    var aliasX = alias.getRelative("x");
+
+    inputs.putTree(alias, inner);
+    assertThat(inputs.values()).containsExactly(bx);
+    if (OS.getCurrent() != OS.WINDOWS) {
+      assertThat(inputs.expanded()).isNull();
+    }
+    inputs.putTree(dir, outer);
+    inputs.putTree(lib, inner);
+    assertThat(inputs.values()).containsExactly(bx, bx, ay);
+
+    inputs.put(aliasX, ay);
+    inputs.putTree(dir, outer);
+    inputs.putTree(alias, inner);
+    inputs.put(y, ax);
+    assertThat(inputs.values()).containsExactly(bx, ax, ax);
+    assertThat(inputs.expanded()).containsExactly(aliasX, bx, x, ax, y, ax).inOrder();
   }
 
   @Test
