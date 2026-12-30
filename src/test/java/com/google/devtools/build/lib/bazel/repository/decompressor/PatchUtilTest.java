@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.bazel.repository.decompressor;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -219,6 +220,393 @@ public final class PatchUtilTest {
             "-bye, world");
     PatchUtil.apply(patchFile, 1, root);
     assertThat(oldFile.exists()).isFalse();
+  }
+
+  @Test
+  public void testDeleteFilesWithoutChunk() throws IOException, PatchFailedException {
+    Path first = scratch.file("/root/first", "I'm an old file");
+    Path second = scratch.file("/root/dir/second file", "bye, world");
+    // The first word of the path above, which must not be mistaken for the whole path.
+    Path other = scratch.file("/root/dir/second", "still here");
+    Path empty = scratch.file("/root/third");
+    Path changed = scratch.file("/root/zoo", "one");
+    // Created with `git diff --irreversible-delete`. The entry of an empty file always looks so.
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/first b/first",
+            "deleted file mode 100644",
+            "index 3eac351..0000000",
+            "diff --git a/dir/second file b/dir/second file",
+            "deleted file mode 100644",
+            "index 5a4e5ad..0000000",
+            "diff --git a/zoo b/zoo",
+            "index 5626abf..814f4a4 100644",
+            "--- a/zoo",
+            "+++ b/zoo",
+            "@@ -1 +1,2 @@",
+            " one",
+            "+two",
+            "diff --git a/third b/third",
+            "deleted file mode 100644",
+            "index e69de29..0000000");
+    PatchUtil.apply(patchFile, 1, root);
+    assertThat(first.exists()).isFalse();
+    assertThat(second.exists()).isFalse();
+    assertThat(other.exists()).isTrue();
+    assertThat(empty.exists()).isFalse();
+    assertThat(FileSystemUtils.readLines(changed, UTF_8)).containsExactly("one", "two").inOrder();
+  }
+
+  @Test
+  public void testCannotFindFileToDeleteWithoutChunk() throws IOException {
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/oldfile b/oldfile",
+            "deleted file mode 100644",
+            "index 3eac351..0000000");
+    PatchFailedException expected =
+        assertThrows(PatchFailedException.class, () -> PatchUtil.apply(patchFile, 1, root));
+    assertThat(expected)
+        .hasMessageThat()
+        .contains(
+            "Cannot find file to patch (near line 4), old file name (oldfile) doesn't exist, "
+                + "new file name is not specified.");
+  }
+
+  @Test
+  public void testAddEmptyFile() throws IOException, PatchFailedException {
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/dir/empty file b/dir/empty file",
+            "new file mode 100755",
+            "index 0000000..e69de29");
+    PatchUtil.apply(patchFile, 1, root);
+    Path newFile = root.getRelative("dir/empty file");
+    assertThat(FileSystemUtils.readContent(newFile)).isEmpty();
+    assertThat(newFile.isExecutable()).isTrue();
+  }
+
+  @Test
+  public void testDeleteFileWithSpaceWithoutPrefix() throws IOException, PatchFailedException {
+    Path file = scratch.file("/root/foo bar", "bye, world");
+    Path other = scratch.file("/root/foo", "still here");
+    // Created with `git diff --no-prefix --irreversible-delete`.
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git foo bar foo bar",
+            "deleted file mode 100644",
+            "index 5a4e5ad..0000000");
+    PatchUtil.apply(patchFile, 0, root);
+    assertThat(file.exists()).isFalse();
+    assertThat(other.exists()).isTrue();
+  }
+
+  @Test
+  public void testAmbiguousGitHeader() throws IOException {
+    Path other = scratch.file("/root/dir/foo", "still here");
+    // The prefixes have different lengths, so that strip = 1 is wrong for the old path.
+    for (String header :
+        ImmutableList.of(
+            "diff --git old/dir/foo bar new/foo bar", "diff --git old/dir/foo new/foo")) {
+      Path patchFile =
+          scratch.overwriteFile(
+              "/root/patchfile", header, "deleted file mode 100644", "index 5a4e5ad..0000000");
+      PatchFailedException expected =
+          assertThrows(PatchFailedException.class, () -> PatchUtil.apply(patchFile, 1, root));
+      assertThat(expected)
+          .hasMessageThat()
+          .contains("Cannot determine file name with strip = 1 at line 1:\n" + header);
+      assertThat(other.exists()).isTrue();
+    }
+  }
+
+  @Test
+  public void testQuotedPaths() throws IOException, PatchFailedException {
+    // Bazel represents each byte of a path as one char, here the UTF-8 encoding of an e with acute.
+    String name = "caf\u00c3\u00a9";
+    Path deleted = scratch.file("/root/deleted " + name);
+    Path renamed = scratch.file("/root/old name", "content");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git \"a/deleted caf\\303\\251\" \"b/deleted caf\\303\\251\"",
+            "deleted file mode 100644",
+            "index e69de29..0000000",
+            "diff --git \"a/empty caf\\303\\251\" \"b/empty caf\\303\\251\"",
+            "new file mode 100644",
+            "index 0000000..e69de29",
+            "diff --git \"a/\\\"caf\\303\\251\\\"\" \"b/\\\"caf\\303\\251\\\"\"",
+            "new file mode 100644",
+            "index 0000000..5626abf",
+            "--- /dev/null",
+            "+++ \"b/\\\"caf\\303\\251\\\"\"",
+            "@@ -0,0 +1 @@",
+            "+one",
+            "diff --git a/old name \"b/renamed caf\\303\\251\"",
+            "similarity index 100%",
+            "rename from old name",
+            "rename to \"renamed caf\\303\\251\"");
+    PatchUtil.apply(patchFile, 1, root);
+    assertThat(deleted.exists()).isFalse();
+    assertThat(FileSystemUtils.readContent(root.getRelative("empty " + name))).isEmpty();
+    assertThat(FileSystemUtils.readLines(root.getRelative("\"" + name + "\""), UTF_8))
+        .containsExactly("one");
+    assertThat(renamed.exists()).isFalse();
+    assertThat(FileSystemUtils.readLines(root.getRelative("renamed " + name), UTF_8))
+        .containsExactly("content");
+  }
+
+  @Test
+  public void testRenameFileWithSpaces() throws IOException, PatchFailedException {
+    Path oldFile = scratch.file("/root/pkg/foo bar", "content");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/dir/pkg/foo bar b/dir/pkg/new foo bar",
+            "similarity index 100%",
+            "rename from dir/pkg/foo bar",
+            "rename to dir/pkg/new foo bar");
+    PatchUtil.apply(patchFile, 2, root);
+    assertThat(oldFile.exists()).isFalse();
+    assertThat(FileSystemUtils.readLines(root.getRelative("pkg/new foo bar"), UTF_8))
+        .containsExactly("content");
+  }
+
+  @Test
+  public void testRenameToFirstWordAndBack() throws IOException, PatchFailedException {
+    Path longName = scratch.file("/root/LICENSE copy", "content");
+    Path shortName = root.getRelative("LICENSE");
+    Path toShortName =
+        scratch.file(
+            "/root/short.patch",
+            "diff --git a/LICENSE copy b/LICENSE",
+            "similarity index 100%",
+            "rename from LICENSE copy",
+            "rename to LICENSE");
+    Path toLongName =
+        scratch.file(
+            "/root/long.patch",
+            "diff --git a/LICENSE b/LICENSE copy",
+            "similarity index 100%",
+            "rename from LICENSE",
+            "rename to LICENSE copy");
+
+    PatchUtil.apply(toShortName, 1, root);
+    assertThat(longName.exists()).isFalse();
+    assertThat(FileSystemUtils.readLines(shortName, UTF_8)).containsExactly("content");
+
+    PatchUtil.apply(toLongName, 1, root);
+    assertThat(shortName.exists()).isFalse();
+    assertThat(FileSystemUtils.readLines(longName, UTF_8)).containsExactly("content");
+  }
+
+  @Test
+  public void testRenameWithoutPrefix() throws IOException, PatchFailedException {
+    Path oldFile = scratch.file("/root/foo bar", "content");
+    // Created with `git diff --no-prefix` in the parent directory.
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git pkg/foo bar pkg/foo",
+            "similarity index 100%",
+            "rename from pkg/foo bar",
+            "rename to pkg/foo");
+    PatchUtil.apply(patchFile, 1, root);
+    assertThat(oldFile.exists()).isFalse();
+    assertThat(FileSystemUtils.readLines(root.getRelative("foo"), UTF_8))
+        .containsExactly("content");
+  }
+
+  /**
+   * A rename as `git diff` prints it. The header paths have prefixes unless `--no-prefix` was used.
+   */
+  private record QuotedRename(
+      int strip,
+      String oldHeaderPath,
+      String newHeaderPath,
+      String renameFrom,
+      String renameTo,
+      String oldFile,
+      String newFile) {}
+
+  @Test
+  public void testRenameWithQuotedPaths() throws IOException, PatchFailedException {
+    // Bazel represents each byte of a path as one char, here the UTF-8 encoding of an e with acute.
+    String cafe = "caf\u00c3\u00a9";
+    String quotedCafe = "\"caf\\303\\251\"";
+    String quotedMyCafe = "\"my caf\\303\\251\"";
+    ImmutableList<QuotedRename> renames =
+        ImmutableList.of(
+            // Without prefixes.
+            new QuotedRename(0, quotedCafe, "new", quotedCafe, "new", cafe, "new"),
+            new QuotedRename(0, "old", quotedCafe, "old", quotedCafe, "old", cafe),
+            new QuotedRename(
+                0, quotedCafe, quotedMyCafe, quotedCafe, quotedMyCafe, cafe, "my " + cafe),
+            new QuotedRename(
+                0, quotedMyCafe, "my new", quotedMyCafe, "my new", "my " + cafe, "my new"),
+            new QuotedRename(0, "\"my \\\"x\"", "x", "\"my \\\"x\"", "x", "my \"x", "x"),
+            // Without prefixes, in the parent directory.
+            new QuotedRename(
+                1,
+                "\"pkg/my caf\\303\\251\"",
+                "pkg/my new",
+                "\"pkg/my caf\\303\\251\"",
+                "pkg/my new",
+                "my " + cafe,
+                "my new"),
+            // With prefixes.
+            new QuotedRename(
+                1, "\"a/caf\\303\\251\"", "b/new", quotedCafe, "new", cafe, "new"),
+            new QuotedRename(
+                1, "a/my old", "\"b/caf\\303\\251\"", "my old", quotedCafe, "my old", cafe),
+            new QuotedRename(
+                1,
+                "\"a/caf\\303\\251\"",
+                "\"b/my caf\\303\\251\"",
+                quotedCafe,
+                quotedMyCafe,
+                cafe,
+                "my " + cafe));
+    for (QuotedRename rename : renames) {
+      ImmutableList<String> pureRename =
+          ImmutableList.of(
+              "diff --git " + rename.oldHeaderPath() + " " + rename.newHeaderPath(),
+              "similarity index 100%",
+              "rename from " + rename.renameFrom(),
+              "rename to " + rename.renameTo());
+      ImmutableList<String> renameWithChange =
+          ImmutableList.<String>builder()
+              .addAll(pureRename)
+              .add("--- " + rename.oldHeaderPath())
+              .add("+++ " + rename.newHeaderPath())
+              .add("@@ -1 +1 @@", "-one", "+two")
+              .build();
+      for (ImmutableList<String> lines : ImmutableList.of(pureRename, renameWithChange)) {
+        String description = String.join("\n", lines);
+        Path dir = root.getRelative("repo");
+        dir.createDirectoryAndParents();
+        Path oldFile = scratch.overwriteFile("/root/repo/" + rename.oldFile(), "one");
+        Path newFile = dir.getRelative(rename.newFile());
+        Path patchFile = scratch.overwriteFile("/root/patchfile", lines.toArray(new String[0]));
+
+        PatchUtil.apply(patchFile, rename.strip(), dir);
+
+        assertWithMessage(description).that(oldFile.exists()).isFalse();
+        assertWithMessage(description)
+            .that(FileSystemUtils.readLines(newFile, UTF_8))
+            .containsExactly(lines == pureRename ? "one" : "two");
+        dir.deleteTree();
+      }
+    }
+  }
+
+  @Test
+  public void testBinaryPatchIsNotSupported() throws IOException {
+    Path logo = scratch.file("/root/my logo.png", "old");
+    ImmutableList<ImmutableList<String>> entries =
+        ImmutableList.of(
+            ImmutableList.of(
+                "index bdc955b..8835708 100644",
+                "GIT binary patch",
+                "literal 2",
+                "JcmZQz00961",
+                "",
+                "literal 2",
+                "JcmZQz00961"),
+            ImmutableList.of(
+                "index bdc955b..8835708 100644",
+                "Binary files a/my logo.png and b/my logo.png differ"),
+            ImmutableList.of(
+                "deleted file mode 100644", "Binary files a/my logo.png and /dev/null differ"));
+    for (ImmutableList<String> entry : entries) {
+      Path patchFile =
+          scratch.overwriteFile(
+              "/root/patchfile",
+              ImmutableList.<String>builder()
+                  .add("diff --git a/my logo.png b/my logo.png")
+                  .addAll(entry)
+                  .build());
+      PatchFailedException expected =
+          assertThrows(PatchFailedException.class, () -> PatchUtil.apply(patchFile, 1, root));
+      assertThat(expected)
+          .hasMessageThat()
+          .contains("Cannot patch my logo.png at line 3, binary patches are not supported.");
+      assertThat(FileSystemUtils.readLines(logo, UTF_8)).containsExactly("old");
+    }
+  }
+
+  @Test
+  public void testCopyIsNotSupported() throws IOException {
+    scratch.file("/root/foo bar", "line one");
+    // Created with `git diff --find-copies-harder`.
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/foo bar b/baz",
+            "similarity index 100%",
+            "copy from foo bar",
+            "copy to baz");
+    PatchFailedException expected =
+        assertThrows(PatchFailedException.class, () -> PatchUtil.apply(patchFile, 1, root));
+    assertThat(expected)
+        .hasMessageThat()
+        .contains("Cannot create baz at line 4, copying a file is not supported.");
+  }
+
+  @Test
+  public void testApplyToSingleFileSkipsUnsupportedEntriesOfOtherFiles()
+      throws IOException, PatchFailedException {
+    Path moduleFile = scratch.file("/root/MODULE.bazel", "module()");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/foo b/bar",
+            "similarity index 100%",
+            "copy from foo",
+            "copy to bar",
+            "diff --git a/logo.png b/logo.png",
+            "index bdc955b..8835708 100644",
+            "Binary files a/logo.png and b/logo.png differ",
+            "diff --git a/MODULE.bazel b/MODULE.bazel",
+            "index 5626abf..814f4a4 100644",
+            "--- a/MODULE.bazel",
+            "+++ b/MODULE.bazel",
+            "@@ -1 +1,2 @@",
+            " module()",
+            "+# patched");
+    PatchUtil.applyToSingleFile(patchFile, 1, root, moduleFile);
+    assertThat(FileSystemUtils.readLines(moduleFile, UTF_8))
+        .containsExactly("module()", "# patched")
+        .inOrder();
+  }
+
+  @Test
+  public void testApplyToSingleFileSkipsDeletionOfOtherFile()
+      throws IOException, PatchFailedException {
+    Path moduleFile = scratch.file("/root/MODULE.bazel", "module()");
+    Path other = scratch.file("/root/deleted", "still here");
+    Path patchFile =
+        scratch.file(
+            "/root/patchfile",
+            "diff --git a/deleted b/deleted",
+            "deleted file mode 100644",
+            "index 3eac351..0000000",
+            "diff --git a/MODULE.bazel b/MODULE.bazel",
+            "index 5626abf..814f4a4 100644",
+            "--- a/MODULE.bazel",
+            "+++ b/MODULE.bazel",
+            "@@ -1 +1,2 @@",
+            " module()",
+            "+# patched");
+    PatchUtil.applyToSingleFile(patchFile, 1, root, moduleFile);
+    assertThat(FileSystemUtils.readLines(moduleFile, UTF_8))
+        .containsExactly("module()", "# patched")
+        .inOrder();
+    assertThat(other.exists()).isTrue();
   }
 
   @Test
