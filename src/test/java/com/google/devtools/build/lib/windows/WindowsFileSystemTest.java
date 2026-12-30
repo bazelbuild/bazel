@@ -407,6 +407,51 @@ public class WindowsFileSystemTest {
   }
 
   @Test
+  public void testCopyInPlaceOfSymlinkNamesMissingParentDirectory() throws Exception {
+    // Without symlinks, a link to a file is a copy, which fails if the link's directory is missing.
+    assumeTrue(!createSymbolicLinks);
+    Path targetPath = scratchRoot.getRelative("target.txt");
+    FileSystemUtils.writeContentAsLatin1(targetPath, "hello");
+    Path linkPath = scratchRoot.getRelative("missing/link.txt");
+
+    FileNotFoundException e =
+        assertThrows(
+            FileNotFoundException.class,
+            () -> linkPath.createSymbolicLink(targetPath, SymlinkTargetType.FILE));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            String.format(
+                "cannot copy %s to %s in place of a symlink (symlinks are disabled): parent"
+                    + " directory %s does not exist",
+                targetPath, linkPath, linkPath.getParentDirectory()));
+  }
+
+  @Test
+  public void testCopyInPlaceOfSymlinkNamesParentThatIsAFile() throws Exception {
+    assumeTrue(!createSymbolicLinks);
+    Path targetPath = scratchRoot.getRelative("target.txt");
+    FileSystemUtils.writeContentAsLatin1(targetPath, "hello");
+    Path parent = scratchRoot.getRelative("file");
+    FileSystemUtils.writeContentAsLatin1(parent, "not a directory");
+    Path linkPath = parent.getRelative("link.txt");
+
+    FileNotFoundException e =
+        assertThrows(
+            FileNotFoundException.class,
+            () -> linkPath.createSymbolicLink(targetPath, SymlinkTargetType.FILE));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo(
+            String.format(
+                "cannot copy %s to %s in place of a symlink (symlinks are disabled): parent %s is"
+                    + " not a directory",
+                targetPath, linkPath, parent));
+  }
+
+  @Test
   public void testCreateSymbolicLinkToNonExistingTargetOfUnspecifiedType() throws Exception {
     Path linkPath = scratchRoot.getRelative("link");
     Path targetPath = scratchRoot.getRelative("target");
