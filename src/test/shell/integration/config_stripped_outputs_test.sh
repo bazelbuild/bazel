@@ -1045,4 +1045,24 @@ EOF
   done
 }
 
+# After a cache hit, Bazel rewrites the stripped paths in .jdeps files to the original paths. If it
+# recorded the digests of the cached contents, the local files wouldn't match them and every later
+# build would run the Javac actions again.
+function test_jdeps_rewritten_after_cache_hit_are_up_to_date() {
+  local -r pkg="${FUNCNAME[0]}"
+  write_java_classpath_reduction_files "$pkg"
+  local -r flags=(--disk_cache="$TEST_TMPDIR/${pkg}_cache" --remote_download_toplevel)
+
+  bazel build "${flags[@]}" //"$pkg"/java/hello:a &> "$TEST_log" || fail "Expected success"
+  bazel clean &> "$TEST_log" || fail "Expected success"
+  bazel build "${flags[@]}" //"$pkg"/java/hello:a &> "$TEST_log" || fail "Expected success"
+  expect_log "disk cache hit"
+  local -r jdeps="${bazel_bin}/$pkg/java/hello/libb.jdeps"
+  [[ -f "$jdeps" ]] || fail "Expected $jdeps to exist"
+  assert_contains_no_stripped_path "$jdeps"
+
+  bazel build "${flags[@]}" //"$pkg"/java/hello:a &> "$TEST_log" || fail "Expected success"
+  expect_not_log "disk cache hit"
+}
+
 run_suite "Tests stripping config prefixes from output paths for better action caching"

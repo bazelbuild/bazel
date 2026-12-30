@@ -453,6 +453,24 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
   }
 
   @Test
+  public void getOutputStream_overRemoteOutput_localContentsReplaceRemoteMetadata()
+      throws Exception {
+    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem();
+    Artifact artifact = ActionsTestUtil.createArtifact(outputRoot, "out");
+    PathFragment path = artifact.getPath().asFragment();
+    injectRemoteFile(actionFs, path, "remote contents");
+
+    FileSystemUtils.writeContent(actionFs.getPath(path), UTF_8, "rewritten contents");
+
+    assertThat(actionFs.isRemote(actionFs.getPath(path))).isFalse();
+    assertThat(actionFs.getRemoteOutputTree().getPath(path).exists()).isFalse();
+    assertThat(actionFs.getPath(path).getDigest()).isEqualTo(getDigest("rewritten contents"));
+    assertThat(FileSystemUtils.readContent(actionFs.getPath(path), UTF_8))
+        .isEqualTo("rewritten contents");
+    verify(inputFetcher, never()).prefetchFiles(any(), any(), any(), any(), any(), any());
+  }
+
+  @Test
   public void setLastModifiedTime_forRemoteOutputTree() throws Exception {
     RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem();
     Artifact artifact = ActionsTestUtil.createArtifact(outputRoot, "out");
