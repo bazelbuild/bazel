@@ -245,7 +245,10 @@ public class SkyframeErrorProcessorTest {
     assertThat(result.hasLoadingError()).isFalse();
     assertThat(result.executionDetailedExitCode()).isNull();
     assertThat(rootCauseDetailedExitCodes(onlyAnalysisFailureEvent()))
-        .containsExactly(cause.getDetailedExitCode());
+        .containsExactly(
+            cause
+                .getDetailedExitCode()
+                .withSubjectIfAbsent("//external_deps_err:external_deps_err"));
   }
 
   @Test
@@ -1788,7 +1791,7 @@ public class SkyframeErrorProcessorTest {
     assertThat(onlyAnalysisFailureEvent().getRootCauses().toList())
         .containsExactlyElementsIn(cause.getCauses().toList());
     assertThat(rootCauseDetailedExitCodes(onlyAnalysisFailureEvent()))
-        .containsExactly(cause.getDetailedExitCode());
+        .containsExactly(cause.getDetailedExitCode().withSubjectIfAbsent("//other:cause"));
     assertThat(bugReporter.bugReports).isEmpty();
     assertThat(bugReporter.nonFatalBugReports).isEmpty();
   }
@@ -2987,7 +2990,8 @@ public class SkyframeErrorProcessorTest {
             /* includeExecutionPhase= */ false);
 
     assertThat(result.hasAnalysisError()).isTrue();
-    assertThat(result.analysisDetailedExitCode()).isEqualTo(ioExitCode);
+    assertThat(result.analysisDetailedExitCode())
+        .isEqualTo(ioExitCode.withSubjectIfAbsent("//io_err:io_err"));
     assertThat(result.executionDetailedExitCode()).isNull();
   }
 
@@ -3022,7 +3026,8 @@ public class SkyframeErrorProcessorTest {
         processErrors(evaluationResult, /* keepGoing= */ true, /* includeExecutionPhase= */ false);
 
     assertThat(result.hasAnalysisError()).isTrue();
-    assertThat(result.analysisDetailedExitCode()).isEqualTo(ioExitCode);
+    assertThat(result.analysisDetailedExitCode())
+        .isEqualTo(ioExitCode.withSubjectIfAbsent("//infra_err:infra_err"));
   }
 
   @Test

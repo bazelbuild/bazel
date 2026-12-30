@@ -365,7 +365,8 @@ public final class TargetAndConfigurationProducer
         new AnalysisFailedCause(
             preRuleTransitionKey.getLabel(),
             configurationIdMessage(preRuleTransitionKey.getConfigurationKey().getOptionsChecksum()),
-            exitCode != null ? exitCode : createDetailedExitCode(message));
+            (exitCode != null ? exitCode : createDetailedExitCode(message))
+                .withLocationIfAbsent(location));
     sink.acceptTargetAndConfigurationError(
         TargetAndConfigurationError.of(
             new ConfiguredValueCreationException(

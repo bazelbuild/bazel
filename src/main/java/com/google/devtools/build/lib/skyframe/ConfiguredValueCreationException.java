@@ -46,15 +46,20 @@ public final class ConfiguredValueCreationException extends AbstractSaneAnalysis
   public ConfiguredValueCreationException(
       @Nullable Location location,
       String message,
-      Label label,
+      @Nullable Label label,
       BuildEventId configuration,
       @Nullable NestedSet<Cause> rootCauses,
       @Nullable DetailedExitCode detailedExitCode) {
     super(message);
     this.location = location;
     this.configuration = configuration;
+    // Keeps the subject and location of an underlying failure, such as a missing package.
     DetailedExitCode exitCode =
         detailedExitCode != null ? detailedExitCode : createDetailedExitCode(message);
+    if (label != null) {
+      exitCode = exitCode.withSubjectIfAbsent(label.toString());
+    }
+    exitCode = exitCode.withLocationIfAbsent(location);
     this.detailedExitCode = exitCode;
     this.rootCauses =
         rootCauses != null

@@ -33,6 +33,19 @@ message FailureDetailMetadata {
   FailureDetailMetadata metadata = 1078;
 }
 
+// A location in a source file, such as a BUILD file.
+message SourceLocation {
+  // The path of the file as it is shown in Bazel's own messages, usually
+  // absolute.
+  string file = 1;
+
+  // The 1-based line, or 0 if the location is the file as a whole.
+  int32 line = 2;
+
+  // The 1-based column, or 0 if it is not known.
+  int32 column = 3;
+}
+
 // The FailureDetail message type is designed such that consumers can extract a
 // basic classification of a FailureDetail message even if the consumer was
 // built with a stale definition. This forward compatibility is implemented via
@@ -83,8 +96,19 @@ message FailureDetail {
   // This value is *not* intended to be used algorithmically.
   string message = 1;
 
+  // Where the failure occurred, for example the declaration of the target that
+  // could not be analyzed. Only set for some loading and analysis failures.
+  SourceLocation location = 2;
+
+  // What the failure is about: the package that could not be loaded, the label
+  // of the target that does not exist or, for Toolchain.NO_MATCHING_TOOLCHAIN,
+  // the label of the first toolchain type without a matching toolchain. For
+  // other codes, it is the label of the target that could not be loaded or
+  // analyzed. Only set for some loading and analysis failures.
+  string subject = 3;
+
   // Reserved for future generally applicable values. Any of these may be set.
-  reserved 2 to 100;
+  reserved 4 to 100;
 
   oneof category {
     Interrupted interrupted = 101;
