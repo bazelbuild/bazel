@@ -83,6 +83,7 @@ public class WorkerProcessMetricsCollector {
     this.useCgroupsOnLinux = useCgroupsOnLinux;
   }
 
+  @Nullable
   ResourceSnapshot collectResourceUsage() {
     // Only collect for process we know are alive.
     ImmutableSet<Long> alivePids =
@@ -95,9 +96,11 @@ public class WorkerProcessMetricsCollector {
 
   /**
    * Collects memory usage of all ancestors of processes by pid. If a pid does not allow collecting
-   * memory usage, it is silently ignored.
+   * memory usage, it is silently ignored. Returns null if memory usage can't be collected on {@code
+   * os}.
    */
   @VisibleForTesting
+  @Nullable
   public ResourceSnapshot collectResourceUsage(OS os, ImmutableSet<Long> alivePids) {
     // TODO(b/181317827): Support Windows.
     if (alivePids.isEmpty()) {
@@ -119,7 +122,7 @@ public class WorkerProcessMetricsCollector {
       // Default to using ps if cgroups is not enabled.
       return psInfoCollector.collectResourceUsage(alivePids, clock);
     }
-    return ResourceSnapshot.createEmpty(clock.now());
+    return null;
   }
 
   public ImmutableList<WorkerProcessMetrics> getLiveWorkerProcessMetrics() {
@@ -130,6 +133,10 @@ public class WorkerProcessMetricsCollector {
 
   public ImmutableList<WorkerProcessMetrics> collectMetrics() {
     ResourceSnapshot resourceSnapshot = collectResourceUsage();
+    if (resourceSnapshot == null) {
+      // Without a measurement, a live worker can't be told apart from a dead one.
+      return ImmutableList.copyOf(pidToWorkerProcessMetrics.values());
+    }
 
     ImmutableMap<Long, Integer> pidToMemoryInKb = resourceSnapshot.pidToMemoryInKb();
 
