@@ -887,6 +887,13 @@ public class ModuleFileFunction implements SkyFunction {
       registryObjects.add(registry);
     }
 
+    // Get the patch files before downloading the module file, as each Skyframe restart would
+    // download it again.
+    ImmutableList<RootedPath> patchPaths = getModuleFilePatchPaths(override, env);
+    if (patchPaths == null) {
+      return null;
+    }
+
     // Now go through the list of registries and use the first one that contains the requested
     // module.
     StoredEventHandler downloadEventHandler = new StoredEventHandler();
@@ -904,10 +911,13 @@ public class ModuleFileFunction implements SkyFunction {
           notFoundTrace.add(e.getMessage());
           continue;
         }
-        ModuleFile moduleFile = maybePatchModuleFile(originalModuleFile, override, env);
-        if (moduleFile == null) {
-          return null;
-        }
+        ModuleFile moduleFile =
+            patchPaths.isEmpty()
+                ? originalModuleFile
+                : patchModuleFile(
+                    originalModuleFile,
+                    patchPaths,
+                    ((SingleVersionOverride) override).patchStrip());
         return new GetModuleFileResult(moduleFile, registry, downloadEventHandler);
       } catch (MissingChecksumException e) {
         throw new ModuleFileFunctionException(
@@ -926,7 +936,8 @@ public class ModuleFileFunction implements SkyFunction {
   }
 
   /**
-   * Applies any patches specified in registry overrides.
+   * Returns the paths of the patches in registry overrides that apply to the module file, or null
+   * if a Skyframe restart is needed.
    *
    * <p>This allows users to modify MODULE.bazel files and thus influence resolution and visibility
    * for modules via patches without having to replace the entire module via a non-registry
@@ -938,18 +949,18 @@ public class ModuleFileFunction implements SkyFunction {
    * applied to the module file only.
    */
   @Nullable
-  private ModuleFile maybePatchModuleFile(
-      ModuleFile moduleFile, ModuleOverride override, Environment env)
+  private static ImmutableList<RootedPath> getModuleFilePatchPaths(
+      @Nullable ModuleOverride override, Environment env)
       throws InterruptedException, ModuleFileFunctionException {
     if (!(override instanceof SingleVersionOverride singleVersionOverride)) {
-      return moduleFile;
+      return ImmutableList.of();
     }
     var patchesInMainRepo =
         singleVersionOverride.patches().stream()
             .filter(label -> label.getRepository().isMain())
             .collect(toImmutableList());
     if (patchesInMainRepo.isEmpty()) {
-      return moduleFile;
+      return ImmutableList.of();
     }
 
     // Get the patch paths.
@@ -962,7 +973,7 @@ public class ModuleFileFunction implements SkyFunction {
     if (env.valuesMissing()) {
       return null;
     }
-    List<RootedPath> patchPaths = new ArrayList<>();
+    var patchPaths = ImmutableList.<RootedPath>builderWithExpectedSize(patchesInMainRepo.size());
     for (int i = 0; i < patchesInMainRepo.size(); i++) {
       var pkgLookupValue =
           (PackageLookupValue) patchPackageLookupResult.get(patchPackageLookupKeys.get(i));
@@ -983,7 +994,8 @@ public class ModuleFileFunction implements SkyFunction {
     }
 
     // Register dependencies on the patch files and ensure that they exist.
-    var fileKeys = Iterables.transform(patchPaths, FileValue::key);
+    var result = patchPaths.build();
+    var fileKeys = Iterables.transform(result, FileValue::key);
     var fileValueResult = env.getValuesAndExceptions(fileKeys);
     if (env.valuesMissing()) {
       return null;
@@ -1000,8 +1012,13 @@ public class ModuleFileFunction implements SkyFunction {
             key.argument());
       }
     }
+    return result;
+  }
 
-    // Apply the patches to the module file only.
+  /** Applies the given patches to the module file only. */
+  private static ModuleFile patchModuleFile(
+      ModuleFile moduleFile, ImmutableList<RootedPath> patchPaths, int patchStrip)
+      throws ModuleFileFunctionException {
     InMemoryFileSystem patchFs = new InMemoryFileSystem(DigestHashFunction.SHA256);
     try {
       Path moduleRoot = patchFs.getPath("/module");
@@ -1010,8 +1027,7 @@ public class ModuleFileFunction implements SkyFunction {
       FileSystemUtils.writeContent(moduleFilePath, moduleFile.getContent());
       for (var patchPath : patchPaths) {
         try {
-          PatchUtil.applyToSingleFile(
-              patchPath.asPath(), singleVersionOverride.patchStrip(), moduleRoot, moduleFilePath);
+          PatchUtil.applyToSingleFile(patchPath.asPath(), patchStrip, moduleRoot, moduleFilePath);
         } catch (PatchFailedException e) {
           throw errorf(
               Code.BAD_MODULE,
