@@ -584,7 +584,8 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
     getEventHandler().handle(Event.of(EventKind.SUBCOMMAND, null, subcommand.toString()));
   }
 
-  private static Optional<String> disablePathMappingFlag(Spawn spawn) {
+  /** Returns the flag that turns off path mapping for spawns like this one, if it can be. */
+  public static Optional<String> disablePathMappingFlag(Spawn spawn) {
     ImmutableMap<String, String> executionInfo = spawn.getExecutionInfo();
     String mnemonic = spawn.getMnemonic();
     ImmutableList.Builder<String> removals = ImmutableList.builder();
