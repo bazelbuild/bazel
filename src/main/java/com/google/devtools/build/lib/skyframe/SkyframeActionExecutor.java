@@ -1266,11 +1266,7 @@ public final class SkyframeActionExecutor {
                 // This call generally deletes any files at locations that are declared outputs of
                 // the action, although some actions perform additional work, while others
                 // intentionally keep previous outputs in place.
-                action.prepare(
-                    actionExecutionContext.getExecRoot(),
-                    actionExecutionContext.getPathResolver(),
-                    outputService.bulkDeleter(),
-                    useArchivedTreeArtifacts(action));
+                prepareAction();
               } catch (IOException e) {
                 logger.atWarning().withCause(e).log(
                     "failed to delete output files before executing action: '%s'", action);
@@ -1298,7 +1294,19 @@ public final class SkyframeActionExecutor {
                     wasRewound,
                     discoveredInputs,
                     actionExecutionContext.getInputMetadataProvider())) {
-              return executeAction(env.getListener(), action);
+              ActionStepOrResult result;
+              try {
+                result = executeAction(env.getListener(), action);
+              } catch (LostInputsActionExecutionException e) {
+                if (wasRewound) {
+                  deleteIncompleteOutputs();
+                }
+                throw e;
+              }
+              if (wasRewound && result.isFailure()) {
+                deleteIncompleteOutputs();
+              }
+              return result;
             }
           }
         } catch (LostInputsActionExecutionException e) {
@@ -1309,6 +1317,52 @@ public final class SkyframeActionExecutor {
         } finally {
           notifyActionCompletion(env.getListener(), !lostInputs);
         }
+      }
+    }
+
+    private void prepareAction() throws IOException, InterruptedException {
+      action.prepare(
+          actionExecutionContext.getExecRoot(),
+          actionExecutionContext.getPathResolver(),
+          outputService.bulkDeleter(),
+          useArchivedTreeArtifacts(action));
+    }
+
+    /**
+     * Deletes the outputs of a rewound action that failed or lost an input when executed again.
+     *
+     * <p>Other actions may have obtained the metadata of the outputs before the action was rewound
+     * and may still run after it has failed, e.g. with {@code --keep_going}. They download a
+     * missing output again or report it as lost, but would mistake a partial output for the one
+     * described by the metadata. This must thus be called before the lock acquired by {@link
+     * OutputService.RewoundActionSynchronizer#enterActionPreparation} is released.
+     *
+     * <p>Must not be called after an interrupt, when a spawn may still write to the outputs and
+     * make the deletion fail. The interrupt also stops the actions that could consume the outputs,
+     * although not at the same moment: threads are interrupted one by one, so an action waiting for
+     * the lock can still acquire it and run until its own thread is interrupted.
+     */
+    private void deleteIncompleteOutputs() throws ActionExecutionException, InterruptedException {
+      if (!actionFileSystemType().shouldDoEagerActionPrep()) {
+        return;
+      }
+      try (SilentCloseable c =
+          Profiler.instance().profile(ProfilerTask.INFO, "action.deleteIncompleteOutputs")) {
+        // An upload lists the outputs on disk and could thus store a partially deleted tree as the
+        // result of a spawn that succeeded.
+        outputService.getRewoundActionSynchronizer().prepareOutputsForDeletion(action);
+        prepareAction();
+      } catch (IOException e) {
+        String message = "failed to delete incomplete output files of rewound action";
+        logger.atWarning().withCause(e).log("%s: '%s'", message, action);
+        printError(message + ": " + e.getMessage(), action);
+        // Stop the build even with --keep_going since other actions could consume the outputs.
+        throw new ActionExecutionException(
+            message,
+            e,
+            action,
+            /* catastrophe= */ true,
+            createDetailedExitCode(message, Code.ACTION_OUTPUTS_DELETION_FAILURE));
       }
     }
 

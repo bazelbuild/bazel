@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.remote;
 
 import static com.google.common.collect.Iterables.getOnlyElement;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
 import static com.google.devtools.build.lib.vfs.FileSystemUtils.readContent;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
@@ -23,7 +24,11 @@ import static org.junit.Assume.assumeTrue;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Sets;
+import com.google.common.eventbus.AllowConcurrentEvents;
+import com.google.common.eventbus.Subscribe;
+import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionLookupData;
+import com.google.devtools.build.lib.actions.ActionStartedEvent;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.actions.SpawnResult;
@@ -38,6 +43,7 @@ import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.BlockWaitingModule;
 import com.google.devtools.build.lib.runtime.BuildSummaryStatsModule;
 import com.google.devtools.build.lib.server.FailureDetails;
+import com.google.devtools.build.lib.skyframe.rewinding.ActionRewoundEvent;
 import com.google.devtools.build.lib.skyframe.rewinding.RewindingTestsHelper;
 import com.google.devtools.build.lib.standalone.StandaloneModule;
 import com.google.devtools.build.lib.testutil.ActionEventRecorder;
@@ -54,6 +60,7 @@ import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import org.junit.ClassRule;
 import org.junit.Rule;
 import org.junit.Test;
@@ -1151,6 +1158,112 @@ public class BuildWithoutTheBytesIntegrationTest extends BuildWithoutTheBytesInt
       assertValidOutputFile("a/bar.out", "foo");
       assertThat(cacheWorker.hasCasBlob(fooContents)).isTrue();
     }
+  }
+
+  @Test
+  public void actionRewinding_rewoundActionFailsWithPartialOutput(
+      @TestParameter boolean remoteConsumer) throws Exception {
+    // With a disk cache, foo.out would never be lost.
+    assumeFalse(useDiskCache);
+    // Tells //a:foo to fail after it has written a part of its output.
+    Path fail = getWorkspace().getRelative("fail");
+    Path failed = getWorkspace().getRelative("failed");
+    write(
+        "a/BUILD",
+        """
+        genrule(
+            name = "foo",
+            outs = ["foo.out"],
+            cmd = "if [ -e '%s' ]; then echo -n fo > $@; touch '%s'; exit 1; fi; echo -n foo > $@",
+        )
+
+        [
+            genrule(
+                name = name,
+                srcs = [":foo.out"],
+                outs = [name + ".out"],
+                cmd = "cat $(location :foo.out) > $@",
+            )
+            for name in ["bar", "baz"]
+        ]
+
+        genrule(
+            name = "qux",
+            srcs = [
+                ":foo.out",
+                ":bar.out",
+            ],
+            outs = ["qux.out"],
+            cmd = "cat $(SRCS) > $@",
+        )
+        """
+            .formatted(fail.getPathString(), failed.getPathString()));
+    enableActionRewinding();
+
+    // Execute remotely without downloading outputs, so that foo.out only exists in the CAS, and
+    // delete it from there.
+    buildTarget("//a:foo");
+    worker.evictBlob("foo".getBytes(UTF_8));
+
+    // Both //a:bar and //a:baz discover that foo.out is lost and rewind //a:foo, but //a:baz only
+    // does so after //a:foo has been executed again for //a:bar and //a:qux has obtained the now
+    // local metadata of foo.out. When //a:foo is executed for //a:baz, it fails after writing a
+    // part of foo.out. //a:qux only consumes foo.out after that.
+    addOptions("--strategy_regexp=.*=local", "--noremote_upload_local_results", "--keep_going");
+    if (remoteConsumer) {
+      addOptions("--strategy_regexp=//a:qux=remote");
+    }
+    ensureMinimumJobs(5);
+    var bazLostInput = new CountDownLatch(1);
+    var quxStarted = new CountDownLatch(1);
+    getRuntimeWrapper()
+        .registerSubscriber(
+            new Object() {
+              @Subscribe
+              @AllowConcurrentEvents
+              @SuppressWarnings("unused")
+              void actionRewound(ActionRewoundEvent event) {
+                switch (getLabel(event.getFailedRewoundAction())) {
+                  case "//a:bar" -> awaitUninterruptibly(bazLostInput);
+                  case "//a:baz" -> {
+                    bazLostInput.countDown();
+                    awaitUninterruptibly(quxStarted);
+                  }
+                  default -> {}
+                }
+              }
+
+              @Subscribe
+              @AllowConcurrentEvents
+              @SuppressWarnings("unused")
+              void actionStarted(ActionStartedEvent event) throws Exception {
+                if (!getLabel(event.getAction()).equals("//a:qux") || quxStarted.getCount() == 0) {
+                  return;
+                }
+                FileSystemUtils.touchFile(fail);
+                quxStarted.countDown();
+                // No events are posted for the execution of a rewound action.
+                while (!failed.exists()) {
+                  Thread.sleep(10);
+                }
+              }
+
+              private static String getLabel(ActionExecutionMetadata action) {
+                return action.getOwner().getLabel().getCanonicalForm();
+              }
+            });
+    var rewoundKeys = rewindingTestsHelper.collectOrderedRewoundKeys();
+    assertThrows(
+        BuildFailedException.class, () -> buildTarget("//a:bar", "//a:baz", "//a:qux"));
+    assertRewoundActions(rewoundKeys, "//a:foo", "//a:foo");
+    // //a:qux has to find foo.out lost rather than fail because it uploaded the partial contents.
+    assertDoesNotContainEvent("Executing genrule //a:qux failed");
+
+    // //a:qux must not have been cached with the partial contents of foo.out.
+    fail.delete();
+    setDownloadToplevel();
+    buildTarget("//a:qux");
+    assertValidOutputFile("a/qux.out", "foofoo");
   }
 
   @Test

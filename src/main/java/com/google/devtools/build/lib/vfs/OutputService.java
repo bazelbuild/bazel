@@ -313,6 +313,15 @@ public interface OutputService {
         throws InterruptedException;
 
     /**
+     * Waits until no background work started by the current execution of a rewound action, such as
+     * the upload of the outputs of a spawn that succeeded, accesses the action's outputs anymore.
+     *
+     * <p>Must be called before these outputs are deleted after an execution that didn't complete,
+     * while the guard returned by {@link #enterActionPreparation} is still held.
+     */
+    void prepareOutputsForDeletion(Action action) throws InterruptedException;
+
+    /**
      * A no-op implementation of {@link RewoundActionSynchronizer}, suitable for action filesystems
      * that support racy access to action outputs.
      */
@@ -339,6 +348,9 @@ public interface OutputService {
               InputMetadataProvider metadataProvider) {
             return () -> {};
           }
+
+          @Override
+          public void prepareOutputsForDeletion(Action action) {}
         };
   }
 }

@@ -98,6 +98,7 @@ import com.google.devtools.build.lib.vfs.FileStateKey;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.LocalOutputService;
+import com.google.devtools.build.lib.vfs.OutputService;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
@@ -353,7 +354,7 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
                 ProxyMetadataFactory.NO_PROXIES,
                 null),
             ActionOutputDirectoryHelper.createForTesting(),
-            new LocalOutputService(directories),
+            createOutputService(directories),
             /* keepStateAfterBuild= */ true);
         skyframeActionExecutor.setActionExecutionProgressReportingObjects(
             () -> "", EMPTY_COMPLETION_RECEIVER);
@@ -450,6 +451,11 @@ public abstract class TimestampBuilderTestCase extends FoundationTestCase {
     PathFragment execPath = PathFragment.create("out").getRelative(name);
     return DerivedArtifact.create(
         ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "out"), execPath, ACTION_LOOKUP_KEY);
+  }
+
+  /** Returns the output service used by the builders. */
+  protected OutputService createOutputService(BlazeDirectories directories) {
+    return new LocalOutputService(directories);
   }
 
   /** Creates and returns a new "amnesiac" builder based on the amnesiac cache. */

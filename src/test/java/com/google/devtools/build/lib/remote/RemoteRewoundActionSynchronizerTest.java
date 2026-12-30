@@ -137,6 +137,24 @@ public final class RemoteRewoundActionSynchronizerTest {
   }
 
   @Test
+  public void prepareOutputsForDeletion_cancelsTaskRegisteredWhileRewound() throws Exception {
+    Action action = newAction();
+    var task = mock(RemoteRewoundActionSynchronizer.Cancellable.class);
+
+    try (SilentCloseable preparation =
+        synchronizer.enterActionPreparation(action, /* wasRewound= */ true)) {
+      var unused = synchronizer.registerOutputUploadTask(action, task);
+      synchronizer.prepareOutputsForDeletion(action);
+
+      InOrder order = inOrder(task);
+      order.verify(task).requestCancellation();
+      order.verify(task).awaitCompletion();
+    }
+
+    assertThat(synchronizer.hasRegisteredOutputUploadTasks(action)).isFalse();
+  }
+
+  @Test
   public void unregisterHandle_preventsCancellation() throws Exception {
     Action action = newAction();
     var task = mock(RemoteRewoundActionSynchronizer.Cancellable.class);
