@@ -37,7 +37,13 @@ public class SubprocessBuilder {
     DISCARD,
 
     /** Stream back to the parent process using an output stream. */
-    STREAM
+    STREAM,
+
+    /**
+     * Like {@link #STREAM}, but the stream always ends with what the process had written when it
+     * exited, even if a child of it still has its output open. Only for stdout.
+     */
+    STREAM_UNTIL_EXIT
   }
 
   private final SubprocessFactory factory;

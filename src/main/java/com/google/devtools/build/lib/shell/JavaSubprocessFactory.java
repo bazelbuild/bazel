@@ -22,6 +22,7 @@ import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.shell.SubprocessBuilder.StreamAction;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.StringEncoding;
+import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -42,11 +43,13 @@ public class JavaSubprocessFactory implements SubprocessFactory {
   /** A subprocess backed by a {@link java.lang.Process}. */
   private static class JavaSubprocess implements Subprocess {
     private final Process process;
+    private final InputStream stdout;
     private final long deadlineMillis;
     private final AtomicBoolean deadlineExceeded = new AtomicBoolean();
 
-    private JavaSubprocess(Process process, long deadlineMillis) {
+    private JavaSubprocess(Process process, InputStream stdout, long deadlineMillis) {
       this.process = process;
+      this.stdout = stdout;
       this.deadlineMillis = deadlineMillis;
     }
 
@@ -109,7 +112,7 @@ public class JavaSubprocessFactory implements SubprocessFactory {
 
     @Override
     public InputStream getInputStream() {
-      return process.getInputStream();
+      return stdout;
     }
 
     @Override
@@ -232,7 +235,25 @@ public class JavaSubprocessFactory implements SubprocessFactory {
     builder.redirectErrorStream(params.redirectErrorStream());
     builder.directory(params.getWorkingDirectory());
 
-    Process process = start(builder);
+    UntilExitInputStream stdoutUntilExit =
+        params.getStdout() == StreamAction.STREAM_UNTIL_EXIT ? UntilExitInputStream.create() : null;
+    if (stdoutUntilExit != null) {
+      builder.redirectOutput(stdoutUntilExit.getWriteEnd());
+    }
+    Process process;
+    try {
+      process = start(builder);
+    } catch (Throwable t) {
+      if (stdoutUntilExit != null) {
+        stdoutUntilExit.closeWriteEnd();
+        stdoutUntilExit.close();
+      }
+      throw t;
+    }
+    if (stdoutUntilExit != null) {
+      stdoutUntilExit.closeWriteEnd();
+      var _ = process.onExit().thenRun(stdoutUntilExit::processExited);
+    }
 
     // Compute the deadline after starting the process so that time spent waiting for a fork thread
     // doesn't count towards the timeout.
@@ -240,7 +261,12 @@ public class JavaSubprocessFactory implements SubprocessFactory {
         params.getTimeoutMillis() > 0
             ? Math.addExact(System.currentTimeMillis(), params.getTimeoutMillis())
             : 0;
-    return new JavaSubprocess(process, deadlineMillis);
+    return new JavaSubprocess(
+        process,
+        stdoutUntilExit != null
+            ? new BufferedInputStream(stdoutUntilExit)
+            : process.getInputStream(),
+        deadlineMillis);
   }
 
   /**
@@ -259,7 +285,7 @@ public class JavaSubprocessFactory implements SubprocessFactory {
         }
         yield Redirect.appendTo(file);
       }
-      case STREAM -> Redirect.PIPE;
+      case STREAM, STREAM_UNTIL_EXIT -> Redirect.PIPE;
     };
   }
 }

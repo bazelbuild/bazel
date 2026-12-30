@@ -129,7 +129,8 @@ public class WindowsSubprocessFactory implements SubprocessFactory {
     return switch (action) {
       case DISCARD -> "NUL"; // That's /dev/null on Windows
       case REDIRECT -> file.getPath();
-      case STREAM -> null;
+      // The children of a process are killed when it exits, so its output ends then anyway.
+      case STREAM, STREAM_UNTIL_EXIT -> null;
     };
   }
 
