@@ -1006,6 +1006,37 @@ public final class BazelBuildEventServiceModuleTest extends BuildIntegrationTest
   }
 
   @Test
+  public void crash_cancelsStalledUploadEvenWithoutTransportTimeout() throws Exception {
+    buildEventService.setDelayBeforeClosingStream(Duration.ofSeconds(30));
+    write("foo/BUILD", "genrule(name = 'gen', outs = ['gen.out'], cmd = 'touch $@')");
+    besModule = runtimeWrapper.getRuntime().getBlazeModule(BazelBuildEventServiceModule.class);
+    runtimeWrapper.registerSubscriber(new BepTransportLogger());
+    AtomicBoolean crashed = new AtomicBoolean();
+    injectListenerAtStartOfNextBuild(
+        (key, type, order, context) -> {
+          if (key instanceof ActionLookupData && !crashed.getAndSet(true)) {
+            throw new IllegalStateException("injected crash");
+          }
+        });
+    addOptions(
+        "--bes_backend=inprocess",
+        "--bes_upload_mode=NOWAIT_FOR_UPLOAD_COMPLETE",
+        "--bes_timeout=0");
+
+    assertThrows(RuntimeException.class, () -> buildTarget("//foo:gen"));
+
+    assertAndClearBugReporterStoredCrash(RuntimeException.class);
+    // close() returns the same future on repeated calls. Without the crash deadline the
+    // transport finishes normally after the server delay instead of being cancelled.
+    assertThat(Iterables.getOnlyElement(getBepTransports()).close().isCancelled()).isTrue();
+
+    // The test runtime stays alive after a crash. The next command must not wait on the
+    // cancelled upload or propagate its CancellationException.
+    buildEventService.setDelayBeforeClosingStream(Duration.ZERO);
+    buildTarget("//foo:gen");
+  }
+
+  @Test
   public void oom_besClosesAfterSpecialCaseTimeoutThrownFromSkyframe() throws Exception {
     // BES server-side will never finish. The test will pass simply by completing and not waiting
     // until the test timeout.
