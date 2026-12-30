@@ -27,6 +27,7 @@ import net.starlark.java.eval.NoneType;
 import net.starlark.java.eval.Sequence;
 import net.starlark.java.eval.StarlarkCallable;
 import net.starlark.java.eval.StarlarkFunction;
+import net.starlark.java.eval.StarlarkInt;
 import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.eval.StarlarkValue;
 
@@ -636,6 +637,21 @@ This function must be top-level, i.e. lambdas and nested functions are not allow
                     + "<p>This is incompatible with persistent worker execution (the"
                     + " <code>supports-workers</code> or <code>supports-multiplex-workers</code>"
                     + " execution requirements)."),
+        @Param(
+            name = "timeout",
+            allowedTypes = {
+              @ParamType(type = StarlarkInt.class),
+              @ParamType(type = NoneType.class),
+            },
+            defaultValue = "None",
+            named = true,
+            positional = false,
+            doc =
+                "Maximum execution time of the action, in seconds. Local and sandboxed strategies"
+                    + " stop the action after this time. Remote execution receives it as the"
+                    + " action timeout, in place of the server default; the server can reject a"
+                    + " value above its maximum. Persistent workers ignore it. <code>None</code>"
+                    + " or 0 sets no action timeout. The value must not be negative."),
       })
   void run(
       Sequence<?> outputs,
@@ -654,7 +670,8 @@ This function must be top-level, i.e. lambdas and nested functions are not allow
       Object shadowedAction,
       Object resourceSetUnchecked,
       Object toolchainUnchecked,
-      Object stdout)
+      Object stdout,
+      Object timeoutUnchecked)
       throws EvalException, InterruptedException;
 
   @StarlarkMethod(
@@ -881,6 +898,21 @@ This function must be top-level, i.e. lambdas and nested functions are not allow
                     + " `toolchain` and `exec_group` parameters are both set, `exec_group` will be"
                     + " used. An error is raised in case the `exec_group` doesn't specify the same"
                     + " toolchain.</p>"),
+        @Param(
+            name = "timeout",
+            allowedTypes = {
+              @ParamType(type = StarlarkInt.class),
+              @ParamType(type = NoneType.class),
+            },
+            defaultValue = "None",
+            named = true,
+            positional = false,
+            doc =
+                "Maximum execution time of the action, in seconds. Local and sandboxed strategies"
+                    + " stop the action after this time. Remote execution receives it as the"
+                    + " action timeout, in place of the server default; the server can reject a"
+                    + " value above its maximum. Persistent workers ignore it. <code>None</code>"
+                    + " or 0 sets no action timeout. The value must not be negative."),
       })
   void runShell(
       Sequence<?> outputs,
@@ -897,7 +929,8 @@ This function must be top-level, i.e. lambdas and nested functions are not allow
       Object execGroupUnchecked,
       Object shadowedAction,
       Object resourceSetUnchecked,
-      Object toolchainUnchecked)
+      Object toolchainUnchecked,
+      Object timeoutUnchecked)
       throws EvalException, InterruptedException;
 
   @StarlarkMethod(
