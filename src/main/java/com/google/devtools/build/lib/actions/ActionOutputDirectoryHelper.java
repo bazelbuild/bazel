@@ -110,7 +110,8 @@ public final class ActionOutputDirectoryHelper {
    *
    * <p>We use {@link #knownDirectories} to only create an output directory once per build. With
    * rewinding, actions that output tree artifacts need to recreate the directories because they are
-   * deleted as part of the {@link com.google.devtools.build.lib.actions.Action#prepare} step.
+   * deleted as part of the {@link com.google.devtools.build.lib.actions.Action#prepare} step. This
+   * includes subdirectories, which are created when the files in them are downloaded.
    *
    * <p>Note that this does not need to be called if using an in-memory action file system ({@link
    * com.google.devtools.build.lib.vfs.OutputService.ActionFileSystemType#inMemoryFileSystem}).
@@ -118,7 +119,8 @@ public final class ActionOutputDirectoryHelper {
   public void invalidateTreeArtifactDirectoryCreation(Collection<Artifact> actionOutputs) {
     for (Artifact output : actionOutputs) {
       if (output.isTreeArtifact()) {
-        knownDirectories.remove(output.getPath().asFragment());
+        PathFragment treePath = output.getPath().asFragment();
+        knownDirectories.keySet().removeIf(dir -> dir.startsWith(treePath));
       }
     }
   }
