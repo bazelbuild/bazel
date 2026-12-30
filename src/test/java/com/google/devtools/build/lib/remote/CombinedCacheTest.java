@@ -264,6 +264,25 @@ public class CombinedCacheTest {
   }
 
   @Test
+  public void testDownloadFileWithSymlinkTemplate_invalidDigestHash_rejected() throws Exception {
+    Path file = fs.getPath("/execroot/symlink-to-file");
+    RemoteOptions options = Options.getDefaults(RemoteOptions.class);
+    options.remoteDownloadSymlinkTemplate = "/home/alice/cas/{hash}-{size_bytes}";
+    InMemoryCombinedCache combinedCache =
+        newCombinedCache(new ConcurrentHashMap<>(), options, digestUtil);
+    Digest invalidDigest =
+        Digest.newBuilder().setHash("../../../outside").setSizeBytes(1).build();
+
+    IOException e =
+        assertThrows(
+            IOException.class,
+            () -> combinedCache.downloadFile(remoteActionExecutionContext, file, invalidDigest));
+
+    assertThat(e).hasMessageThat().contains("Invalid digest hash");
+    assertThat(file.isSymbolicLink()).isFalse();
+  }
+
+  @Test
   public void upload_emptyBlobAndFile_doNotPerformUpload() throws Exception {
     // Test that uploading an empty BLOB/file does not try to perform an upload.
     InMemoryCombinedCache combinedCache = newCombinedCache();
