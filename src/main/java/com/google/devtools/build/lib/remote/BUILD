@@ -1090,10 +1090,10 @@ java_library(
     deps = [
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/lib/remote/grpc",
+        "//src/main/java/com/google/devtools/build/lib/remote/util:futures",
         "//src/main/java/com/google/devtools/build/lib/remote/util:rx_futures",
         "//third_party/java/error_prone:annotations",
         "//third_party/java/grpc:core",
-        "//third_party/java/guava:base",
         "//third_party/java/guava:concurrent",
         "//third_party/java/jsr305_annotations",
         "//third_party/java/netty4:common",
