@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.actions;
 
 import com.google.devtools.build.docgen.annot.DocCategory;
 import com.google.devtools.build.lib.actions.Artifact.DerivedArtifact;
+import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.CommandLineItem.ExceptionlessMapFn;
 import com.google.devtools.build.lib.actions.CommandLineItem.MapFn;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
@@ -100,6 +101,25 @@ public interface PathMapper {
    * mapped path of their parent.
    */
   PathFragment map(PathFragment execPath);
+
+  /**
+   * Returns the exec path of the input with the path mapping applied. The path of a tree artifact
+   * file is derived from the mapped path of its tree artifact, see {@link #map(PathFragment)}.
+   *
+   * <p>In contrast, {@link #getMappedExecPathString(ActionInput)} maps the file's own path.
+   */
+  default PathFragment getMappedExecPath(ActionInput input) {
+    if (!(input instanceof TreeFileArtifact child)) {
+      return map(input.getExecPath());
+    }
+    Artifact parent = child.getParent();
+    PathFragment parentPath = map(parent.getExecPath());
+    // If the mapping was a no-op for the parent, we can use the child's exec path and avoid path
+    // concatenation.
+    return parentPath.equals(parent.getExecPath())
+        ? child.getExecPath()
+        : parentPath.getRelative(child.getParentRelativePath());
+  }
 
   /** Returns the exec path of the input with the path mapping applied. */
   default String getMappedExecPathString(ActionInput artifact) {
