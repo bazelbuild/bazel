@@ -49,6 +49,7 @@ public class WorkerFactory {
   private final Path workerBaseDir;
   private final AsynchronousTreeDeleter treeDeleter;
   private final VirtualCgroupFactory cgroupFactory;
+  private final WorkerInputStore inputStore;
   private Reporter reporter;
 
   /**
@@ -68,10 +69,16 @@ public class WorkerFactory {
       @Nullable AsynchronousTreeDeleter treeDeleter,
       @Nullable VirtualCgroupFactory cgroupFactory) {
     this.workerBaseDir = workerBaseDir;
+    this.inputStore = new WorkerInputStore(workerBaseDir.getChild("_inputs"));
     this.workerOptions = workerOptions;
     this.hardenedSandboxOptions = hardenedSandboxOptions;
     this.treeDeleter = treeDeleter;
     this.cgroupFactory = cgroupFactory;
+  }
+
+  /** Deletes copies of inputs that no worker needs anymore. */
+  public void deleteUnusedInputs() {
+    inputStore.deleteUnusedFiles();
   }
 
   public void setReporter(Reporter reporter) {
@@ -118,6 +125,7 @@ public class WorkerFactory {
                 hardenedSandboxOptions,
                 treeDeleter,
                 key.useInMemoryTracking(),
+                inputStore,
                 cgroupFactory);
       }
     } else if (key.isMultiplex()) {

@@ -20,9 +20,13 @@ import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.eventbus.EventBus;
+import com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtocolFormat;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
@@ -37,9 +41,13 @@ import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.BlazeWorkspace;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.sandbox.AsynchronousTreeDeleter;
+import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
+import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
+import com.google.devtools.build.lib.shell.WindowsSubprocessFactory;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
@@ -50,6 +58,7 @@ import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -65,9 +74,13 @@ public class WorkerModuleTest {
   @Mock BuildRequest request;
   @Mock OptionsParsingResult startupOptionsProvider;
 
-  private final FileSystem fs =
-      new InMemoryFileSystem(BlazeClock.instance(), DigestHashFunction.SHA256);
+  private final TestFileSystem fs = new TestFileSystem();
   private StoredEventHandler storedEventHandler;
+
+  @Before
+  public void installWindowsSubprocessFactory() {
+    WindowsSubprocessFactory.maybeInstallWindowsSubprocessFactory();
+  }
 
   @Test
   public void buildStarting_createsPools()
@@ -324,6 +337,77 @@ public class WorkerModuleTest {
     assertThat(module.workerLifecycleManager).isNull();
   }
 
+  @Test
+  public void afterCommand_deletesCopiesOfInputsThatNoWorkerUses() throws Exception {
+    fs.supportsSymlinks = false;
+    WorkerModule module = new WorkerModule();
+    when(request.getOptions(WorkerOptions.class)).thenReturn(WorkerOptions.DEFAULTS);
+    setupEnvironment("/outputRoot");
+    module.beforeCommand(env);
+    module.buildStarting(request);
+    Path copies = fs.getPath("/outputRoot/outputBase/bazel-workers/_inputs");
+    Worker worker = borrowWorkerWithInput(module);
+    assertThat(copies.getDirectoryEntries()).hasSize(1);
+
+    module.afterCommand();
+    assertThat(copies.getDirectoryEntries()).hasSize(1);
+
+    module.workerPool.invalidateWorker(worker);
+    module.afterCommand();
+    assertThat(copies.getDirectoryEntries()).isEmpty();
+  }
+
+  @Test
+  public void buildStarting_deletesCopiesOfInputsOfReplacedFactory() throws Exception {
+    fs.supportsSymlinks = false;
+    WorkerModule module = new WorkerModule();
+    when(request.getOptions(WorkerOptions.class)).thenReturn(WorkerOptions.DEFAULTS);
+    setupEnvironment("/outputRoot");
+    module.beforeCommand(env);
+    module.buildStarting(request);
+    Path copies = fs.getPath("/outputRoot/outputBase/bazel-workers/_inputs");
+    Worker worker = borrowWorkerWithInput(module);
+    module.workerPool.returnWorker(worker.workerKey, worker);
+    module.afterCommand();
+    assertThat(copies.getDirectoryEntries()).hasSize(1);
+
+    setupEnvironment("/otherRootDir");
+    module.beforeCommand(env);
+    module.buildStarting(request);
+
+    assertThat(copies.getDirectoryEntries()).isEmpty();
+  }
+
+  private Worker borrowWorkerWithInput(WorkerModule module) throws Exception {
+    Path input = fs.getPath("/workspace/input");
+    input.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(input, "contents");
+    PathFragment name = PathFragment.create("input");
+    FileArtifactValue metadata = FileArtifactValue.createForTesting(input);
+    Worker worker =
+        module.workerPool.borrowWorker(
+            WorkerTestUtils.createWorkerKey(
+                WorkerProtocolFormat.PROTO,
+                fs,
+                "Dummy",
+                /* multiplex= */ false,
+                /* sandboxed= */ true,
+                /* dynamic= */ false,
+                "tool"));
+    // The process can't start in a directory of this file system, but its inputs are there.
+    assertThrows(
+        IOException.class,
+        () ->
+            worker.prepareExecution(
+                new SandboxInputs(
+                        ImmutableMap.of(name, input), ImmutableMap.of(), ImmutableMap.of())
+                    .withInputMetadata(unused -> metadata),
+                SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
+                ImmutableSet.of(),
+                ImmutableMap.of()));
+    return worker;
+  }
+
   private void setupEnvironment(String rootDir) throws IOException, AbruptExitException {
     storedEventHandler = new StoredEventHandler();
     Path root = fs.getPath(rootDir);
@@ -385,5 +469,18 @@ public class WorkerModuleTest {
     assertThat(storedEventHandler.getEvents()).hasSize(1);
     assertThat(storedEventHandler.getEvents().get(0).getMessage())
         .contains("Clean command is running, shutting down worker pool...");
+  }
+
+  private static final class TestFileSystem extends InMemoryFileSystem {
+    private boolean supportsSymlinks = true;
+
+    TestFileSystem() {
+      super(BlazeClock.instance(), DigestHashFunction.SHA256);
+    }
+
+    @Override
+    public boolean supportsSymbolicLinksNatively(PathFragment path) {
+      return supportsSymlinks;
+    }
   }
 }
