@@ -212,6 +212,8 @@ public class RemoteSpawnRunnerTest {
     remoteOptions = Options.getDefaults(RemoteOptions.class);
 
     retryService = MoreExecutors.listeningDecorator(Executors.newScheduledThreadPool(1));
+    when(cache.ensureTreePresent(any(), any(), any(), anyBoolean()))
+        .thenReturn(RemoteExecutionCache.InputUpload.DONE);
     when(cache.hasRemoteCache()).thenReturn(true);
     doReturn(remoteExecutorCapabilities).when(cache).getRemoteServerCapabilities();
     when(executor.getServerCapabilities()).thenReturn(remoteExecutorCapabilities);
@@ -344,7 +346,7 @@ public class RemoteSpawnRunnerTest {
 
     verify(localRunner).exec(spawn, policy);
     verify(cache).getRemoteServerCapabilities();
-    verify(cache).ensureInputsPresent(any(), any(), any(), anyBoolean());
+    verify(cache).ensureTreePresent(any(), any(), any(), anyBoolean());
     verify(cache, atLeastOnce()).hasRemoteCache();
     verify(cache, atLeastOnce()).hasDiskCache();
     verifyNoMoreInteractions(cache);
