@@ -21,11 +21,11 @@ import com.google.devtools.build.lib.analysis.config.CoreOptions.IncludeConfigFr
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.LabelPrinter;
-import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.query2.common.CqueryNode;
 import com.google.devtools.build.lib.query2.engine.QueryEnvironment.TargetAccessor;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.util.ClassName;
+import java.io.IOException;
 import java.io.OutputStream;
 
 /** Default Output callback for cquery. Prints a label and configuration pair per result. */
@@ -52,26 +52,35 @@ public class LabelAndConfigurationOutputFormatterCallback extends CqueryThreadsa
   }
 
   @Override
-  public void processOutput(Iterable<CqueryNode> partialResult) {
-    for (CqueryNode keyedConfiguredTarget : partialResult) {
-      StringBuilder output = new StringBuilder();
-      if (showKind) {
-        Target actualTarget = accessor.getTarget(keyedConfiguredTarget);
-        output = output.append(actualTarget.getTargetKind()).append(" ");
+  public void finish(Iterable<CqueryNode> result, boolean failFast)
+      throws InterruptedException, IOException {
+    if (printStream == null) {
+      processOutput(result);
+    } else if (!failFast) {
+      String terminator = options.getLineTerminator();
+      for (CqueryNode target : result) {
+        printStream.append(format(target)).append(terminator);
       }
-      output =
-          output
-              .append(keyedConfiguredTarget.getDescription(labelPrinter))
-              .append(" (")
-              .append(shortId(getConfiguration(keyedConfiguredTarget.getConfigurationKey())))
-              .append(")");
-
-      if (options.getShowRequiredConfigFragments() != IncludeConfigFragmentsEnum.OFF) {
-        output.append(' ').append(requiredFragmentStrings(keyedConfiguredTarget));
-      }
-
-      addResult(output.toString());
     }
+    close(failFast);
+  }
+
+  @Override
+  public void processOutput(Iterable<CqueryNode> partialResult) {
+    for (CqueryNode target : partialResult) {
+      addResult(format(target));
+    }
+  }
+
+  private String format(CqueryNode target) {
+    String kind = showKind ? accessor.getTarget(target).getTargetKind() + " " : "";
+    String label = target.getDescription(labelPrinter);
+    String configuration = shortId(getConfiguration(target.getConfigurationKey()));
+    String fragments =
+        options.getShowRequiredConfigFragments() == IncludeConfigFragmentsEnum.OFF
+            ? ""
+            : " " + requiredFragmentStrings(target);
+    return kind + label + " (" + configuration + ")" + fragments;
   }
 
   private static ImmutableSortedSet<String> requiredFragmentStrings(
