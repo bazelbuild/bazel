@@ -15,7 +15,6 @@
 package com.google.devtools.build.buildjar.javac;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
-import static com.google.common.collect.Iterables.getOnlyElement;
 import static com.google.common.collect.MoreCollectors.toOptional;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Comparator.comparing;
@@ -327,14 +326,18 @@ public class BlazeJavacMain {
         || fileManager.hasLocation(StandardLocation.UPGRADE_MODULE_PATH)) {
       return true;
     }
-    if (arguments.sourceFiles().stream()
-        .anyMatch(f -> f.getFileName().toString().equals("module-info.java"))) {
+    if (hasModuleInfo(arguments)) {
       return true;
     }
     return fileManager.hasLocation(StandardLocation.SOURCE_PATH)
         && fileManager.getJavaFileForInput(
                 StandardLocation.SOURCE_PATH, "module-info", JavaFileObject.Kind.SOURCE)
             != null;
+  }
+
+  private static boolean hasModuleInfo(BlazeJavacArguments arguments) {
+    return arguments.sourceFiles().stream()
+        .anyMatch(f -> f.getFileName().toString().equals("module-info.java"));
   }
 
   private static void setLocations(JavacFileManager fileManager, BlazeJavacArguments arguments) {
@@ -349,20 +352,10 @@ public class BlazeJavacMain {
             ImmutableList.of(arguments.nativeHeaderOutput()));
       }
 
-      ImmutableList<Path> sourcePath = arguments.sourcePath();
-      if (sourcePath.isEmpty()) {
-        // javac expects a module-info-relative source path to be set when compiling modules,
-        // otherwise it reports an error:
-        // "file should be on source path, or on patch path for module"
-        ImmutableList<Path> moduleInfos =
-            arguments.sourceFiles().stream()
-                .filter(f -> f.getFileName().toString().equals("module-info.java"))
-                .collect(toImmutableList());
-        if (moduleInfos.size() == 1) {
-          sourcePath = ImmutableList.of(getOnlyElement(moduleInfos).toAbsolutePath().getParent());
-        }
+      // With a source path, even an empty one, javac rejects the sources of a module outside of it.
+      if (!arguments.sourcePath().isEmpty() || !hasModuleInfo(arguments)) {
+        fileManager.setLocationFromPaths(StandardLocation.SOURCE_PATH, arguments.sourcePath());
       }
-      fileManager.setLocationFromPaths(StandardLocation.SOURCE_PATH, sourcePath);
 
       Path system = arguments.system();
       if (system != null) {
