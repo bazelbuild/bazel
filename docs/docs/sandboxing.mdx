@@ -97,6 +97,14 @@ process that's already being sandboxed. Thus, in these cases, Bazel
 automatically falls back to using `processwrapper-sandbox` (or `local` if no
 sandbox strategy is supported).
 
+`hardlink-sandbox` does not isolate the action. It only runs actions whose paths
+are mapped by `--experimental_output_paths=strip`; such actions can't run in the
+main execroot. It stages the inputs at their mapped paths in a separate
+directory, then moves the outputs back to their unmapped paths in the execroot.
+On Windows, the inputs are hard links (or copies, where linking fails), and the
+strategy follows `local` in the default strategies, since Windows has no other
+sandbox by default.
+
 If you want to prevent silent fallback and enforce a specific sandboxing
 strategy — such as to ensure consistent, reproducible CI checks across
 environments:
