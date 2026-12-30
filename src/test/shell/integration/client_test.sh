@@ -904,6 +904,76 @@ function test_proxy_settings() {
   fi
 }
 
+# Prints how the server that "bazel" starts limits glibc's malloc arenas.
+function server_arena_limit() {
+  bazel shutdown >& $TEST_log || fail "shutdown failed"
+  local pid
+  pid="$(bazel info server_pid 2> $TEST_log)" || fail "info failed"
+  get_pid_environment "${pid}" | grep "^MALLOC_ARENA_MAX=\|^GLIBC_TUNABLES="
+}
+
+function test_limits_malloc_arenas_of_server() {
+  is_linux || return 0
+  unset MALLOC_ARENA_MAX GLIBC_TUNABLES
+
+  [[ "$(server_arena_limit)" =~ ^MALLOC_ARENA_MAX=[0-9]+$ ]] \
+    || fail "the server has no default limit"
+
+  assert_equals "MALLOC_ARENA_MAX=77" \
+    "$(MALLOC_ARENA_MAX=77 server_arena_limit)"
+  assert_equals "GLIBC_TUNABLES=glibc.malloc.arena_max=77" \
+    "$(GLIBC_TUNABLES=glibc.malloc.arena_max=77 server_arena_limit)"
+}
+
+function test_malloc_arena_limit_is_only_for_server() {
+  is_linux || return 0
+  unset MALLOC_ARENA_MAX GLIBC_TUNABLES
+
+  local pkg="${FUNCNAME[0]}"
+  mkdir -p "${pkg}"
+  cat >> MODULE.bazel <<EOF
+repo = use_repo_rule("//${pkg}:repo.bzl", "repo")
+repo(name = "env_repo")
+EOF
+  cat > "${pkg}/repo.bzl" <<'EOF'
+def _repo_impl(ctx):
+    result = ctx.execute(["env"])
+    ctx.file("env.txt", "%s\n%s\n" % (result.stdout, ctx.os.environ))
+    ctx.file("BUILD", "exports_files(['env.txt'])")
+
+repo = repository_rule(implementation = _repo_impl)
+EOF
+  cat > "${pkg}/BUILD" <<'EOF'
+genrule(
+    name = "env",
+    srcs = ["@env_repo//:env.txt"],
+    outs = ["env.txt"],
+    cmd = "(cat $<; env) > $@",
+)
+
+genrule(
+    name = "print_env",
+    outs = ["print_env.sh"],
+    cmd = "printf '#!/bin/sh\\nenv\\n' > $@",
+    executable = True,
+)
+EOF
+
+  bazel shutdown >& $TEST_log || fail "shutdown failed"
+  bazel build --noincompatible_strict_action_env "//${pkg}:env" >& $TEST_log \
+    || fail "build failed"
+  assert_contains "^PATH=" "bazel-bin/${pkg}/env.txt"
+  assert_not_contains "MALLOC_ARENA_MAX" "bazel-bin/${pkg}/env.txt"
+
+  local startup_option
+  for startup_option in --nobatch --batch; do
+    bazel "${startup_option}" run "//${pkg}:print_env" > "${pkg}/run_env" \
+      2> $TEST_log || fail "run ${startup_option} failed"
+    assert_contains "^PATH=" "${pkg}/run_env"
+    assert_not_contains "MALLOC_ARENA_MAX" "${pkg}/run_env"
+  done
+}
+
 function test_macos_qos_class() {
   for class in default utility background; do
     bazel --macos_qos_class="${class}" info >"${TEST_log}" 2>&1 \
