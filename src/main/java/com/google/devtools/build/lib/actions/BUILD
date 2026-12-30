@@ -885,11 +885,19 @@ java_library(
 )
 
 java_library(
-    name = "resource_manager",
-    srcs = [
-        "MachineLoadProvider.java",
-        "ResourceManager.java",
+    name = "machine_load_provider",
+    srcs = ["MachineLoadProvider.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/clock",
+        "//src/main/java/com/google/devtools/build/lib/unix:procmeminfo_parser",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
+        "//third_party/java/guava:annotations",
     ],
+)
+
+java_library(
+    name = "resource_manager",
+    srcs = ["ResourceManager.java"],
     visibility = [
         "//src/main/java/com/google/devtools/build/lib:build_lib",
         "//src/main/java/com/google/devtools/build/lib:full_access",
@@ -898,12 +906,11 @@ java_library(
         ":actions",
         ":exec_exception",
         ":localhost_capacity",
+        ":machine_load_provider",
         "//src/main/java/com/google/devtools/build/lib/clock",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
         "//src/main/java/com/google/devtools/build/lib/profiler",
         "//src/main/java/com/google/devtools/build/lib/profiler:auto_profiler",
-        "//src/main/java/com/google/devtools/build/lib/unix:procmeminfo_parser",
-        "//src/main/java/com/google/devtools/build/lib/util:os",
         "//src/main/java/com/google/devtools/build/lib/worker",
         "//src/main/java/com/google/devtools/build/lib/worker:worker_key",
         "//src/main/java/com/google/devtools/build/lib/worker:worker_pool",

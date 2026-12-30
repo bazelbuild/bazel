@@ -13,11 +13,15 @@
 // limitations under the License.
 package com.google.devtools.build.lib.actions;
 
+import com.google.common.annotations.VisibleForTesting;
+import com.google.devtools.build.lib.clock.BlazeClock;
+import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.unix.ProcMeminfoParser;
 import com.google.devtools.build.lib.util.OS;
 import com.sun.management.OperatingSystemMXBean;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.util.function.DoubleSupplier;
 
 /** A provider that collects the load of a machine for the resource manager. */
 public class MachineLoadProvider {
@@ -35,13 +39,63 @@ public class MachineLoadProvider {
     return Singleton.instance;
   }
 
-  private MachineLoadProvider() {}
+  private final DoubleSupplier cpuLoad;
+  private final Clock clock;
+  private long lastSampleNanos;
+  // CPU time used by the machine, and how long that was measured, since the previous
+  // getCurrentCpuUsage().
+  private double usedCpuNanos;
+  private long measuredNanos;
 
-  /** Returns "recent" CPU load of the machine as number between 0 and number of cores. */
-  public double getCurrentCpuUsage() {
-    double cpuLoad = osBean.getCpuLoad();
-    int numProcessors = Runtime.getRuntime().availableProcessors();
-    return cpuLoad * numProcessors;
+  private MachineLoadProvider() {
+    this(osBean::getCpuLoad, BlazeClock.instance());
+  }
+
+  @VisibleForTesting
+  MachineLoadProvider(DoubleSupplier cpuLoad, Clock clock) {
+    this.cpuLoad = cpuLoad;
+    this.clock = clock;
+    this.lastSampleNanos = clock.nanoTime();
+  }
+
+  /**
+   * Returns the average number of CPUs in use on the machine since the previous call of this
+   * method, or a negative value if it is not available.
+   */
+  public synchronized double getCurrentCpuUsage() {
+    sampleCpuUsage();
+    double usage = measuredNanos > 0 ? usedCpuNanos / measuredNanos : -1;
+    usedCpuNanos = 0;
+    measuredNanos = 0;
+    return usage;
+  }
+
+  /**
+   * Returns the average number of CPUs in use on the machine since the previous sample, or 0 if it
+   * is not available.
+   *
+   * <p>The JDK averages the load since the previous call by anyone in the process, so nothing else
+   * may call {@link OperatingSystemMXBean#getCpuLoad}.
+   */
+  public synchronized double sampleCpuUsage() {
+    long now = clock.nanoTime();
+    long elapsedNanos = now - lastSampleNanos;
+    lastSampleNanos = now;
+    double load;
+    try {
+      load = cpuLoad.getAsDouble();
+    } catch (NullPointerException unused) {
+      // A race in the JDK on Linux, see https://github.com/bazelbuild/bazel/issues/24519.
+      return 0;
+    }
+    // The load is negative when unknown, and sometimes NaN on macOS.
+    if (!(load >= 0)) {
+      return 0;
+    }
+    double usage = load * Runtime.getRuntime().availableProcessors();
+    usedCpuNanos += usage * elapsedNanos;
+    measuredNanos += elapsedNanos;
+    return usage;
   }
 
   /** Returns current memory usage of the machine in MB. */

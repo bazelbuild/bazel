@@ -810,6 +810,85 @@ public final class ResourceManagerTest {
   }
 
   @Test
+  public void testCPULoadScheduling_readsLoadOncePerWindow() throws Exception {
+    manager.initializeLoadFunctionality(
+        machineLoadProvider,
+        /* cpuLoadScheduling= */ true,
+        /* memoryLoadScheduling= */ false,
+        Duration.ofSeconds(5));
+    acquire(0, 1, 0);
+    when(machineLoadProvider.getCurrentCpuUsage()).thenReturn(0.9, 0.0);
+    manager.windowUpdate();
+
+    assertThat(isAvailable(manager, 0, 1, 0)).isFalse();
+    assertThat(isAvailable(manager, 0, 1, 0)).isFalse();
+  }
+
+  @Test
+  public void testCPULoadScheduling_finishedActionFreesItsShareOfLoad() throws Exception {
+    manager.setAvailableResources(
+        ResourceSet.create(/* memoryMb= */ 1000, /* cpu= */ 4, /* localTestCount= */ 2));
+    manager.initializeLoadFunctionality(
+        machineLoadProvider,
+        /* cpuLoadScheduling= */ true,
+        /* memoryLoadScheduling= */ false,
+        Duration.ofSeconds(5));
+    ResourceHandle first = acquire(0, 2, 0);
+    manager.releaseResourceOwnership();
+    acquire(0, 2, 0);
+    when(machineLoadProvider.getCurrentCpuUsage()).thenReturn(3.0);
+    manager.windowUpdate();
+    assertThat(isAvailable(manager, 0, 2, 0)).isFalse();
+
+    release(first);
+
+    assertThat(isAvailable(manager, 0, 4, 0)).isTrue();
+    assertThat(isAvailable(manager, 0, 5, 0)).isFalse();
+  }
+
+  @Test
+  public void testCPULoadScheduling_countsReservedCpusWithoutLoadReading() throws Exception {
+    manager.initializeLoadFunctionality(
+        machineLoadProvider,
+        /* cpuLoadScheduling= */ true,
+        /* memoryLoadScheduling= */ false,
+        Duration.ofSeconds(5));
+    acquire(0, 1, 0);
+    when(machineLoadProvider.getCurrentCpuUsage()).thenReturn(-1.0);
+    manager.windowUpdate();
+
+    assertThat(isAvailable(manager, 0, 1, 0)).isFalse();
+  }
+
+  @Test
+  public void testCancelLoadWindowUpdate() throws Exception {
+    manager.initializeLoadFunctionality(
+        machineLoadProvider,
+        /* cpuLoadScheduling= */ true,
+        /* memoryLoadScheduling= */ false,
+        Duration.ofSeconds(5));
+    manager.scheduleLoadWindowUpdate();
+    assertThat(manager.windowUpdateFuture.isCancelled()).isFalse();
+
+    manager.cancelLoadWindowUpdate();
+
+    assertThat(manager.windowUpdateFuture.isCancelled()).isTrue();
+  }
+
+  @Test
+  public void testCPULoadScheduling_allowsActionOnLoadedMachineWhenNothingRuns() throws Exception {
+    manager.initializeLoadFunctionality(
+        machineLoadProvider,
+        /* cpuLoadScheduling= */ true,
+        /* memoryLoadScheduling= */ false,
+        Duration.ofSeconds(5));
+    when(machineLoadProvider.getCurrentCpuUsage()).thenReturn(1.0);
+    manager.windowUpdate();
+
+    assertThat(isAvailable(manager, 0, 1, 0)).isTrue();
+  }
+
+  @Test
   public void testMemoryLoadScheduling_success() throws Exception {
     manager.initializeLoadFunctionality(
         machineLoadProvider,

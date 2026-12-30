@@ -23,6 +23,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.HashMultiset;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Multiset;
+import com.google.devtools.build.lib.actions.MachineLoadProvider;
 import com.google.devtools.build.lib.actions.ResourceEstimator;
 import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
@@ -78,7 +79,7 @@ public class LocalResourceUsageCollectors {
     Profiler.instance().registerCounterSeriesCollector(new LocalCpuUsageCollector(osBean));
     Profiler.instance()
         .registerCounterSeriesCollector(new LocalMemoryUsageCollector(memoryBean, bugReporter));
-    Profiler.instance().registerCounterSeriesCollector(new SystemCpuUsageCollector(osBean));
+    Profiler.instance().registerCounterSeriesCollector(new SystemCpuUsageCollector());
     Profiler.instance().registerCounterSeriesCollector(new SystemMemoryUsageCollector(osBean));
 
     if (collectWorkerDataInProfiler
@@ -167,33 +168,10 @@ public class LocalResourceUsageCollectors {
   static class SystemCpuUsageCollector implements CounterSeriesCollector {
     private static final CounterSeriesTask SYSTEM_CPU_USAGE =
         new CounterSeriesTask("CPU usage (total)", "system cpu", CounterSeriesTask.Color.RAIL_LOAD);
-    private final OperatingSystemMXBean osBean;
-    private final int numProcessors;
-
-    private SystemCpuUsageCollector(OperatingSystemMXBean osBean) {
-      this.osBean = osBean;
-      this.numProcessors = Runtime.getRuntime().availableProcessors();
-    }
 
     @Override
     public void collect(double deltaNanos, BiConsumer<CounterSeriesTask, Double> consumer) {
-      double systemCpuLoad;
-      try {
-        systemCpuLoad = osBean.getCpuLoad();
-      } catch (NullPointerException unused) {
-        // OperatingSystemMXBean.getCpuLoad() suffers from a TOCTOU issue on Linux that can
-        // cause a NullPointerException. See https://github.com/bazelbuild/bazel/issues/24519 for
-        // details.
-        systemCpuLoad = 0;
-      }
-      if (Double.isNaN(systemCpuLoad)) {
-        // Unlike advertised, on Mac the system CPU load is NaN sometimes.
-        // There is no good way to handle this, so to avoid any downstream method crashing on
-        // this,
-        // we reset the CPU value here.
-        systemCpuLoad = 0;
-      }
-      consumer.accept(SYSTEM_CPU_USAGE, systemCpuLoad * numProcessors);
+      consumer.accept(SYSTEM_CPU_USAGE, MachineLoadProvider.instance().sampleCpuUsage());
     }
   }
 

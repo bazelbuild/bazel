@@ -234,7 +234,8 @@ public class ResourceManager implements ResourceEstimator {
   // With this functionality the whole timeline is splitted on the window of the same duration.
   // In this case the CPU usage by blaze is defined by the formula:
   // CPU usage = System CPU load + Window estimation.
-  // System CPU load defined by information about system running blaze process.
+  // System CPU load is read once at the start of the window. It is split over the CPUs reserved at
+  // that time, so that an action that finishes takes its share of the load with it.
   // Window estimation is an sum of ResourceSets defined for all action started to run during this
   // window. This term added to compensate the pressure by actions which are started to run during
   // the window but not represented on CPU load yet.
@@ -252,6 +253,8 @@ public class ResourceManager implements ResourceEstimator {
   private boolean memoryLoadScheduling;
   // The size of window for running actions.
   private Duration windowSize = Duration.ofSeconds(5);
+  // System CPU load per CPU reserved at the start of the window.
+  private double loadPerReservedCpu = 1.0;
   // Estimation of CPU usage by actions started during the window.
   private double windowEstimationCpu;
   // Estimation of memory usage by actions started during the window.
@@ -298,6 +301,13 @@ public class ResourceManager implements ResourceEstimator {
     windowRequestIds.clear();
     windowEstimationCpu = 0.0;
     windowEstimationMemory = 0.0;
+    if (cpuLoadScheduling) {
+      // This is the average since the previous call, so call it only once per window.
+      double load = machineLoadProvider.getCurrentCpuUsage();
+      double used = getUsedCPU();
+      // Without a valid reading, count the reserved CPUs.
+      loadPerReservedCpu = load >= 0 && used > 0 ? load / used : 1.0;
+    }
     processAllWaitingRequests();
   }
 
@@ -340,10 +350,14 @@ public class ResourceManager implements ResourceEstimator {
     logger.atInfo().log("Set available resources: %s", resources);
   }
 
-  public synchronized void scheduleLoadWindowUpdate() {
+  public synchronized void cancelLoadWindowUpdate() {
     if (windowUpdateFuture != null) {
       windowUpdateFuture.cancel(true);
     }
+  }
+
+  public synchronized void scheduleLoadWindowUpdate() {
+    cancelLoadWindowUpdate();
 
     if (cpuLoadScheduling || memoryLoadScheduling) {
       windowUpdateFuture =
@@ -743,7 +757,7 @@ public class ResourceManager implements ResourceEstimator {
       return isAvailable(
           available,
           used,
-          windowEstimationCpu + machineLoadProvider.getCurrentCpuUsage(),
+          windowEstimationCpu + loadPerReservedCpu * (used - windowEstimationCpu),
           requested);
     }
 

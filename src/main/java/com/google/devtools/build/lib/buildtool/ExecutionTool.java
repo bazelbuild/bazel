@@ -613,6 +613,8 @@ public class ExecutionTool {
    */
   void unconditionalExecutionPhaseFinalizations(
       Stopwatch executionTimer, SkyframeExecutor skyframeExecutor) {
+    env.getLocalResourceManager().cancelLoadWindowUpdate();
+
     // These may flush logs, which may help if there is a catastrophic failure.
     for (ExecutorLifecycleListener executorLifecycleListener : executorLifecycleListeners) {
       executorLifecycleListener.executionPhaseEnding();
