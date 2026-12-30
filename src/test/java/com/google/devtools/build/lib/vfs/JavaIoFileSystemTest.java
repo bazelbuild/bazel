@@ -22,6 +22,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.ListeningExecutorService;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.devtools.build.lib.testutil.TestUtils;
+import com.google.devtools.build.lib.util.OS;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -87,6 +88,21 @@ public class JavaIoFileSystemTest extends SymlinkAwareFileSystemTest {
         IOException.class, () -> testFs.renameTo(PathFragment.create("/foo/src"), invalidPath));
     assertThrows(IOException.class, () -> path.createReadWriteByteChannel());
     assertThrows(IOException.class, () -> testFs.createReadWriteByteChannel(invalidPath));
+  }
+
+  @Test
+  public void testCreateDirectory_unexpectedErrorKeepsItsReason() throws Exception {
+    // The file system refuses this name although the parent is a writable directory, which is also
+    // what happens if the disk is full.
+    Path directory = xEmptyDirectory.getRelative("a".repeat(1000));
+
+    IOException e = assertThrows(IOException.class, directory::createDirectory);
+
+    assertThat(e).hasMessageThat().contains(directory.getBaseName());
+    assertThat(e).hasMessageThat().doesNotContain("Not a directory");
+    if (OS.getCurrent() != OS.WINDOWS) {
+      assertThat(e).hasMessageThat().contains("File name too long");
+    }
   }
 
   @Override
