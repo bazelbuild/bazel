@@ -14,7 +14,7 @@
 package com.google.devtools.build.lib.rules.cpp;
 
 import static com.google.common.truth.Truth.assertThat;
-import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.ensureMemoizedIsInitializedIsSet;
+import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.prepareActionForSerializationDump;
 import static com.google.devtools.build.lib.skyframe.serialization.testutils.Dumper.dumpStructureWithEquivalenceReduction;
 import static org.junit.Assert.assertThrows;
 
@@ -388,7 +388,7 @@ public class LtoBackendActionTest extends BuildViewTestCase {
             ActionEnvironment.create(ImmutableMap.of()));
 
     destinationArtifact.setGeneratingActionKey(ActionsTestUtil.NULL_ACTION_LOOKUP_DATA);
-    ensureMemoizedIsInitializedIsSet(action);
+    prepareActionForSerializationDump(action);
 
     String originalStructure = dumpStructureWithEquivalenceReduction(action);
 

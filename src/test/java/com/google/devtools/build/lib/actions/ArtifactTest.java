@@ -331,6 +331,31 @@ public final class ArtifactTest {
   }
 
   @Test
+  public void derivedArtifactCodecIgnoresExecPathMaterialization() throws Exception {
+    var factory = new ArtifactFactory(execDir.getParentDirectory(), "blaze-out");
+    var relative = PathFragment.create("dir/output");
+    var artifact =
+        factory.getDerivedArtifact(relative, rootDir, ActionsTestUtil.NULL_ARTIFACT_OWNER);
+    artifact.setGeneratingActionKey(ActionsTestUtil.NULL_ACTION_LOOKUP_DATA);
+    var codecs =
+        new ObjectCodecs(
+            AutoRegistry.get().getBuilder().addReferenceConstant(rootDir).build(),
+            ImmutableClassToInstanceMap.of(
+                ArtifactSerializationContext.class, factory::getSourceArtifact));
+
+    var bytes = codecs.serialize(artifact);
+    PathFragment full = artifact.getExecPath();
+    assertThat(codecs.serialize(artifact)).isEqualTo(bytes);
+
+    var decoded = (DerivedArtifact) codecs.deserialize(bytes);
+    assertThat(decoded.getRootRelativePath()).isEqualTo(relative);
+    assertThat(decoded.getExecPath()).isEqualTo(full);
+    assertThat(decoded).isEqualTo(artifact);
+    assertThat(decoded.hashCode()).isEqualTo(artifact.hashCode());
+    assertThat(decoded.getGeneratingActionKey()).isEqualTo(artifact.getGeneratingActionKey());
+  }
+
+  @Test
   public void sourceArtifactCodecRecyclesSourceArtifactInstances(
       @TestParameter boolean useSharedValues) throws Exception {
     Root root = Root.fromPath(scratch.dir("/"));
