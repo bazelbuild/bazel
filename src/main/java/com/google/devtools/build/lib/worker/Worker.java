@@ -56,6 +56,8 @@ public abstract class Worker {
 
   @Nullable protected Cgroup cgroup = null;
 
+  private volatile boolean executionPrepared = false;
+
   /**
    * Returns a unique id for this worker. This is used to distinguish different worker processes in
    * logs and messages.
@@ -92,6 +94,19 @@ public abstract class Worker {
 
   /** Returns true if this worker is sandboxed. */
   public abstract boolean isSandboxed();
+
+  /** Records that {@link #prepareExecution} succeeded for a request. */
+  void markExecutionPrepared() {
+    executionPrepared = true;
+  }
+
+  /**
+   * Returns whether {@link #prepareExecution} succeeded before, so that a sandbox can hold files
+   * of an earlier request.
+   */
+  boolean hasPreparedExecution() {
+    return executionPrepared;
+  }
 
   /**
    * Sets the reporter this {@code Worker} should report anomalous events to, or clears it. We

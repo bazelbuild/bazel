@@ -73,6 +73,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.SortedMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -211,9 +212,19 @@ final class WorkerSpawnRunner implements SpawnRunner {
       SandboxInputs inputFiles;
       try (SilentCloseable c1 =
           Profiler.instance().profile(ProfilerTask.WORKER_SETUP, "Setting up inputs")) {
+        SortedMap<PathFragment, ActionInput> inputMapping =
+            context.getInputMapping(/* willAccessRepeatedly= */ true);
+        // The metadata lets a sandboxed worker keep unchanged copies of inputs that it may still
+        // hold open on Windows; see SandboxHelpers.cleanExisting.
         inputFiles =
-            SandboxHelpers.processInputFiles(
-                context.getInputMapping(/* willAccessRepeatedly= */ true), execRoot);
+            SandboxHelpers.processInputFiles(inputMapping, execRoot)
+                .withInputMetadata(
+                    path -> {
+                      ActionInput input = inputMapping.get(path);
+                      return input == null || input instanceof VirtualActionInput
+                          ? null
+                          : inputFileCache.getInputMetadata(input);
+                    });
       }
       SandboxOutputs outputs = SandboxHelpers.getOutputs(spawn);
 
@@ -553,15 +564,35 @@ final class WorkerSpawnRunner implements SpawnRunner {
     context.report(SpawnExecutingEvent.create(key.getWorkerTypeName()));
     Worker worker = workerOwner.getWorker();
 
-    try (SilentCloseable c =
-        Profiler.instance()
-            .profile(
-                ProfilerTask.WORKER_SETUP,
-                String.format("Worker #%d preparing execution", worker.getWorkerId()))) {
+    try {
       // We consider `prepareExecution` to be also part of setup.
       Stopwatch prepareExecutionStopwatch = Stopwatch.createStarted();
-      worker.prepareExecution(
-          inputFiles, outputs, key.getWorkerFilesWithDigests().keySet(), context.getClientEnv());
+      try {
+        prepareExecution(worker, inputFiles, outputs, key, context);
+      } catch (StaleSandboxException e) {
+        if (!worker.hasPreparedExecution()) {
+          // The files aren't from a request to this worker, so a new one could fail as well.
+          throw e;
+        }
+        if (Thread.interrupted()) {
+          throw new InterruptedException();
+        }
+        // On Windows, a worker can keep files of an earlier request open, such as the jrt-fs.jar of
+        // a JDK that this request doesn't use, and they can't be deleted while it runs. They must
+        // not stay in the sandbox either, as they aren't inputs of this request. So end the worker
+        // and use a new one, which gets a sandbox of its own. An idle worker wouldn't do, as it can
+        // have the same files open.
+        try {
+          worker = handle.replaceWorker(e);
+          workerOwner.setWorker(worker);
+          worker.setReporter(workerOptions.getWorkerVerbose() ? reporter : null);
+          prepareExecution(worker, inputFiles, outputs, key, context);
+        } catch (IOException replacementFailure) {
+          replacementFailure.addSuppressed(e);
+          throw replacementFailure;
+        }
+      }
+      worker.markExecutionPrepared();
       initializeMetrics(key, worker);
       spawnMetrics.addSetupTime(prepareExecutionStopwatch.elapsed());
     } catch (IOException e) {
@@ -628,6 +659,23 @@ final class WorkerSpawnRunner implements SpawnRunner {
     spawnMetrics.setExecutionWallTime(executionStopwatch.elapsed());
 
     return response;
+  }
+
+  private static void prepareExecution(
+      Worker worker,
+      SandboxInputs inputFiles,
+      SandboxOutputs outputs,
+      WorkerKey key,
+      SpawnExecutionContext context)
+      throws IOException, InterruptedException, UserExecException {
+    try (SilentCloseable c =
+        Profiler.instance()
+            .profile(
+                ProfilerTask.WORKER_SETUP,
+                String.format("Worker #%d preparing execution", worker.getWorkerId()))) {
+      worker.prepareExecution(
+          inputFiles, outputs, key.getWorkerFilesWithDigests().keySet(), context.getClientEnv());
+    }
   }
 
   private void initializeMetrics(WorkerKey workerKey, Worker worker) {
