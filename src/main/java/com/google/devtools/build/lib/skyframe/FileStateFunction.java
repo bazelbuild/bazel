@@ -69,6 +69,13 @@ public class FileStateFunction implements SkyFunction {
         return externalFilesHelper.presentRepoFileState(
             rootedPath, FileStateValue.create(rootedPath, SyscallCache.NO_CACHE, tsgm.get()));
       }
+      if (fileType == FileType.REPO_CONTENTS_CACHE_DIRS) {
+        // A dirty repository can check its old dependencies before recreating a deleted cache
+        // directory. Treat cache directories as immutably present, while preserving existing
+        // symlinks and avoiding caching a missing directory in the syscall cache.
+        FileStateValue state = FileStateValue.create(rootedPath, SyscallCache.NO_CACHE, tsgm.get());
+        return state.getType().exists() ? state : FileStateValue.DIRECTORY_FILE_STATE_NODE;
+      }
       return FileStateValue.create(rootedPath, syscallCache, tsgm.get());
     } catch (ExternalFilesHelper.NonexistentImmutableExternalFileException e) {
       return FileStateValue.NONEXISTENT_FILE_STATE_NODE;

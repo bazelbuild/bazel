@@ -1030,6 +1030,81 @@ class RepoContentsCacheTest(test_base.TestBase):
     with open(os.path.join(workspace, 'bazel-bin/out.txt'), 'r') as f:
       self.assertEqual(f.read(), 'hello world5\n')
 
+  def doTestRefetchAfterCacheDirectoryDeleted(self, unrelated_query):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile(
+        'BUILD.bazel',
+        [
+            'load("@my_repo//rules:data.bzl", "name")',
+            'filegroup(name = name)',
+        ],
+    )
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("rules/BUILD", "")',
+            '  rctx.file("rules/data.bzl", "name = \'data\'")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    # Checking external repo files directly would force a refetch without
+    # rechecking the dirty repository's old dependencies.
+    extra_args = (
+        ['--noexperimental_check_external_repository_files']
+        if unrelated_query
+        else []
+    )
+    query = ['query', '//:all'] + extra_args
+    self.RunBazel(query)
+    repo_dir = self.repoDir('my_repo')
+    self.assertRepoCached(repo_dir)
+
+    # Remove the whole hash directory, including the recorded inputs.
+    hash_dir = os.path.dirname(os.path.realpath(repo_dir))
+    os.rename(hash_dir, hash_dir + '_deleted')
+    if unrelated_query:
+      self.ScratchFile('other/BUILD.bazel', ['filegroup(name = "other")'])
+      # Notice the missing cache directory without evaluating my_repo. Its
+      # dirty dependencies will be checked when fetching is enabled again.
+      _, _, stderr = self.RunBazel(
+          ['query', '//other:all', '--repo_contents_cache='] + extra_args
+      )
+      self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    else:
+      exit_code, _, stderr = self.RunBazel(
+          query + ['--nofetch', '--repo_contents_cache='], allow_failure=True
+      )
+      self.assertNotEqual(exit_code, 0)
+      self.assertIn('fetching repositories is disabled', '\n'.join(stderr))
+      # Resolve the repo before loading its packages again (regression for #33496).
+      self.RunBazel(['mod', 'show_repo', '@my_repo'])
+
+    _, _, stderr = self.RunBazel(query)
+    if unrelated_query:
+      self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertRepoCached(repo_dir)
+    self.RunBazel(['fetch', '--force', '--repo=@my_repo'] + extra_args)
+    # The forced fetch left a usable entry. The next query must reuse it.
+    cache_entry = os.path.realpath(repo_dir)
+    _, _, stderr = self.RunBazel(query)
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+    self.assertEqual(os.path.realpath(repo_dir), cache_entry)
+
+  def testRefetchAfterCacheDirectoryDeletedWithNoFetch(self):
+    self.doTestRefetchAfterCacheDirectoryDeleted(unrelated_query=False)
+
+  def testRefetchAfterCacheDirectoryDeletedWithDirtyRepo(self):
+    self.doTestRefetchAfterCacheDirectoryDeleted(unrelated_query=True)
+
   def testCacheEntryContentsDeleted(self):
     self.ScratchFile(
         'MODULE.bazel',
