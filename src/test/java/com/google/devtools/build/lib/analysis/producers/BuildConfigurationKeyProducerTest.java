@@ -19,6 +19,7 @@ import static org.junit.Assert.assertThrows;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSortedSet;
 import com.google.devtools.build.lib.analysis.ConfiguredRuleClassProvider;
+import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.CommonOptions;
 import com.google.devtools.build.lib.analysis.config.Fragment;
@@ -475,6 +476,228 @@ public class BuildConfigurationKeyProducerTest extends ProducerTestCase {
     assertThat(result).isNotNull();
     assertThat(result.getOptions().get(DummyTestOptions.class).getInternalOption())
         .isEqualTo("from_platform");
+  }
+
+  private void writeAliasedPlatform(String... flags) throws Exception {
+    StringBuilder flagList = new StringBuilder();
+    for (String flag : flags) {
+      flagList.append("\"").append(flag).append("\", ");
+    }
+    scratch.overwriteFile(
+        "platforms/BUILD",
+        "platform(name = \"sample\", flags = [" + flagList + "])",
+        "alias(name = \"sample_alias\", actual = \":sample\")");
+    invalidatePackages(false);
+  }
+
+  private static List<Label> targetPlatforms(BuildConfigurationKey key) {
+    return key.getOptions().get(PlatformOptions.class).getPlatforms();
+  }
+
+  @Test
+  public void createKey_platformAlias_resolvedToPlatform() throws Exception {
+    writeAliasedPlatform();
+
+    BuildConfigurationKey viaAlias =
+        fetch(createBuildOptions("--platforms=//platforms:sample_alias"), null);
+    BuildConfigurationKey direct =
+        fetch(createBuildOptions("--platforms=//platforms:sample"), null);
+
+    assertThat(targetPlatforms(viaAlias))
+        .containsExactly(Label.parseCanonicalUnchecked("//platforms:sample"));
+    assertThat(viaAlias).isEqualTo(direct);
+  }
+
+  @Test
+  public void createKey_platformAlias_resolvedWithPlatformFlags() throws Exception {
+    writeAliasedPlatform("--internal_option=from_platform");
+
+    BuildConfigurationKey viaAlias =
+        fetch(createBuildOptions("--platforms=//platforms:sample_alias"), null);
+    BuildConfigurationKey direct =
+        fetch(createBuildOptions("--platforms=//platforms:sample"), null);
+
+    assertThat(viaAlias.getOptions().get(DummyTestOptions.class).getInternalOption())
+        .isEqualTo("from_platform");
+    assertThat(viaAlias).isEqualTo(direct);
+  }
+
+  @Test
+  public void createKey_platformAlias_usesMappingOfPlatform() throws Exception {
+    scratch.file(
+        "/workspace/platform_mappings",
+        """
+        platforms:
+          //platforms:sample
+            --internal_option=from_platform_mapping
+          //platforms:sample_alias
+            --internal_option=from_alias_mapping
+        """);
+    writeAliasedPlatform();
+
+    BuildConfigurationKey viaAlias =
+        fetch(createBuildOptions("--platforms=//platforms:sample_alias"), null);
+    BuildConfigurationKey direct =
+        fetch(createBuildOptions("--platforms=//platforms:sample"), null);
+
+    assertThat(viaAlias.getOptions().get(DummyTestOptions.class).getInternalOption())
+        .isEqualTo("from_platform_mapping");
+    assertThat(viaAlias).isEqualTo(direct);
+  }
+
+  @Test
+  public void createKey_platformAlias_usesMappingOfAliasIfPlatformHasNone() throws Exception {
+    scratch.file(
+        "/workspace/platform_mappings",
+        """
+        platforms:
+          //platforms:sample_alias
+            --internal_option=from_alias_mapping
+        """);
+    writeAliasedPlatform();
+
+    BuildConfigurationKey result =
+        fetch(createBuildOptions("--platforms=//platforms:sample_alias"), null);
+
+    assertThat(result.getOptions().get(DummyTestOptions.class).getInternalOption())
+        .isEqualTo("from_alias_mapping");
+    assertThat(targetPlatforms(result))
+        .containsExactly(Label.parseCanonicalUnchecked("//platforms:sample"));
+  }
+
+  @Test
+  public void createKey_mappingOfPlatformSetsOtherPlatform_usesOtherPlatform() throws Exception {
+    scratch.file(
+        "/workspace/platform_mappings",
+        """
+        platforms:
+          //platforms:sample
+            --platforms=//platforms:other
+        """);
+    scratch.overwriteFile(
+        "platforms/BUILD",
+        """
+        platform(name = "sample")
+
+        alias(name = "sample_alias", actual = ":sample")
+
+        platform(name = "other")
+        """);
+    invalidatePackages(false);
+
+    BuildConfigurationKey viaAlias =
+        fetch(createBuildOptions("--platforms=//platforms:sample_alias"), null);
+    BuildConfigurationKey direct =
+        fetch(createBuildOptions("--platforms=//platforms:sample"), null);
+
+    assertThat(targetPlatforms(direct))
+        .containsExactly(Label.parseCanonicalUnchecked("//platforms:other"));
+    assertThat(viaAlias).isEqualTo(direct);
+  }
+
+  @Test
+  public void createKey_mappingOfPlatformSetsOtherAlias_resolvedToOtherPlatform()
+      throws Exception {
+    scratch.file(
+        "/workspace/platform_mappings",
+        """
+        platforms:
+          //platforms:sample
+            --platforms=//platforms:other_alias
+        """);
+    scratch.overwriteFile(
+        "platforms/BUILD",
+        """
+        platform(name = "sample")
+
+        platform(name = "other")
+
+        alias(name = "other_alias", actual = ":other")
+        """);
+    invalidatePackages(false);
+
+    BuildConfigurationKey result =
+        fetch(createBuildOptions("--platforms=//platforms:sample"), null);
+
+    assertThat(targetPlatforms(result))
+        .containsExactly(Label.parseCanonicalUnchecked("//platforms:other"));
+  }
+
+  @Test
+  public void createKey_mappingOfPlatformSetsInvalidPlatform_fails() throws Exception {
+    scratch.file(
+        "/workspace/platform_mappings",
+        """
+        platforms:
+          //platforms:sample
+            --platforms=//platforms:not_a_platform
+        """);
+    scratch.overwriteFile(
+        "platforms/BUILD",
+        """
+        platform(name = "sample")
+
+        filegroup(name = "not_a_platform")
+        """);
+    invalidatePackages(false);
+
+    BuildOptions baseOptions = createBuildOptions("--platforms=//platforms:sample");
+    assertThrows(InvalidPlatformException.class, () -> fetch(baseOptions, null));
+  }
+
+  @Test
+  public void createKey_mappingOfPlatformEmptiesPlatforms_staysEmpty() throws Exception {
+    scratch.file(
+        "/workspace/platform_mappings",
+        """
+        platforms:
+          //platforms:sample
+            --platforms=
+        """);
+    writeAliasedPlatform();
+
+    BuildConfigurationKey viaAlias =
+        fetch(createBuildOptions("--platforms=//platforms:sample_alias"), null);
+    BuildConfigurationKey direct =
+        fetch(createBuildOptions("--platforms=//platforms:sample"), null);
+
+    assertThat(targetPlatforms(direct)).isEmpty();
+    assertThat(viaAlias).isEqualTo(direct);
+  }
+
+  @Test
+  public void createKey_mappingSelectsPlatformAlias_resolvedToPlatform() throws Exception {
+    scratch.file(
+        "/workspace/platform_mappings",
+        """
+        flags:
+          --internal_option=select_alias
+            //platforms:sample_alias
+        """);
+    writeAliasedPlatform();
+
+    BuildConfigurationKey result =
+        fetch(createBuildOptions("--internal_option=select_alias"), null);
+
+    assertThat(targetPlatforms(result))
+        .containsExactly(Label.parseCanonicalUnchecked("//platforms:sample"));
+  }
+
+  @Test
+  public void createKey_hostPlatformAlias_resolvedWhenNoTargetPlatform() throws Exception {
+    writeAliasedPlatform();
+
+    BuildConfigurationKey viaHostAlias =
+        fetch(createBuildOptions("--host_platform=//platforms:sample_alias"), null);
+    BuildConfigurationKey direct =
+        fetch(
+            createBuildOptions(
+                "--host_platform=//platforms:sample_alias", "--platforms=//platforms:sample"),
+            null);
+
+    assertThat(targetPlatforms(viaHostAlias))
+        .containsExactly(Label.parseCanonicalUnchecked("//platforms:sample"));
+    assertThat(viaHostAlias).isEqualTo(direct);
   }
 
   @Test
