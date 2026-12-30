@@ -233,6 +233,37 @@ EOF
     || fail "${PRODUCT_NAME} test failed (--batch)"
 }
 
+function test_batch_norun_does_not_run_target() {
+  add_rules_shell "MODULE.bazel"
+  mkdir -p norun || fail "mkdir norun failed"
+  cat > norun/BUILD <<'EOF'
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+sh_binary(
+    name = "norun",
+    srcs = ["norun.sh"],
+)
+EOF
+  cat > norun/norun.sh <<'EOF'
+#!/usr/bin/env bash
+echo "NORUN TARGET EXECUTED"
+exit 23
+EOF
+  chmod +x norun/norun.sh
+
+  bazel run --norun //norun > $TEST_log 2>&1 \
+    || fail "${PRODUCT_NAME} run --norun failed."
+  expect_not_log "NORUN TARGET EXECUTED"
+
+  bazel --batch run --norun //norun > $TEST_log 2>&1 \
+    || fail "${PRODUCT_NAME} run --norun failed (--batch)."
+  expect_not_log "NORUN TARGET EXECUTED"
+
+  bazel --batch run //norun > $TEST_log 2>&1 \
+    && fail "Expected target to exit with an error"
+  expect_log "NORUN TARGET EXECUTED"
+}
+
 function test_consistent_env_var_encoding {
   local -r env="äöüÄÖÜß🌱"
 
