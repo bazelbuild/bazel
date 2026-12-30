@@ -31,6 +31,7 @@ import com.google.devtools.build.lib.packages.PackagePieceIdentifier;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.PackageProvider;
 import com.google.devtools.build.lib.pkgcache.TargetProvider;
+import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.PackagePieceValue;
 import com.google.devtools.build.lib.skyframe.PackageValue;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -128,12 +129,15 @@ public class TargetProviderForQueryEnvironment implements TargetProvider {
 
     Exception exception = walkableGraph.getException(pkgId);
     if (exception != null) {
-      // PackageFunction should be catching, swallowing, and rethrowing all transitive
-      // errors as NoSuchPackageExceptions or constructing packages with errors.
       throwIfInstanceOf(exception, NoSuchPackageException.class);
       throwIfUnchecked(exception);
-      throw new IllegalStateException(
-          String.format("Unexpected Exception type from PackageValue for %s", pkgId));
+      // PackageFunction rethrows the errors it requests as NoSuchPackageExceptions, but under
+      // --keep_going a package also takes the error of a transitive dep that no function on the
+      // path declared, such as a module extension that failed while a load() fetched its repo.
+      throw exception instanceof DetailedException detailed
+          ? new NoSuchPackageException(
+              pkgId, exception.getMessage(), exception, detailed.getDetailedExitCode())
+          : new NoSuchPackageException(pkgId, exception.getMessage(), exception);
     }
     checkCycle(pkgId);
     return Optional.empty();

@@ -13,7 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe;
 
-import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
@@ -82,9 +81,6 @@ final class TransitiveTargetFunction
         continue;
       }
       if (transitiveTargetValue == null) {
-        BugReport.sendNonFatalBugReport(
-            new IllegalStateException(
-                "TransitiveTargetValue " + skyKey + " was missing, this should never happen"));
         continue;
       }
       builder.getTransitiveTargets().addTransitive(transitiveTargetValue.getTransitiveTargets());
