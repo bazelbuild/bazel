@@ -240,7 +240,8 @@ public class RepoRecordedInputTest extends BuildViewTestCase {
             "FILE:@@//../outside.txt",
             "FILE:@foo",
             "DIRENTS:@@//../outside",
-            "DIRTREE:@@//../outside?/../excludes=*.tmp")) {
+            "DIRTREE:@@//../outside?/../excludes=*.tmp",
+            "DIRTREE:@@//dir" + RepoRecordedInput.DirTree.METADATA_DELIMITER + "%zz")) {
       assertThat(parse(rawInput + " 00")).isEmpty();
     }
   }
