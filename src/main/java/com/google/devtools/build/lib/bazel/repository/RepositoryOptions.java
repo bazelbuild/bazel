@@ -105,9 +105,10 @@ public abstract class RepositoryOptions extends OptionsBase {
           The cache can then stay larger. If this server added an entry, the size is checked again
           after each of its commands. A warning is printed if linked entries are the reason. The
           size is the total apparent size of the files in the entries, so each name of a hard-linked
-          file, as tar archives can contain, counts in full. Entries of Bazel versions that use
-          the previous layout of the cache count too, except while a command uses them. The limit
-          has no effect with --batch. If set to zero, the size is not limited.
+          file, as tar archives can contain, counts in full, but contents that entries share count
+          once. Entries of Bazel versions that use the previous layout of the cache count too,
+          except while a command uses them. The limit has no effect with --batch. If set to zero,
+          the size is not limited.
           """)
   public abstract long getRepoContentsCacheGcMaxSize();
 
@@ -144,8 +145,9 @@ public abstract class RepositoryOptions extends OptionsBase {
           flag. Read-only and writable copies of a repo are separate cache entries, so workspaces
           that don't set this flag keep getting writable repos. After a change of the flag, a cached
           repo is switched to an entry that matches it, which is fetched if there is none, the next
-          time Bazel checks the repo, for example after a server restart. To delete the cache by
-          hand, run `chmod -R u+w` on it before `rm -rf`.
+          time Bazel checks the repo, for example after a server restart. Garbage collection makes
+          read-only entries with identical contents share one copy. To delete the cache by hand,
+          run `chmod -R u+w` on it before `rm -rf`.
           """)
   public abstract boolean getRepoContentsCacheReadOnly();
 

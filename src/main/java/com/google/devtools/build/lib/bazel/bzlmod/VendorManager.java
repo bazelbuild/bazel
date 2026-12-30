@@ -87,7 +87,11 @@ public class VendorManager {
         boolean isCached = !markerUnderExternal.exists();
         Path actualMarkerFile;
         if (isCached) {
-          Path cacheRepoDir = repoUnderExternal.resolveSymbolicLinks();
+          // Follow only this link, since shared contents have no recorded inputs of their own.
+          Path cacheRepoDir =
+              repoUnderExternal
+                  .getParentDirectory()
+                  .getRelative(repoUnderExternal.readSymbolicLink());
           actualMarkerFile =
               cacheRepoDir.replaceName(
                   cacheRepoDir.getBaseName() + LocalRepoContentsCache.RECORDED_INPUTS_SUFFIX);

@@ -469,9 +469,10 @@ public final class RepositoryFetchFunction implements SkyFunction {
       return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
     }
 
-    boolean repoRootExists;
+    boolean isUsable;
     try {
-      repoRootExists = repoRoot.exists();
+      isUsable =
+          repoContentsCache.useLinkedEntryWithoutFetching(repositoryName.getName(), repoRoot);
     } catch (IOException e) {
       throw new RepositoryFunctionException(
           new IOException(
@@ -483,8 +484,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
 
     // A repo that links to a cache entry that is gone can't be used. One that links to an entry in
     // the layout of older Bazel versions is used like any other repo that isn't up-to-date.
-    if (!repoRootExists
-        || !repoContentsCache.useLinkedEntryWithoutFetching(repositoryName.getName(), repoRoot)) {
+    if (!isUsable) {
       // The repository isn't on the file system, there is nothing we can do.
       throw new RepositoryFunctionException(
           new IOException(

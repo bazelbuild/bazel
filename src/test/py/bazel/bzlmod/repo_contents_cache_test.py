@@ -119,6 +119,9 @@ class RepoContentsCacheTest(test_base.TestBase):
 
     Args:
       args: the arguments of Bazel, without startup options.
+
+    Returns:
+      What the server logged during the GC.
     """
     log_dir = tempfile.mkdtemp(dir=self._tests_root)
     pipe = os.path.join(log_dir, 'server_log')
@@ -135,10 +138,15 @@ class RepoContentsCacheTest(test_base.TestBase):
     task = 'Repo contents cache garbage collection idle task '
 
     def ReadUntilGcEnds(log):
+      gc_log = ''
       for line in log:
-        if task in line and task + 'started' not in line:
-          return line
-      return 'the server exited before the end of the GC'
+        if task + 'started' in line:
+          gc_log = line
+        elif gc_log:
+          gc_log += line
+          if task in line:
+            return gc_log
+      return gc_log + 'the server exited before the end of the GC'
 
     # Without O_NONBLOCK, this would wait for the server to open the pipe.
     read_fd = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
@@ -153,7 +161,9 @@ class RepoContentsCacheTest(test_base.TestBase):
         self.RunBazel(['--host_jvm_args=' + logging_flag] + args)
       finally:
         os.close(write_fd)
-      self.assertIn(task + 'finished', gc_end.result())
+      gc_log = gc_end.result()
+      self.assertIn(task + 'finished', gc_log)
+      return gc_log
 
   def repoDir(self, repo_name, cwd=None):
     _, stdout, _ = self.RunBazel(['info', 'output_base'], cwd=cwd)
@@ -1714,6 +1724,60 @@ class RepoContentsCacheTest(test_base.TestBase):
     self.assertNoUnexpectedWarning(stderr)
     with open(os.path.join(workspace, 'bazel-bin/out.txt'), 'r') as f:
       self.assertEqual(f.read(), 'hello world5\n')
+
+  def testReposWithIdenticalContentsShareThem(self):
+    if self.IsWindows():
+      self.skipTest('the flag has no effect on Windows')
+    if os.geteuid() == 0:
+      self.skipTest('root can write to read-only files')
+    with open(self._test_bazelrc, 'at') as f:
+      f.write('common --experimental_repo_contents_cache_read_only\n')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    repo_bzl = [
+        'def _repo_impl(rctx):',
+        '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+        '  rctx.file("sub/data", "data")',
+        '  return rctx.repo_metadata(reproducible=True)',
+        'repo = repository_rule(_repo_impl)',
+    ]
+    self.ScratchFile('repo.bzl', repo_bzl)
+    self.RunBazel(['build', '@my_repo//:haha'])
+
+    # Fetches the same contents into a second entry.
+    self.ScratchFile('repo.bzl', repo_bzl + ['# edited'])
+    gc_log = self.runBazelAndWaitForGc(
+        ['build', '--repo_contents_cache_gc_idle_delay=1ms', '@my_repo//:haha']
+    )
+
+    entries_dir = os.path.join(self.repo_contents_cache, 'v2')
+    shared_dir = os.path.realpath(os.path.join(entries_dir, '_shared'))
+    contents_dir = os.path.realpath(self.repoDir('my_repo'))
+    self.assertEqual(os.path.dirname(contents_dir), shared_dir, gc_log)
+    linked = [
+        entry
+        for l1 in os.listdir(entries_dir)
+        if not l1.startswith('_')
+        and os.path.isdir(os.path.join(entries_dir, l1))
+        for entry in os.listdir(os.path.join(entries_dir, l1))
+        if os.path.realpath(os.path.join(entries_dir, l1, entry))
+        == contents_dir
+    ]
+    self.assertLen(linked, 2)
+    with open(os.path.join(contents_dir, 'sub/data')) as f:
+      self.assertEqual(f.read(), 'data')
+
+    self.RunBazel(['vendor', '--vendor_dir=vendor', '--repo=@my_repo'])
+    with open(
+        os.path.join(self._test_cwd, 'vendor/+repo+my_repo/sub/data')
+    ) as f:
+      self.assertEqual(f.read(), 'data')
 
   def testCachedRepoIsReadOnly(self):
     if self.IsWindows():

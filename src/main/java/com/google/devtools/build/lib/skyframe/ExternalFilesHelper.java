@@ -211,7 +211,8 @@ public class ExternalFilesHelper {
      * symlink to files outside aforementioned Bazel-managed directories. For example, C compilation
      * by the host compiler may depend on /usr/bin/gcc. Bazel makes a best-effort attempt to detect
      * changes in such files. This type also includes the directories of repo contents cache
-     * entries, which are created by Bazel but never modified after creation.
+     * entries, which are created by Bazel. What they contain never changes after creation, though
+     * garbage collection can replace one with a symlink to identical contents.
      */
     EXTERNAL_OTHER,
   }
