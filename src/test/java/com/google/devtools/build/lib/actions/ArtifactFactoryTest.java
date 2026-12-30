@@ -125,6 +125,19 @@ public class ArtifactFactoryTest {
   }
 
   @Test
+  public void reanalysisReusesPathsFromExecution() {
+    var analyzed = artifactFactory.getDerivedArtifact(barRelative, outRoot, NULL_ARTIFACT_OWNER);
+    var executed = artifactFactory.getDerivedArtifact(barRelative, outRoot, NULL_ARTIFACT_OWNER);
+    artifactFactory.rememberExecutedOutput(executed);
+
+    artifactFactory.noteAnalysisStarting();
+    var reanalyzed = artifactFactory.getDerivedArtifact(barRelative, outRoot, NULL_ARTIFACT_OWNER);
+    assertThat(reanalyzed).isNotSameInstanceAs(executed);
+    assertThat(reanalyzed.getExecPath()).isSameInstanceAs(executed.getExecPath());
+    assertThat(reanalyzed.getExecPath()).isNotSameInstanceAs(analyzed.getExecPath());
+  }
+
+  @Test
   public void testGetSourceArtifactYieldsSameArtifact() throws Exception {
     assertThat(artifactFactory.getSourceArtifact(fooRelative, clientRoot))
         .isSameInstanceAs(artifactFactory.getSourceArtifact(fooRelative, clientRoot));
