@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import _winapi
 import os
+import signal
 from absl.testing import absltest
 from src.test.py.bazel import test_base
 
@@ -706,6 +708,34 @@ class BazelWindowsTest(test_base.TestBase):
     dumpbin_out = os.path.join(bazel_bin, 'dumpbin_out.txt')
     self.assertTrue(os.path.exists(dumpbin_out))
     self.AssertFileContentContains(dumpbin_out, 'windows_dllexport_test')
+
+  def testServerStartsWhileServerInfoOfKilledServerIsOpen(self):
+    self.ScratchFile('MODULE.bazel')
+    _, stdout, _ = self.RunBazel(['info', 'output_base'])
+    server_info = os.path.join(stdout[0], 'server', 'server_info.rawproto')
+    _, stdout, _ = self.RunBazel(['info', 'server_pid'])
+    old_pid = stdout[0]
+    # Terminates the process, so it can't delete the file.
+    os.kill(int(old_pid), signal.SIGTERM)
+
+    # Open the file the way the client does, which reads it while it waits for
+    # the new server.
+    file_share_all = 0x1 | 0x2 | 0x4  # read, write, delete
+    handle = _winapi.CreateFile(
+        server_info,
+        _winapi.GENERIC_READ,
+        file_share_all,
+        _winapi.NULL,
+        _winapi.OPEN_EXISTING,
+        0,
+        _winapi.NULL,
+    )
+    try:
+      _, stdout, _ = self.RunBazel(['info', 'server_pid'])
+    finally:
+      _winapi.CloseHandle(handle)
+
+    self.assertNotEqual(stdout[0], old_pid)
 
 
 if __name__ == '__main__':
