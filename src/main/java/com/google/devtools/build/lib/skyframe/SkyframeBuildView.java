@@ -519,6 +519,7 @@ public final class SkyframeBuildView {
                 .build();
         eventBus.post(new AnalysisGraphStatsEvent(buildGraphMetrics));
         interTargetConflicts = conflictsAndStats.conflicts();
+        foundActionConflictInLatestCheck = !interTargetConflicts.isEmpty();
         someActionLookupValueEvaluated = false;
       }
     }
@@ -823,6 +824,12 @@ public final class SkyframeBuildView {
             largestTopLevelKeySetCheckedForConflicts = newKeys;
           }
           someActionLookupValueEvaluated = false;
+        }
+        // Every top-level key was checked and none conflicted. UPON_CONFIGURED_OBJECT_CREATION only
+        // checks the actions of the configured objects created in this build, so its success
+        // doesn't rule out a conflict between cached ones.
+        if (conflictCheckingMode == WITH_TRAVERSAL && !mainEvaluationResult.hasError()) {
+          foundActionConflictInLatestCheck = false;
         }
 
         // The exclusive tests whose analysis succeeded i.e. those that can be run.
