@@ -438,6 +438,66 @@ class RunfilesTest(test_base.TestBase):
     )
     self.assertNotEqual(exit_code, 0)
 
+  def testRunfilesDirectoryIncrementalityNoBuildRunfileManifestsEnableRunfilesFlippedOn(
+      self,
+  ):
+    self.setUpRunfilesDirectoryIncrementalityTest()
+
+    exit_code, _, _ = self.RunBazel(
+        ["test", ":test", "--nobuild_runfile_manifests", "--noenable_runfiles"],
+        allow_failure=True,
+    )
+    self.assertEqual(exit_code, 3)
+    exit_code, _, _ = self.RunBazel(
+        ["test", ":test", "--nobuild_runfile_manifests", "--enable_runfiles"]
+    )
+    self.assertEqual(exit_code, 0)
+
+  def testRunfilesDirectoryIncrementalityNoBuildRunfileManifestsEnableRunfilesFlippedOff(
+      self,
+  ):
+    self.setUpRunfilesDirectoryIncrementalityTest()
+
+    exit_code, _, _ = self.RunBazel(
+        ["test", ":test", "--nobuild_runfile_manifests", "--enable_runfiles"]
+    )
+    self.assertEqual(exit_code, 0)
+    exit_code, _, _ = self.RunBazel(
+        ["test", ":test", "--nobuild_runfile_manifests", "--noenable_runfiles"],
+        allow_failure=True,
+    )
+    self.assertEqual(exit_code, 3)
+
+  def testRunfilesDirectoryIncrementalityNoBuildRunfileManifestsEnableRunfilesFlippedOnRun(
+      self,
+  ):
+    self.setUpRunfilesDirectoryIncrementalityTest()
+
+    exit_code, _, _ = self.RunBazel(
+        ["run", ":test", "--nobuild_runfile_manifests", "--noenable_runfiles"],
+        allow_failure=True,
+    )
+    self.assertNotEqual(exit_code, 0)
+    exit_code, _, _ = self.RunBazel(
+        ["run", ":test", "--nobuild_runfile_manifests", "--enable_runfiles"]
+    )
+    self.assertEqual(exit_code, 0)
+
+  def testRunfilesDirectoryIncrementalityNoBuildRunfileManifestsEnableRunfilesFlippedOffRun(
+      self,
+  ):
+    self.setUpRunfilesDirectoryIncrementalityTest()
+
+    exit_code, _, _ = self.RunBazel(
+        ["run", ":test", "--nobuild_runfile_manifests", "--enable_runfiles"]
+    )
+    self.assertEqual(exit_code, 0)
+    exit_code, _, _ = self.RunBazel(
+        ["run", ":test", "--nobuild_runfile_manifests", "--noenable_runfiles"],
+        allow_failure=True,
+    )
+    self.assertNotEqual(exit_code, 0)
+
   def testTestsRunWithNoBuildRunfileLinksAndNoEnableRunfiles(self):
     self.ScratchFile("MODULE.bazel")
     self.AddBazelDep("rules_shell")
