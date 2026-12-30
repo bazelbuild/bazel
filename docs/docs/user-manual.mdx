@@ -1842,6 +1842,9 @@ suppress the outputs from Bazel itself with the `--ui_event_filters` and
 For example:
 `bazel run --ui_event_filters=-info,-stdout,-stderr --noshow_progress //java/myapp:myapp`
 
+This also hides the output of actions, such as the warnings of a compiler. To
+keep it, add `--ui_keep_action_output`.
+
 ### Executing tests {#executing-tests}
 
 `bazel run` can also execute test binaries, which has the effect of

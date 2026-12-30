@@ -683,6 +683,38 @@ function test_ui_events_filters() {
   expect_log "^INFO: Elapsed time"
 }
 
+function test_ui_keep_action_output() {
+  mkdir -p warns
+  cat > warns/BUILD <<'EOF'
+genrule(
+    name = "warns",
+    outs = ["warns.txt"],
+    cmd = "echo 'a compiler warning' >&2; touch $@",
+)
+EOF
+
+  bazel build --ui_event_filters=-info //warns:warns >& "$TEST_log" \
+      || fail "build failed"
+  expect_not_log "a compiler warning"
+
+  bazel clean || fail "clean failed"
+  bazel build --ui_event_filters=-info --ui_keep_action_output //warns:warns \
+      >& "$TEST_log" || fail "build failed"
+  expect_log "^INFO: From Executing genrule //warns:warns:"
+  expect_log "^a compiler warning"
+  expect_not_log "Elapsed time"
+  expect_not_log "Build completed successfully"
+
+  bazel test --ui_event_filters=-info --nocache_test_results \
+      --test_output=all //pkg:output >& "$TEST_log" || fail "test failed"
+  expect_not_log "foobar"
+
+  bazel test --ui_event_filters=-info --ui_keep_action_output \
+      --nocache_test_results --test_output=all //pkg:output >& "$TEST_log" \
+      || fail "test failed"
+  expect_log "foobar"
+}
+
 function test_max_stdouterr_bytes_capping_behavior() {
   mkdir -p outs
   cat >outs/BUILD <<'EOF'

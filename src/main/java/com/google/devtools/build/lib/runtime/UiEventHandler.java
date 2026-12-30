@@ -127,6 +127,7 @@ public final class UiEventHandler implements EventHandler {
   private final boolean showTimestamp;
   private final OutErr outErr;
   private final ImmutableSet<EventKind> filteredEventKinds;
+  private final boolean keepActionOutput;
   private final long progressRateLimitMillis;
   private final long minimalUpdateInterval;
   private final AtomicBoolean dateShown;
@@ -260,6 +261,7 @@ public final class UiEventHandler implements EventHandler {
     this.updateThread = new AtomicReference<>();
     this.updateLock = new ReentrantLock();
     this.filteredEventKinds = options.getFilteredEventKinds();
+    this.keepActionOutput = options.getKeepActionOutput();
     // The progress bar has not been updated yet.
     ignoreRefreshLimitOnce();
     terminalSizeMonitor.addListener(this::terminalSizeChanged);
@@ -545,7 +547,8 @@ public final class UiEventHandler implements EventHandler {
       }
     }
 
-    if (filteredEventKinds.contains(eventKind)) {
+    ProcessOutput processOutput = event.getProcessOutput();
+    if (filteredEventKinds.contains(eventKind) && !(keepActionOutput && processOutput != null)) {
       return;
     }
     try {
@@ -554,7 +557,6 @@ public final class UiEventHandler implements EventHandler {
       // much memory.
       byte[] stdout = null;
       byte[] stderr = null;
-      ProcessOutput processOutput = event.getProcessOutput();
       if (processOutput != null) {
         stdout =
             getContentIfSmallEnough(
