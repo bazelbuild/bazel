@@ -38,6 +38,7 @@ import com.google.devtools.build.lib.util.Pair;
 import com.google.devtools.build.lib.util.StringUtil;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.errorprone.annotations.FormatMethod;
+import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.NoneType;
@@ -50,6 +51,8 @@ import net.starlark.java.eval.Structure;
  * providers into native Java objects.
  */
 public class CcToolchainFeaturesLib {
+  private static final Pattern NAME_PATTERN = Pattern.compile("[a-z0-9_.+-]*");
+
   private CcToolchainFeaturesLib() {}
 
   @FormatMethod
@@ -91,7 +94,7 @@ public class CcToolchainFeaturesLib {
           featureStruct, "A feature must either have a nonempty 'name' field or be enabled.");
     }
 
-    if (!name.matches("^[_a-z0-9+\\-\\.]*$")) {
+    if (!NAME_PATTERN.matcher(name).matches()) {
       throw infoError(
           featureStruct,
           "A feature's name must consist solely of lowercase ASCII letters, digits, '.', "
@@ -416,7 +419,7 @@ public class CcToolchainFeaturesLib {
           actionConfigStruct,
           "The 'action_name' field of action_config must be a nonempty string.");
     }
-    if (!actionName.matches("^[_a-z0-9+\\-\\.]*$")) {
+    if (!NAME_PATTERN.matcher(actionName).matches()) {
       throw infoError(
           actionConfigStruct,
           "An action_config's name must consist solely of lowercase ASCII letters, digits, "
