@@ -31,7 +31,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <fstream>
 #include <functional>
 #include <iomanip>
 #include <memory>
@@ -107,50 +106,6 @@ class TeeImpl : Tee {
   bazel::windows::AutoHandle thread_;
 };
 
-// Buffered input stream (based on a Windows HANDLE) with peek-ahead support.
-//
-// This class uses two consecutive "pages" where it buffers data from the
-// underlying HANDLE (wrapped in an AutoHandle). Both pages are always loaded
-// with data until there's no more data to read.
-//
-// The "active" page is the one where the read cursor is pointing. The other
-// page is the next one to be read once the client moves the read cursor beyond
-// the end of the active page.
-//
-// The client advances the read cursor with Advance(). When the cursor reaches
-// the end of the active page, the other page becomes the active one (whose data
-// is already buffered), and the old active page is loaded with new data from
-// the underlying file.
-class IFStreamImpl : IFStream {
- public:
-  // Creates a new IFStream.
-  //
-  // If successful, then takes ownership of the HANDLE in 'handle', and returns
-  // a new IFStream pointer. Otherwise leaves 'handle' alone and returns
-  // nullptr.
-  static IFStream* Create(HANDLE handle, DWORD page_size = 0x100000 /* 1 MB */);
-
-  int Get() override;
-  DWORD Peek(DWORD n, uint8_t* out) const override;
-
- private:
-  HANDLE handle_;
-  const std::unique_ptr<uint8_t[]> pages_;
-  const DWORD page_size_;
-  DWORD pos_, end_, next_size_;
-
-  IFStreamImpl(HANDLE handle, std::unique_ptr<uint8_t[]>&& pages, DWORD n,
-               DWORD page_size)
-      : handle_(handle),
-        pages_(std::move(pages)),
-        page_size_(page_size),
-        pos_(0),
-        end_(n < page_size ? n : page_size),
-        next_size_(n < page_size
-                       ? 0
-                       : (n < page_size * 2 ? n - page_size : page_size)) {}
-};
-
 // A lightweight path abstraction that stores a Unicode Windows path.
 //
 // The class allows extracting the underlying path as a (immutable) string so
@@ -183,17 +138,6 @@ struct UndeclaredOutputs {
   Path annotations;
   Path annotations_dir;
 };
-
-struct Duration {
-  static constexpr int kMax = INT_MAX;
-
-  int seconds;
-
-  bool FromString(const wchar_t* str);
-};
-
-enum class MainType { kTestWrapperMain, kXmlWriterMain };
-enum class DeleteAfterwards { kEnabled, kDisabled };
 
 void WriteStdout(const std::string& s) {
   DWORD written;
@@ -996,22 +940,23 @@ bool CreateUndeclaredOutputsManifest(const std::vector<FileInfo>& files,
   return true;
 }
 
-bool ExportXmlPath(const Path& cwd, Path* test_outerr, Path* xml_log) {
-  if (!GetPathEnv(L"XML_OUTPUT_FILE", xml_log)) {
+bool ExportXmlPath(const Path& cwd, Path* test_outerr) {
+  Path xml_log;
+  if (!GetPathEnv(L"XML_OUTPUT_FILE", &xml_log)) {
     LogError(__LINE__);
     return false;
   }
-  xml_log->Absolutize(cwd);
-  if (!test_outerr->Set(xml_log->Get() + L".log")) {
+  xml_log.Absolutize(cwd);
+  if (!test_outerr->Set(xml_log.Get() + L".log")) {
     LogError(__LINE__);
     return false;
   }
-  std::wstring unix_result = AsMixedPath(xml_log->Get());
+  std::wstring unix_result = AsMixedPath(xml_log.Get());
   return SetEnv(L"XML_OUTPUT_FILE", unix_result) &&
          // TODO(ulfjack): Update Gunit to accept XML_OUTPUT_FILE and drop the
          // GUNIT_OUTPUT env variable.
          SetEnv(L"GUNIT_OUTPUT", L"xml:" + unix_result) &&
-         CreateDirectories(xml_log->Dirname()) && CreateEmptyFile(*test_outerr);
+         CreateDirectories(xml_log.Dirname()) && CreateEmptyFile(*test_outerr);
 }
 
 devtools_ijar::u4 GetZipAttr(const FileInfo& info) {
@@ -1246,7 +1191,6 @@ bool FindTestBinary(const Path& argv0, const Path& cwd, std::wstring test_path,
 
 bool StartSubprocess(const Path& path, const std::wstring& args,
                      const Path& outerr, std::unique_ptr<Tee>* tee,
-                     LARGE_INTEGER* start_time,
                      bazel::windows::WaitableProcess* process) {
   SECURITY_ATTRIBUTES inheritable_handle_sa = {sizeof(SECURITY_ATTRIBUTES),
                                                nullptr, TRUE};
@@ -1324,7 +1268,7 @@ bool StartSubprocess(const Path& path, const std::wstring& args,
 
   std::wstring werror;
   if (!process->Create(path.Get(), args, nullptr, cwd.Get(), devnull_read,
-                       pipe_write, pipe_write_dup, start_time, &werror)) {
+                       pipe_write, pipe_write_dup, nullptr, &werror)) {
     LogError(__LINE__, werror);
     return false;
   }
@@ -1468,38 +1412,6 @@ bool ParseArgs(int argc, wchar_t** argv, const Path& exec_root,
   return true;
 }
 
-bool ParseXmlWriterArgs(int argc, wchar_t** argv, const Path& cwd,
-                        Path* out_test_log, Path* out_xml_log,
-                        Duration* out_duration, int* out_exit_code) {
-  if (argc < 5) {
-    LogError(__LINE__,
-             "Usage: $0 <test_output_path> <xml_log_path>"
-             " <duration_in_seconds> <exit_code>");
-    return false;
-  }
-  if (!out_test_log->Set(argv[1]) || out_test_log->Get().empty()) {
-    LogErrorWithArg(__LINE__, "Failed to parse test log path argument",
-                    argv[1]);
-    return false;
-  }
-  out_test_log->Absolutize(cwd);
-  if (!out_xml_log->Set(argv[2]) || out_xml_log->Get().empty()) {
-    LogErrorWithArg(__LINE__, "Failed to parse XML log path argument", argv[2]);
-    return false;
-  }
-  out_xml_log->Absolutize(cwd);
-  if (!out_duration->FromString(argv[3])) {
-    LogErrorWithArg(__LINE__, "Failed to parse test duration argument",
-                    argv[3]);
-    return false;
-  }
-  if (!ToInt(argv[4], out_exit_code)) {
-    LogErrorWithArg(__LINE__, "Failed to parse exit code argument", argv[4]);
-    return false;
-  }
-  return true;
-}
-
 bool TeeImpl::Create(bazel::windows::AutoHandle* input,
                      bazel::windows::AutoHandle* output1,
                      bazel::windows::AutoHandle* output2,
@@ -1550,17 +1462,16 @@ bool TeeImpl::MainFunc() const {
 }
 
 int RunSubprocess(const Path& test_path, const std::wstring& args,
-                  const Path& test_outerr, Duration* test_duration) {
+                  const Path& test_outerr) {
   std::unique_ptr<Tee> tee;
   bazel::windows::WaitableProcess process;
-  LARGE_INTEGER start, end, freq;
-  if (!StartSubprocess(test_path, args, test_outerr, &tee, &start, &process)) {
+  if (!StartSubprocess(test_path, args, test_outerr, &tee, &process)) {
     LogErrorWithArg(__LINE__, "Failed to start test process", test_path.Get());
     return 1;
   }
 
   std::wstring werror;
-  int wait_res = process.WaitFor(-1, &end, &werror);
+  int wait_res = process.WaitFor(-1, nullptr, &werror);
   if (wait_res != bazel::windows::WaitableProcess::kWaitSuccess) {
     LogErrorWithValue(__LINE__, werror, wait_res);
     return 1;
@@ -1573,287 +1484,7 @@ int RunSubprocess(const Path& test_path, const std::wstring& args,
     return 1;
   }
 
-  QueryPerformanceFrequency(&freq);
-  end.QuadPart -= start.QuadPart;
-  decltype(LARGE_INTEGER::QuadPart) seconds;
-  // Compute the number of seconds the test ran for.
-  seconds = end.QuadPart / freq.QuadPart;
-  // Check the remainder: if it's at least 0.5 seconds, round up.
-  if ((end.QuadPart - seconds * freq.QuadPart) * 2 >= freq.QuadPart) {
-    seconds += 1;
-  }
-  test_duration->seconds =
-      (seconds > Duration::kMax) ? Duration::kMax : seconds;
   return result;
-}
-
-// Replace invalid XML characters and locate invalid CDATA sequences.
-//
-// The legal Unicode code points and ranges are U+0009, U+000A, U+000D,
-// U+0020..U+D7FF, U+E000..U+FFFD, and U+10000..U+10FFFF.
-//
-// Assuming the input is UTF-8 encoded, that translates to the following
-// regexps:
-//   [\x9\xa\xd\x20-\x7f]                         <--- (9,A,D,20-7F)
-//   [\xc0-\xdf][\x80-\xbf]                       <--- (0080-07FF)
-//   [\xe0-\xec][\x80-\xbf][\x80-\xbf]            <--- (0800-CFFF)
-//   [\xed][\x80-\x9f][\x80-\xbf]                 <--- (D000-D7FF)
-//   [\xee][\x80-\xbf][\x80-\xbf]                 <--- (E000-EFFF)
-//   [\xef][\x80-\xbe][\x80-\xbf]                 <--- (F000-FFEF)
-//   [\xef][\xbf][\x80-\xbd]                      <--- (FFF0-FFFD)
-//   [\xf0-\xf7][\x80-\xbf][\x80-\xbf][\x80-\xbf] <--- (010000-10FFFF)
-//
-// (See https://github.com/bazelbuild/bazel/issues/4691#issuecomment-408089257)
-//
-// Every octet-sequence matching one of these regexps will be left alone, all
-// other octet-sequences will be replaced by '?' characters.
-bool CdataEscape(IFStream* in, std::basic_ostream<char>* out) {
-  int c0 = in->Get();
-  uint8_t p[3];
-  for (; c0 < 256; c0 = in->Get()) {
-    if (c0 == ']' && in->Peek(2, p) == 2 && p[0] == ']' && p[1] == '>') {
-      *out << "]]>]]<![CDATA[>";
-      if (!out->good()) {
-        return false;
-      }
-      (void)in->Get();
-      (void)in->Get();
-    } else if (c0 == 0x9 || c0 == 0xA || c0 == 0xD ||
-               (c0 >= 0x20 && c0 <= 0x7F)) {
-      // Matched legal single-octet sequence.
-      *out << (char)c0;
-      if (!out->good()) {
-        return false;
-      }
-    } else if (c0 >= 0xC0 && c0 <= 0xDF && in->Peek(1, p) == 1 &&
-               p[0] >= 0x80 && p[0] <= 0xBF) {
-      // Matched legal double-octet sequence. Skip the next octet.
-      *out << (char)c0 << (char)p[0];
-      if (!out->good()) {
-        return false;
-      }
-      (void)in->Get();
-    } else if (in->Peek(2, p) == 2 &&
-               ((c0 >= 0xE0 && c0 <= 0xEC && p[0] >= 0x80 && p[0] <= 0xBF &&
-                 p[1] >= 0x80 && p[1] <= 0xBF) ||
-                (c0 == 0xED && p[0] >= 0x80 && p[0] <= 0x9F && p[1] >= 0x80 &&
-                 p[1] <= 0xBF) ||
-                (c0 == 0xEE && p[0] >= 0x80 && p[0] <= 0xBF && p[1] >= 0x80 &&
-                 p[1] <= 0xBF) ||
-                (c0 == 0xEF && p[0] >= 0x80 && p[0] <= 0xBE && p[1] >= 0x80 &&
-                 p[1] <= 0xBF) ||
-                (c0 == 0xEF && p[0] == 0xBF && p[1] >= 0x80 && p[1] <= 0xBD))) {
-      // Matched legal triple-octet sequence. Skip the next two octets.
-      *out << (char)c0 << (char)p[0] << (char)p[1];
-      if (!out->good()) {
-        return false;
-      }
-      (void)in->Get();
-      (void)in->Get();
-    } else if (in->Peek(3, p) == 3 && c0 >= 0xF0 && c0 <= 0xF7 &&
-               p[0] >= 0x80 && p[0] <= 0xBF && p[1] >= 0x80 && p[1] <= 0xBF &&
-               p[2] >= 0x80 && p[2] <= 0xBF) {
-      // Matched legal quadruple-octet sequence. Skip the next three octets.
-      *out << (char)c0 << (char)p[0] << (char)p[1] << (char)p[2];
-      if (!out->good()) {
-        return false;
-      }
-      (void)in->Get();
-      (void)in->Get();
-      (void)in->Get();
-    } else {
-      // Illegal octet; replace.
-      *out << (char)'?';
-      if (!out->good()) {
-        return false;
-      }
-    }
-  }
-  return c0 == IFStream::kIFStreamErrorEOF;
-}
-
-bool GetTestName(std::wstring* result) {
-  if (!GetEnv(L"TEST_BINARY", result) || result->empty()) {
-    LogError(__LINE__, L"Failed to get test name");
-    return false;
-  }
-  if (result->size() >= 2 && (*result)[0] == '.' && (*result)[1] == '/') {
-    result->erase(0, 2);
-  } else if (result->size() >= 3 && (*result)[0] == '.' &&
-             (*result)[1] == '.' && (*result)[2] == '/') {
-    result->erase(0, 3);
-  }
-
-  // Ensure that test shards have unique names in the xml output, by including
-  // the shard index in the test name.
-  std::wstring total_shards_str;
-  int total_shards = 0, shard_index = 0;
-  if (!GetIntEnv(L"TEST_TOTAL_SHARDS", &total_shards_str, &total_shards)) {
-    LogError(__LINE__);
-    return false;
-  }
-  if (total_shards > 0) {
-    std::wstring shard_index_str;
-    if (!GetIntEnv(L"TEST_SHARD_INDEX", &shard_index_str, &shard_index) ||
-        shard_index_str.empty()) {
-      LogError(__LINE__);
-      return false;
-    }
-    std::wstringstream stm;
-    stm << *result << L"_shard_" << (shard_index + 1) << L"/"
-        << total_shards_str;
-    *result = stm.str();
-  }
-
-  return true;
-}
-
-bool IsValidTestStatus(const std::string& status) {
-  return status == "PASSED" || status == "FAILED" || status == "TIMEOUT" ||
-         status == "INCOMPLETE" || status == "REMOTE_FAILURE" ||
-         status == "FLAKY" || status == "NO_STATUS" ||
-         status == "FAILED_TO_BUILD" || status == "BLAZE_HALTED_BEFORE_TESTING";
-}
-
-bool GetTestStatus(int exit_code, std::string* result) {
-  std::wstring status;
-  if (!GetEnv(L"BAZEL_TEST_STATUS", &status)) {
-    LogError(__LINE__);
-    return false;
-  }
-  std::string acp_status;
-  if (!status.empty() && !WcsToAcp(status, &acp_status)) {
-    LogError(__LINE__, status.c_str());
-    return false;
-  }
-  if (IsValidTestStatus(acp_status)) {
-    *result = acp_status;
-  } else {
-    *result = (exit_code == 0) ? "PASSED" : "FAILED";
-  }
-  return true;
-}
-
-std::string CreateErrorTag(int exit_code, const std::string& test_status) {
-  std::stringstream ss;
-  if (test_status == "TIMEOUT") {
-    if (exit_code != 0) {
-      ss << "<error message=\"exited with error code " << exit_code
-         << "\" type=\"timeout\"></error>";
-    } else {
-      ss << "<error message=\"timed out\" type=\"timeout\"></error>";
-    }
-  } else if (exit_code != 0) {
-    ss << "<error message=\"exited with error code " << exit_code
-       << "\"></error>";
-  } else if (test_status != "PASSED") {
-    ss << "<error message=\"test failed (" << test_status << ")\"></error>";
-  }
-  return ss.str();
-}
-
-bool CreateXmlLog(const Path& output, const Path& test_outerr,
-                  const Duration duration, const int exit_code,
-                  const DeleteAfterwards delete_afterwards,
-                  const MainType main_type) {
-  if (main_type != MainType::kXmlWriterMain) {
-    return true;
-  }
-
-  Defer delete_test_outerr([test_outerr, delete_afterwards]() {
-    // Delete the test's outerr file after we have the XML file.
-    // We don't care if this succeeds or not, because the outerr file is not a
-    // declared output.
-    if (delete_afterwards == DeleteAfterwards::kEnabled) {
-      DeleteFileW(test_outerr.Get().c_str());
-    }
-  });
-
-  std::wstring test_name;
-  std::string test_status;
-  if (!GetTestStatus(exit_code, &test_status)) {
-    LogError(__LINE__);
-    return false;
-  }
-  int errors = (exit_code != 0 || test_status != "PASSED") ? 1 : 0;
-  std::string error_msg = CreateErrorTag(exit_code, test_status);
-  if (!GetTestName(&test_name)) {
-    LogError(__LINE__);
-    return false;
-  }
-
-  std::string acp_test_name;
-  if (!WcsToAcp(test_name, &acp_test_name)) {
-    LogError(__LINE__, test_name.c_str());
-    return false;
-  }
-
-  bazel::windows::AutoHandle test_log;
-  if (!OpenExistingFileForRead(test_outerr, &test_log)) {
-    LogError(__LINE__, test_outerr.Get().c_str());
-    return false;
-  }
-
-  std::unique_ptr<IFStream> istm(IFStreamImpl::Create(test_log));
-  if (istm == nullptr) {
-    LogError(__LINE__, test_outerr.Get().c_str());
-    return false;
-  }
-
-  std::ofstream ostm(
-      AddUncPrefixMaybe(output).c_str(),
-      std::ios_base::out | std::ios_base::binary | std::ios_base::trunc);
-  if (!ostm.is_open() || !ostm.good()) {
-    LogError(__LINE__, output.Get().c_str());
-    return false;
-  }
-
-  // Create XML file stub.
-  ostm << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-          "<testsuites>\n"
-          "<testsuite name=\""
-       << acp_test_name << "\" tests=\"1\" failures=\"0\" errors=\"" << errors
-       << "\">\n"
-          "<properties>\n"
-          "<property name=\"bazel.xml.generator\" value=\"fallback\"/>\n"
-          "<property name=\"bazel.test.status\" value=\""
-       << test_status
-       << "\"/>\n"
-          "</properties>\n"
-          "<testcase name=\""
-       << acp_test_name << "\" classname=\"\" status=\"run\" duration=\""
-       << duration.seconds << "\" time=\"" << duration.seconds << "\">"
-       << error_msg
-       << "</testcase>\n"
-          "<system-out><![CDATA[";
-  if (!ostm.good()) {
-    LogError(__LINE__, output.Get().c_str());
-    return false;
-  }
-
-  // Encode test log to make it embeddable in CDATA.
-  if (!CdataEscape(istm.get(), &ostm)) {
-    LogError(__LINE__, output.Get().c_str());
-    return false;
-  }
-
-  // Append CDATA end and closing tags.
-  ostm << "]]></system-out>\n</testsuite>\n</testsuites>\n";
-  if (!ostm.good()) {
-    LogError(__LINE__, output.Get().c_str());
-    return false;
-  }
-  return true;
-}
-
-bool Duration::FromString(const wchar_t* str) {
-  int result;
-  if (!ToInt(str, &result)) {
-    LogErrorWithArg(__LINE__, "Failed to parse int from string", str);
-    return false;
-  }
-  this->seconds = result;
-  return true;
 }
 
 bool Path::Set(const std::wstring& path) {
@@ -1884,73 +1515,6 @@ Path Path::Dirname() const {
   Path result;
   result.path_ = blaze_util::SplitPathW(path_).first;
   return result;
-}
-
-IFStream* IFStreamImpl::Create(HANDLE handle, DWORD page_size) {
-  std::unique_ptr<uint8_t[]> data(new uint8_t[page_size * 2]);
-  DWORD read;
-  if (!ReadFile(handle, data.get(), page_size * 2, &read, nullptr)) {
-    DWORD err = GetLastError();
-    if (err == ERROR_BROKEN_PIPE) {
-      read = 0;
-    } else {
-      LogErrorWithValue(__LINE__, "Failed to read from file", err);
-      return nullptr;
-    }
-  }
-  return new IFStreamImpl(handle, std::move(data), read, page_size);
-}
-
-int IFStreamImpl::Get() {
-  if (pos_ == end_) {
-    return kIFStreamErrorEOF;
-  }
-
-  int result = pages_[pos_];
-  if (pos_ + 1 < end_) {
-    pos_++;
-    return result;
-  }
-
-  // Overwrite the *active* page: we are about to move off of it.
-  DWORD offs = (pos_ < page_size_) ? 0 : page_size_;
-  DWORD read;
-  if (!ReadFile(handle_, pages_.get() + offs, page_size_, &read, nullptr)) {
-    DWORD err = GetLastError();
-    if (err == ERROR_BROKEN_PIPE) {
-      // The stream is reading from a pipe, and there's no more data.
-    } else {
-      LogErrorWithValue(__LINE__, "Failed to read from file", err);
-      return kIFStreamErrorIO;
-    }
-  }
-  pos_ = (pos_ < page_size_) ? page_size_ : 0;
-  end_ = pos_ + next_size_;
-  next_size_ = read;
-  return result;
-}
-
-DWORD IFStreamImpl::Peek(DWORD n, uint8_t* out) const {
-  if (pos_ == end_) {
-    return 0;
-  }
-
-  DWORD n1 = end_ - pos_;
-  if (n1 > n) {
-    n1 = n;  // all 'n' bytes are on the current page
-  }
-  memcpy(out, pages_.get() + pos_, n1);
-  if (n1 == n) {
-    return n;
-  }
-
-  DWORD offs = (pos_ < page_size_) ? page_size_ : 0;
-  DWORD n2 = n - n1;  // how much is left to read
-  if (n2 > next_size_) {
-    n2 = next_size_;  // read no more than the other page's size
-  }
-  memcpy(out + n1, pages_.get() + offs, n2);
-  return n1 + n2;
 }
 
 }  // namespace
@@ -2014,7 +1578,7 @@ void ZipEntryPaths::Create(const std::string& root,
 }
 
 int TestWrapperMain(int argc, wchar_t** argv) {
-  Path executable, exec_root, srcdir, tmpdir, test_outerr, xml_log;
+  Path executable, exec_root, srcdir, tmpdir, test_outerr;
   UndeclaredOutputs undecl;
   std::wstring args, runfiles_env_prefix;
   if (!AddCurrentDirectoryToPATH() || !GetCwd(&exec_root) ||
@@ -2027,17 +1591,14 @@ int TestWrapperMain(int argc, wchar_t** argv) {
       !ExportRunfiles(exec_root, srcdir, runfiles_env_prefix) ||
       !ExportShardStatusFile(exec_root) || !ExportGtestVariables(tmpdir) ||
       !ExportMiscEnvvars(exec_root) ||
-      !ExportXmlPath(exec_root, &test_outerr, &xml_log) ||
+      !ExportXmlPath(exec_root, &test_outerr) ||
       !GetAndUnexportUndeclaredOutputsEnvvars(exec_root, &undecl)) {
     return 1;
   }
 
-  Duration test_duration;
-  int result = RunSubprocess(executable, args, test_outerr, &test_duration);
+  int result = RunSubprocess(executable, args, test_outerr);
   Path annotations_pb;
-  if (!CreateXmlLog(xml_log, test_outerr, test_duration, result,
-                    DeleteAfterwards::kEnabled, MainType::kTestWrapperMain) ||
-      !ArchiveUndeclaredOutputs(undecl) ||
+  if (!ArchiveUndeclaredOutputs(undecl) ||
       !CreateUndeclaredOutputsAnnotations(undecl.annotations_dir,
                                           undecl.annotations, L".part") ||
       !annotations_pb.Set(undecl.annotations.Get() + L".pb") ||
@@ -2046,22 +1607,6 @@ int TestWrapperMain(int argc, wchar_t** argv) {
     return 1;
   }
   return result;
-}
-
-int XmlWriterMain(int argc, wchar_t** argv) {
-  Path cwd, test_outerr, test_xml_log;
-  Duration duration;
-  int exit_code = 0;
-
-  if (!GetCwd(&cwd) ||
-      !ParseXmlWriterArgs(argc, argv, cwd, &test_outerr, &test_xml_log,
-                          &duration, &exit_code) ||
-      !CreateXmlLog(test_xml_log, test_outerr, duration, exit_code,
-                    DeleteAfterwards::kDisabled, MainType::kXmlWriterMain)) {
-    return 1;
-  }
-
-  return 0;
 }
 
 namespace testing {
@@ -2122,14 +1667,6 @@ bool TestOnly_CreateTee(bazel::windows::AutoHandle* input,
                         bazel::windows::AutoHandle* output2,
                         std::unique_ptr<Tee>* result) {
   return TeeImpl::Create(input, output1, output2, result);
-}
-
-bool TestOnly_CdataEncode(IFStream* in_stm, std::basic_ostream<char>* out_stm) {
-  return CdataEscape(in_stm, out_stm);
-}
-
-IFStream* TestOnly_CreateIFStream(HANDLE handle, DWORD page_size) {
-  return IFStreamImpl::Create(handle, page_size);
 }
 
 }  // namespace testing

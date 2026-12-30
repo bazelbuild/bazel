@@ -81,7 +81,6 @@ import java.util.TreeMap;
 // TODO(bazel-team): add tests for this strategy.
 public class StandaloneTestStrategy extends TestStrategy {
   private static final String TEST_NAME_ENV = "TEST_NAME";
-  private static final String TEST_STATUS_ENV = "BAZEL_TEST_STATUS";
   private static final ImmutableMap<String, String> ENV_VARS =
       ImmutableMap.<String, String>builder()
           .put("TZ", "UTC")
@@ -450,58 +449,22 @@ public class StandaloneTestStrategy extends TestStrategy {
     return Durations.fromMillis(timeInMs);
   }
 
-  /**
-   * A spawn to generate a test.xml file from the test log. This is only used if the test does not
-   * generate a test.xml file itself.
-   */
-  private static Spawn createXmlGeneratingSpawn(
-      TestRunnerAction action, Spawn testSpawn, SpawnResult result, BlazeTestStatus testStatus) {
-    PathMapper pathMapper = testSpawn.getPathMapper();
-    ImmutableList<String> args =
-        ImmutableList.of(
-            pathMapper
-                .map(action.getTestXmlGeneratorScript().getExecPath())
-                .getCallablePathStringForOs(action.getExecutionSettings().getExecutionOs()),
-            pathMapper.getMappedExecPathString(action.getTestLog()),
-            pathMapper.getMappedExecPathString(action.getTestXml()),
-            Integer.toString(result.getWallTimeInMs() / 1000),
-            Integer.toString(result.exitCode()));
-    ImmutableMap<String, String> testEnv = testSpawn.getEnvironment();
-    ImmutableMap.Builder<String, String> envBuilder = ImmutableMap.builder();
-    // "PATH" and "TEST_BINARY" are also required, they should always be set in testEnv.
-    Preconditions.checkArgument(testEnv.containsKey("PATH"));
-    Preconditions.checkArgument(testEnv.containsKey("TEST_BINARY"));
-    envBuilder
-        .putAll(testEnv)
-        .put(TEST_NAME_ENV, action.getTestName())
-        .put(TEST_STATUS_ENV, testStatus.name());
-    // testEnv only contains TEST_SHARD_INDEX and TEST_TOTAL_SHARDS if the test action is sharded,
-    // we need to set the default value when the action isn't sharded.
-    if (!action.isSharded()) {
-      envBuilder.put("TEST_SHARD_INDEX", "0");
-      envBuilder.put("TEST_TOTAL_SHARDS", "0");
+  /** Returns the name of the test in a generated test.xml, which is different for each shard. */
+  private static String getTestXmlName(
+      TestRunnerAction action, ImmutableMap<String, String> testEnv) {
+    String name = testEnv.get("TEST_BINARY");
+    if (name.startsWith("./")) {
+      name = name.substring("./".length());
+    } else if (name.startsWith("../")) {
+      name = name.substring("../".length());
     }
-    return new SimpleSpawn(
-        action,
-        args,
-        envBuilder.buildKeepingLast(),
-        // Pass the execution info of the action which is identical to the supported tags set on
-        // the test target. In particular, this does not set the test timeout on the spawn.
-        action.getExecutionInfo(),
-        SpawnInputs.of(
-            NestedSetBuilder.create(
-                Order.STABLE_ORDER, action.getTestXmlGeneratorScript(), action.getTestLog())),
-        /* tools= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
-        /* outputs= */ ImmutableSet.of(action.getTestXml()),
-        /* mandatoryOutputs= */ null,
-        // The resources are fixed because the execution info above carries the test target's
-        // `resources:` tags (and, via TestTargetProperties, its exec_properties), which
-        // describe the test process, not this script. Letting them override the default would
-        // make a log-to-XML conversion book the whole test's CPU/memory/custom resources and
-        // queue behind unrelated actions.
-        ResourceSetOrBuilder.ignoringOverrides(SpawnAction.DEFAULT_RESOURCE_SET),
-        pathMapper,
-        derivedSpawnMnemonic(action, TestRunnerAction.TEST_XML_GENERATION_MNEMONIC));
+    if (action.isSharded()) {
+      name +=
+          "_shard_%d/%d"
+              .formatted(
+                  action.getShardNum() + 1, action.getExecutionSettings().getTotalShards());
+    }
+    return name;
   }
 
   private static Spawn createCoveragePostProcessingSpawn(
@@ -540,8 +503,8 @@ public class StandaloneTestStrategy extends TestStrategy {
         /* tools= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
         /* outputs= */ ImmutableSet.of(action.getCoverageData()),
         /* mandatoryOutputs= */ null,
-        // As in createXmlGeneratingSpawn: the test target's `resources:` entries describe the
-        // test process, not this post-processing step.
+        // The test target's `resources:` entries describe the test process, not this
+        // post-processing step.
         ResourceSetOrBuilder.ignoringOverrides(SpawnAction.DEFAULT_RESOURCE_SET),
         derivedSpawnMnemonic(action, TestRunnerAction.TEST_COVERAGE_POST_PROCESSING_MNEMONIC));
   }
@@ -907,36 +870,21 @@ public class StandaloneTestStrategy extends TestStrategy {
 
     Path xmlOutputPath = resolvedPaths.getXmlOutputPath();
 
-    // If the test did not create a test.xml, then we run a separate action to create a test.xml
-    // from test.log. We do this as a spawn rather than doing it locally in-process, as the test.log
-    // file may only exist remotely (when remote execution is enabled), and we do not want to have
-    // to download it.
+    // If the test did not create a test.xml, generate one from the test.log. This doesn't need a
+    // spawn: the test.log is the test's stdout, which is on the local disk even if the test ran
+    // remotely and other outputs aren't downloaded.
     if (fileOutErr.getOutputPath().exists() && !xmlOutputPath.exists()) {
-      Spawn xmlGeneratingSpawn =
-          createXmlGeneratingSpawn(
-              testAction, spawn, spawnResults.get(0), testResultDataBuilder.getStatus());
-      SpawnStrategyResolver spawnStrategyResolver =
-          actionExecutionContext.getContext(SpawnStrategyResolver.class);
-      // We treat all failures to generate the test.xml here as catastrophic, and won't rerun
-      // the test if this fails. We redirect the output to a temporary file.
-      FileOutErr xmlSpawnOutErr = actionExecutionContext.getFileOutErr().childOutErr();
-
-      ActionExecutionContext xmlActionExecutionContext =
-          actionExecutionContext
-              .withFileOutErr(xmlSpawnOutErr)
-              .withOutputsAsInputs(ImmutableList.of(testAction.getTestLog()));
+      SpawnResult testSpawnResult = spawnResults.get(0);
       try {
-
-        ImmutableList<SpawnResult> xmlSpawnResults =
-            spawnStrategyResolver.exec(xmlGeneratingSpawn, xmlActionExecutionContext);
-        spawnResults =
-            ImmutableList.<SpawnResult>builder()
-                .addAll(spawnResults)
-                .addAll(xmlSpawnResults)
-                .build();
-      } catch (InterruptedException | ExecException e) {
-        closeSuppressed(e, xmlSpawnOutErr);
-        throw e;
+        TestLogXmlWriter.write(
+            fileOutErr.getOutputPath(),
+            xmlOutputPath,
+            getTestXmlName(testAction, spawn.getEnvironment()),
+            testSpawnResult.getWallTimeInMs() / 1000,
+            testSpawnResult.exitCode(),
+            testResultDataBuilder.getStatus());
+      } catch (IOException e) {
+        throw new EnvironmentalExecException(e, Code.TEST_OUT_ERR_IO_EXCEPTION);
       }
     }
 

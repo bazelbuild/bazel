@@ -1,6 +1,5 @@
 //tools/test:tw
 //tools/test:tw_lib
-//tools/test:xml
 //third_party/ijar:zipper
 //third_party/ijar:zip
 //third_party/ijar:zlib_client

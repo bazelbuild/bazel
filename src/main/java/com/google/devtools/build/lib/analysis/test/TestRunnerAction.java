@@ -113,14 +113,12 @@ public class TestRunnerAction extends AbstractAction
 
   private static final String GUID = "cc41f9d0-47a6-11e7-8726-eb6ce83a8cc8";
   public static final String MNEMONIC = "TestRunner";
-  public static final String TEST_XML_GENERATION_MNEMONIC = "TestXmlGeneration";
   public static final String TEST_COVERAGE_POST_PROCESSING_MNEMONIC = "TestCoveragePostProcessing";
 
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
 
   private final Artifact runfilesTree;
   private final Artifact testSetupScript;
-  private final Artifact testXmlGeneratorScript;
   private final FilesToRunProvider collectCoverageScript;
   private final BuildConfigurationValue configuration;
   private final TestConfiguration testConfiguration;
@@ -207,7 +205,6 @@ public class TestRunnerAction extends AbstractAction
       NestedSet<Artifact> inputs,
       Artifact runfilesTree,
       Artifact testSetupScript, // Must be in inputs
-      Artifact testXmlGeneratorScript, // Must be in inputs
       @Nullable
           FilesToRunProvider collectCoverageScript, // filesToRun must be in input, if not null
       Artifact testLog,
@@ -243,7 +240,6 @@ public class TestRunnerAction extends AbstractAction
     Preconditions.checkState((collectCoverageScript == null) == (coverageArtifact == null));
     this.runfilesTree = runfilesTree;
     this.testSetupScript = testSetupScript;
-    this.testXmlGeneratorScript = testXmlGeneratorScript;
     this.collectCoverageScript = collectCoverageScript;
     this.configuration = checkNotNull(configuration);
     this.testConfiguration = checkNotNull(configuration.getFragment(TestConfiguration.class));
@@ -1130,10 +1126,6 @@ public class TestRunnerAction extends AbstractAction
 
   Artifact getTestSetupScript() {
     return testSetupScript;
-  }
-
-  public Artifact getTestXmlGeneratorScript() {
-    return testXmlGeneratorScript;
   }
 
   @Nullable

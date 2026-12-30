@@ -1825,8 +1825,7 @@ EOF
   expect_log 'TEST_SRCDIR=.*/bazel-out/cfg/bin/pkg/test.runfiles$'
   expect_log 'XML_OUTPUT_FILE=.*/bazel-out/cfg/testlogs/pkg/test/test.xml$'
   expect_log 'Hello from data.txt'
-  # The test and the generation of test.xml.
-  expect_log '2 \(linux\|darwin\|processwrapper\)-sandbox'
+  expect_log '1 \(linux\|darwin\|processwrapper\)-sandbox'
   expect_not_log 'disk cache hit'
   unzip -p bazel-testlogs/pkg/test/test.outputs/outputs.zip out.txt \
     > "$TEST_TMPDIR/out.txt" || fail "out.txt not found in outputs.zip"

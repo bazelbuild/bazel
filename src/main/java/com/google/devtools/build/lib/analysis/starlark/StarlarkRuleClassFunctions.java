@@ -291,13 +291,6 @@ public class StarlarkRuleClassFunctions implements StarlarkRuleFunctionsApi {
                     .singleArtifact()
                     .value(labelCache.get(toolsRepository + "//tools/test:test_wrapper")))
             .add(
-                attr("$xml_writer", LABEL)
-                    .cfg(
-                        ExecutionTransitionFactory.createFactory(
-                            DEFAULT_TEST_RUNNER_EXEC_GROUP_NAME))
-                    .singleArtifact()
-                    .value(labelCache.get(toolsRepository + "//tools/test:xml_writer")))
-            .add(
                 attr("$test_runtime", LABEL_LIST)
                     .cfg(
                         ExecutionTransitionFactory.createFactory(
@@ -312,13 +305,6 @@ public class StarlarkRuleClassFunctions implements StarlarkRuleFunctionsApi {
                             DEFAULT_TEST_RUNNER_EXEC_GROUP_NAME))
                     .singleArtifact()
                     .value(labelCache.get(toolsRepository + "//tools/test:test_setup")))
-            .add(
-                attr("$xml_generator_script", LABEL)
-                    .cfg(
-                        ExecutionTransitionFactory.createFactory(
-                            DEFAULT_TEST_RUNNER_EXEC_GROUP_NAME))
-                    .singleArtifact()
-                    .value(labelCache.get(toolsRepository + "//tools/test:test_xml_generator")))
             .add(
                 attr(":collect_coverage_script", LABEL)
                     .cfg(

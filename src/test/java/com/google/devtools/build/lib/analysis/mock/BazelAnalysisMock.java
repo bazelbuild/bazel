@@ -368,10 +368,7 @@ launcher_flag_alias(
 
         filegroup(
             name = "runtime",
-            srcs = [
-                "test-setup.sh",
-                "test-xml-generator.sh",
-            ],
+            srcs = ["test-setup.sh"],
         )
 
         filegroup(
@@ -380,18 +377,8 @@ launcher_flag_alias(
         )
 
         filegroup(
-            name = "xml_writer",
-            srcs = ["xml_writer_bin"],
-        )
-
-        filegroup(
             name = "test_setup",
             srcs = ["test-setup.sh"],
-        )
-
-        filegroup(
-            name = "test_xml_generator",
-            srcs = ["test-xml-generator.sh"],
         )
 
         filegroup(
@@ -435,8 +422,8 @@ launcher_flag_alias(
         )
         """);
 
-    // Create fake, minimal implementations of test-setup.sh and test-xml-generator.sh for test
-    // cases that actually execute tests. Does not support coverage, interruption, signals, etc.
+    // Create a fake, minimal implementation of test-setup.sh for test cases that actually execute
+    // tests. Does not support coverage, interruption, signals, etc.
     // For proper test execution support, the actual test-setup.sh will need to be included in the
     // Java test's runfiles and copied/symlinked into the MockToolsConfig's workspace.
     config
@@ -474,9 +461,6 @@ launcher_flag_alias(
             fi
             exec $TEST_PATH
             """)
-        .chmod(0755);
-    config
-        .create("embedded_tools/tools/test/test-xml-generator.sh", "#!/bin/sh", "cp \"$1\" \"$2\"")
         .chmod(0755);
 
     // Use an alias package group to allow for modification at the simpler path

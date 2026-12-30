@@ -2180,8 +2180,7 @@ function test_exclusive_test_hit_remote_cache() {
     --remote_cache=grpc://localhost:${worker_port} \
     //a:success_test >& $TEST_log || fail "Failed to test //a:success_test"
 
-  # test action + test xml generation
-  expect_log "2 remote cache hit"
+  expect_log "1 remote cache hit"
 }
 
 function test_exclusive_test_and_no_cache_test_results() {
@@ -2201,10 +2200,8 @@ function test_exclusive_test_and_no_cache_test_results() {
     --nocache_test_results \
     //a:success_test >& $TEST_log || fail "Failed to test //a:success_test"
 
-  # test action
   expect_log "1.*-sandbox"
-  # test xml generation
-  expect_log "1 remote cache hit"
+  expect_not_log "remote cache hit"
 }
 
 function test_exclusive_test_wont_remote_exec() {
@@ -2215,8 +2212,8 @@ function test_exclusive_test_wont_remote_exec() {
     --remote_executor=grpc://localhost:${worker_port} \
     //a:success_test >& $TEST_log || fail "Failed to test //a:success_test"
 
-  # test action + test xml generation
-  expect_log "2.*-sandbox"
+  expect_log "1.*-sandbox"
+  expect_not_log "[0-9] remote"
 }
 
 function test_exclusive_if_local_test_remote_exec() {
@@ -2227,8 +2224,8 @@ function test_exclusive_if_local_test_remote_exec() {
     --remote_executor=grpc://localhost:${worker_port} \
     //a:success_test >& $TEST_log || fail "Failed to test //a:success_test"
 
-  # test action + test xml generation should run remotely, not on local
-  expect_log "2 remote\\."
+  # test action should run remotely, not on local
+  expect_log "1 remote\\."
   expect_not_log "-sandbox"
 }
 
@@ -2242,8 +2239,8 @@ function test_exclusive_if_local_test_no_remote_exec_runs_locally() {
     //a:success_test >& $TEST_log || fail "Failed to test //a:success_test"
 
   # Because the test can't run remotely, it executes locally like an "exclusive" test
-  expect_log "2.*-sandbox"
-  expect_not_log "2 remote\\."
+  expect_log "1.*-sandbox"
+  expect_not_log "[0-9] remote\\."
 }
 
 # TODO(alpha): Add a test that fails remote execution when remote worker
@@ -2863,8 +2860,8 @@ EOF
 
 function test_local_test_execution_with_disk_cache() {
   # Tests that the wall time for a locally executed test is correctly cached.
-  # If not, the generate-xml.sh action, which embeds the wall time, will be
-  # considered stale on a cache hit.
+  # If not, the test.xml, which contains the wall time, is different on a cache
+  # hit.
   # Regression test for https://github.com/bazelbuild/bazel/issues/14426.
 
   add_rules_shell "MODULE.bazel"
@@ -2887,7 +2884,9 @@ EOF
     --disk_cache=$CACHEDIR \
     //a:test >& $TEST_log || fail "Failed to build //a:test"
 
-  expect_log "7 processes: 6 internal, 2 .*-sandbox"
+  expect_log "7 processes: 6 internal, 1 .*-sandbox"
+  assert_contains ' time="[1-9]' bazel-testlogs/a/test/test.xml
+  cp bazel-testlogs/a/test/test.xml "$TEST_TMPDIR/executed.xml"
 
   bazel clean
 
@@ -2895,7 +2894,9 @@ EOF
     --disk_cache=$CACHEDIR \
     //a:test >& $TEST_log || fail "Failed to build //a:test"
 
-  expect_log "7 processes: 2 disk cache hit, 6 internal"
+  expect_log "7 processes: 1 disk cache hit, 6 internal"
+  diff "$TEST_TMPDIR/executed.xml" bazel-testlogs/a/test/test.xml \
+    || fail "test.xml is different on a cache hit"
 }
 
 # Bazel assumes that non-ASCII characters in file contents (and, in
@@ -3596,16 +3597,15 @@ my_test(
 )
 EOF
 
-  # A my_test target includes 2 actions: 1 build action (a) and 1 test action (b),
-  # with (b) running two spawns (test execution, test XML generation).
-  # The genrule spawn runs remotely, both test spawns run locally.
+  # A my_test target includes 2 actions: 1 build action and 1 test action.
+  # The build action runs remotely, the test runs locally.
   bazel test \
     --extra_execution_platforms=//a:remote,//a:host \
     --platforms=//a:remote \
     --spawn_strategy=remote,local \
     --remote_executor=grpc://localhost:${worker_port} \
     //a:test >& $TEST_log || fail "Failed to test //a:test"
-  expect_log "2 local, 1 remote"
+  expect_log "1 local, 1 remote"
 
   bazel test \
     --extra_execution_platforms=//a:remote,//a:host \
@@ -3613,7 +3613,7 @@ EOF
     --spawn_strategy=remote,local \
     --remote_executor=grpc://localhost:${worker_port} \
     //a:test2 >& $TEST_log || fail "Failed to test //a:test2"
-  expect_log "2 local, 1 remote"
+  expect_log "1 local, 1 remote"
 
   bazel clean
 
@@ -3623,7 +3623,7 @@ EOF
     --spawn_strategy=remote,local \
     --remote_executor=grpc://localhost:${worker_port} \
     //a:test >& $TEST_log || fail "Failed to test //a:test"
-  expect_log "3 remote cache hit"
+  expect_log "2 remote cache hit"
 
   bazel test \
     --extra_execution_platforms=//a:remote,//a:host \
@@ -3631,7 +3631,7 @@ EOF
     --spawn_strategy=remote,local \
     --remote_executor=grpc://localhost:${worker_port} \
     //a:test2 >& $TEST_log || fail "Failed to test //a:test2"
-  expect_log "3 remote cache hit"
+  expect_log "2 remote cache hit"
 }
 
 function setup_inlined_outputs() {
