@@ -268,6 +268,111 @@ public final class DigestUtilsTest {
     assertThat(DigestUtils.getCacheStats().hitCount()).isEqualTo(0);
   }
 
+  @Test
+  public void largeFileReachedThroughSymlinks_isReadOnce() throws Exception {
+    AtomicInteger getDigestCounter = new AtomicInteger(0);
+    FileSystem tracingFileSystem = createFileSystemCountingReads(getDigestCounter);
+    DigestUtils.configureCache(/* maximumSize= */ 100);
+
+    Path file = tracingFileSystem.getPath("/bin/llvm");
+    file.getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContent(file, new byte[1024 * 1024]);
+    Path fileLink = tracingFileSystem.getPath("/bin/clang");
+    fileLink.createSymbolicLink(file);
+    Path directoryLink = tracingFileSystem.getPath("/execroot/external/llvm");
+    directoryLink.getParentDirectory().createDirectoryAndParents();
+    directoryLink.createSymbolicLink(file.getParentDirectory());
+
+    byte[] digest = DigestUtils.manuallyComputeDigest(fileLink, /* status= */ null);
+    assertThat(
+            DigestUtils.manuallyComputeDigest(
+                PathFragment.create("external/llvm/clang"),
+                directoryLink.getChild("clang"),
+                /* status= */ null))
+        .isEqualTo(digest);
+    assertThat(DigestUtils.manuallyComputeDigest(file, /* status= */ null)).isEqualTo(digest);
+    assertThat(getDigestCounter.get()).isEqualTo(1);
+    assertThat(DigestUtils.getCacheStats().missCount()).isEqualTo(1);
+    assertThat(DigestUtils.getCacheStats().hitCount()).isEqualTo(2);
+
+    // A change of the file is seen through every name.
+    FileSystemUtils.writeContent(file, new byte[1024 * 1024 + 1]);
+    byte[] newDigest = DigestUtils.manuallyComputeDigest(file, /* status= */ null);
+    assertThat(newDigest).isNotEqualTo(digest);
+    assertThat(DigestUtils.manuallyComputeDigest(fileLink, /* status= */ null))
+        .isEqualTo(newDigest);
+    assertThat(getDigestCounter.get()).isEqualTo(2);
+  }
+
+  @Test
+  public void largeFile_symlinkRetargetedBeforeRead_otherSymlinksGetTheRightDigest()
+      throws Exception {
+    FileSystem fs =
+        new InMemoryFileSystem(DigestHashFunction.SHA256) {
+          @Override
+          public Path resolveSymbolicLinks(PathFragment path) throws IOException {
+            Path realPath = super.resolveSymbolicLinks(path);
+            if (path.getBaseName().equals("retargeted")) {
+              getPath(path).delete();
+              getPath(path).createSymbolicLink(getPath("/new"));
+            }
+            return realPath;
+          }
+        };
+    DigestUtils.configureCache(/* maximumSize= */ 100);
+
+    Path oldTarget = fs.getPath("/old");
+    FileSystemUtils.writeContent(oldTarget, new byte[1024 * 1024]);
+    Path newTarget = fs.getPath("/new");
+    FileSystemUtils.writeContent(newTarget, new byte[1024 * 1024 + 1]);
+    Path retargeted = fs.getPath("/retargeted");
+    retargeted.createSymbolicLink(oldTarget);
+    Path unchanged = fs.getPath("/unchanged");
+    unchanged.createSymbolicLink(oldTarget);
+
+    var unused = DigestUtils.manuallyComputeDigest(retargeted, /* status= */ null);
+
+    assertThat(retargeted.readSymbolicLink()).isEqualTo(newTarget.asFragment());
+    assertThat(DigestUtils.manuallyComputeDigest(unchanged, /* status= */ null))
+        .isEqualTo(oldTarget.getDigest());
+    assertThat(DigestUtils.manuallyComputeDigest(retargeted, /* status= */ null))
+        .isEqualTo(newTarget.getDigest());
+  }
+
+  @Test
+  public void largeFile_tooManySymlinksToResolve_isReadThroughItsPath() throws Exception {
+    AtomicInteger getDigestCounter = new AtomicInteger(0);
+    FileSystem fs = createFileSystemCountingReads(getDigestCounter);
+    DigestUtils.configureCache(/* maximumSize= */ 100);
+
+    Path file = fs.getPath("/file");
+    FileSystemUtils.writeContent(file, new byte[1024 * 1024]);
+    Path link = file;
+    for (int i = 0; i <= FileSystem.MAX_SYMLINKS; i++) {
+      Path next = fs.getPath("/link" + i);
+      next.createSymbolicLink(link);
+      link = next;
+    }
+    assertThrows(FileSymlinkLoopException.class, link::resolveSymbolicLinks);
+
+    byte[] digest = DigestUtils.manuallyComputeDigest(link, /* status= */ null);
+    assertThat(digest)
+        .isEqualTo(
+            DigestHashFunction.SHA256.getHashFunction().hashBytes(new byte[1024 * 1024]).asBytes());
+    assertThat(DigestUtils.manuallyComputeDigest(link, /* status= */ null)).isEqualTo(digest);
+    assertThat(getDigestCounter.get()).isEqualTo(1);
+  }
+
+  private static FileSystem createFileSystemCountingReads(AtomicInteger getDigestCounter) {
+    return new InMemoryFileSystem(DigestHashFunction.SHA256) {
+      @Override
+      public byte[] getDigest(PathFragment path) throws IOException {
+        getDigestCounter.incrementAndGet();
+        return super.getDigest(path);
+      }
+    };
+  }
+
   private static FileStatus withChangeTimeNanos(FileStatus stat, long changeTimeNanos) {
     return new FileStatus() {
       @Override
