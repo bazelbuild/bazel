@@ -265,7 +265,12 @@ public abstract class CommonPrerequisiteValidator implements PrerequisiteValidat
         // Failed. Validate with respect to the target anyway, for backwards compatibility.
         // TODO(bazel-team): When can this fallback be removed?
         if (!isVisibleToConsumer(
-            prerequisite, rule, checkExperimental, checkPrototypes, state.delegatedThrough)) {
+            context,
+            prerequisite,
+            rule,
+            checkExperimental,
+            checkPrototypes,
+            state.delegatedThrough)) {
           // True failure. In the error message, always suggest making the prerequisite visible from
           // the definition, not the target.
           context.ruleError(generateVisibilityConflictMessage(state));
@@ -274,7 +279,12 @@ public abstract class CommonPrerequisiteValidator implements PrerequisiteValidat
     } else {
       // Normal case: Validate with respect to the target, only.
       if (!isVisibleToConsumer(
-          prerequisite, rule, checkExperimental, checkPrototypes, state.delegatedThrough)) {
+          context,
+          prerequisite,
+          rule,
+          checkExperimental,
+          checkPrototypes,
+          state.delegatedThrough)) {
         context.ruleError(generateVisibilityConflictMessage(state));
       }
     }
@@ -311,6 +321,7 @@ public abstract class CommonPrerequisiteValidator implements PrerequisiteValidat
    * recursively.
    */
   private boolean isVisibleToConsumer(
+      RuleContext.Builder context,
       ConfiguredTargetAndData prerequisite,
       RuleOrMacroInstance consumer,
       boolean checkExperimental,
@@ -324,13 +335,15 @@ public abstract class CommonPrerequisiteValidator implements PrerequisiteValidat
     if (declaringMacro != null) {
       // Don't conflate an alias with its target.
       Label prereqLabel = AliasProvider.getDependencyLabel(prerequisite.getConfiguredTarget());
-      boolean[] declaringMacroWasGivenPrereqByCaller = {false};
-      declaringMacro.visitExplicitAttributeLabels(
-          label -> declaringMacroWasGivenPrereqByCaller[0] |= label.equals(prereqLabel));
-      if (declaringMacroWasGivenPrereqByCaller[0]) {
+      if (context.getExplicitAttributeLabels(declaringMacro).contains(prereqLabel)) {
         delegatedThrough.add(declaringMacro);
         return isVisibleToConsumer(
-            prerequisite, declaringMacro, checkExperimental, checkPrototypes, delegatedThrough);
+            context,
+            prerequisite,
+            declaringMacro,
+            checkExperimental,
+            checkPrototypes,
+            delegatedThrough);
       }
     }
 
