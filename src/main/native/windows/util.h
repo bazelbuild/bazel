@@ -69,6 +69,20 @@ class AutoHandle {
   HANDLE handle_;
 };
 
+// Holds a lock until the end of the scope.
+class AutoLock {
+ public:
+  explicit AutoLock(SRWLOCK* lock) : lock_(lock) {
+    AcquireSRWLockExclusive(lock_);
+  }
+  ~AutoLock() { ReleaseSRWLockExclusive(lock_); }
+  AutoLock(const AutoLock&) = delete;
+  AutoLock& operator=(const AutoLock&) = delete;
+
+ private:
+  SRWLOCK* lock_;
+};
+
 class AutoAttributeList {
  public:
   AutoAttributeList() {}
