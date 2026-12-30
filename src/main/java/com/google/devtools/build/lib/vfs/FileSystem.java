@@ -381,6 +381,15 @@ public abstract class FileSystem {
    */
   @SuppressWarnings("GoodTime") // performance-sensitive
   public void setLastModifiedTimeNanos(PathFragment path, long newTime) throws IOException {
+    if (!setLastModifiedTimeNanosIfExists(path, newTime)) {
+      throw new FileNotFoundException(path + ERR_NO_SUCH_FILE_OR_DIR);
+    }
+  }
+
+  /** Like {@link #setLastModifiedTimeNanos}, but returns false if the file does not exist. */
+  @SuppressWarnings("GoodTime") // performance-sensitive
+  public boolean setLastModifiedTimeNanosIfExists(PathFragment path, long newTime)
+      throws IOException {
     throw modificationException();
   }
 

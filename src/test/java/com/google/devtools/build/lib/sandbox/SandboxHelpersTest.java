@@ -945,12 +945,12 @@ public class SandboxHelpersTest {
     InMemoryFileSystem trackingFs =
         new InMemoryFileSystem(DigestHashFunction.SHA256) {
           @Override
-          public synchronized void setLastModifiedTimeNanos(PathFragment path, long newTime)
-              throws IOException {
+          public synchronized boolean setLastModifiedTimeNanosIfExists(
+              PathFragment path, long newTime) throws IOException {
             if (path.getBaseName().equals("sandbox")) {
               rootOperations.add("touch");
             }
-            super.setLastModifiedTimeNanos(path, newTime);
+            return super.setLastModifiedTimeNanosIfExists(path, newTime);
           }
 
           @Override
@@ -1575,12 +1575,12 @@ public class SandboxHelpersTest {
     InMemoryFileSystem ctimeUpdatingRenameFs =
         new InMemoryFileSystem(manualClock, DigestHashFunction.SHA256) {
           @Override
-          public synchronized void setLastModifiedTimeNanos(PathFragment path, long newTime)
-              throws IOException {
+          public synchronized boolean setLastModifiedTimeNanosIfExists(
+              PathFragment path, long newTime) throws IOException {
             if (newTime == Path.NOW_SENTINEL_TIME) {
               manualClock.advanceMillis(1);
             }
-            super.setLastModifiedTimeNanos(path, newTime);
+            return super.setLastModifiedTimeNanosIfExists(path, newTime);
           }
 
           @Override
