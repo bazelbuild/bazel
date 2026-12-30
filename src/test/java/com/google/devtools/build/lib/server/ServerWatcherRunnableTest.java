@@ -46,12 +46,12 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public class ServerWatcherRunnableTest {
   private ManualClock clock;
-  private GrpcCommandServer mockGrpcCommandServer;
+  private Runnable mockShutdown;
 
   @Before
   public final void setManualClock() {
     clock = new ManualClock();
-    mockGrpcCommandServer = mock(GrpcCommandServer.class);
+    mockShutdown = mock(Runnable.class);
     BlazeClock.setClock(clock);
   }
 
@@ -60,7 +60,7 @@ public class ServerWatcherRunnableTest {
     CommandManager mockCommands = mock(CommandManager.class);
     ServerWatcherRunnable underTest =
         new ServerWatcherRunnable(
-            mockGrpcCommandServer,
+            mockShutdown,
             /* maxIdleSeconds= */ 10,
             /* shutdownOnLowSysMem= */ false,
             mockCommands);
@@ -70,7 +70,7 @@ public class ServerWatcherRunnableTest {
     doAnswer(
             invocation -> {
               checkIdleCounter.incrementAndGet();
-              verify(mockGrpcCommandServer, never()).shutdown();
+              verify(mockShutdown, never()).run();
               clock.advanceMillis(Duration.ofSeconds(5).toMillis());
               return null;
             })
@@ -80,7 +80,7 @@ public class ServerWatcherRunnableTest {
     thread.start();
     thread.join(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
 
-    verify(mockGrpcCommandServer).shutdown();
+    verify(mockShutdown).run();
     assertThat(checkIdleCounter.get()).isEqualTo(2);
   }
 
@@ -90,7 +90,7 @@ public class ServerWatcherRunnableTest {
         spy(new CommandManager(/* doIdleServerTasks= */ false, "slow interrupt message suffix"));
     ServerWatcherRunnable underTest =
         new ServerWatcherRunnable(
-            mockGrpcCommandServer,
+            mockShutdown,
             /* maxIdleSeconds= */ 15,
             /* shutdownOnLowSysMem= */ false,
             commandManager);
@@ -102,7 +102,7 @@ public class ServerWatcherRunnableTest {
               long timeoutMillis = invocation.getArgument(0);
               waitTimeouts.add(timeoutMillis);
               int step = checkIdleCounter.incrementAndGet();
-              verify(mockGrpcCommandServer, never()).shutdown();
+              verify(mockShutdown, never()).run();
               if (step == 1 || step == 2) {
                 clock.advanceMillis(Duration.ofSeconds(5).toMillis());
               } else if (step == 3) {
@@ -125,7 +125,7 @@ public class ServerWatcherRunnableTest {
     thread.start();
     thread.join(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
 
-    verify(mockGrpcCommandServer).shutdown();
+    verify(mockShutdown).run();
     // Steps 1-3 wait up to 14,990ms; step 4 waits for the remaining 10ms and receives a Ping() at
     // 15,005ms, which resets the 15s deadline to 30,005ms (requiring steps 5, 6, 7 of 5000ms each).
     assertThat(waitTimeouts)
@@ -140,7 +140,7 @@ public class ServerWatcherRunnableTest {
         spy(new CommandManager(/* doIdleServerTasks= */ false, "slow interrupt message suffix"));
     ServerWatcherRunnable underTest =
         new ServerWatcherRunnable(
-            mockGrpcCommandServer,
+            mockShutdown,
             /* maxIdleSeconds= */ 10,
             /* shutdownOnLowSysMem= */ false,
             commandManager);
@@ -150,7 +150,7 @@ public class ServerWatcherRunnableTest {
     doAnswer(
             invocation -> {
               int step = checkIdleCounter.incrementAndGet();
-              verify(mockGrpcCommandServer, never()).shutdown();
+              verify(mockShutdown, never()).run();
               if (step == 1) {
                 clock.advanceMillis(Duration.ofSeconds(5).toMillis());
                 // A short command starts right as waitForChange(5000) returns so isEmpty() will
@@ -177,7 +177,7 @@ public class ServerWatcherRunnableTest {
     thread.start();
     thread.join(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
 
-    verify(mockGrpcCommandServer).shutdown();
+    verify(mockShutdown).run();
     // 5000ms before command + 100ms command duration + 10,000ms new idle timeout = 15,100ms.
     assertThat(clock.currentTimeMillis()).isEqualTo(15100L);
   }
@@ -241,7 +241,7 @@ public class ServerWatcherRunnableTest {
         };
     ServerWatcherRunnable underTest =
         new ServerWatcherRunnable(
-            mockGrpcCommandServer,
+            mockShutdown,
             /* maxIdleSeconds= */ Duration.ofMinutes(5).plusSeconds(10).toSeconds(),
             /* shutdownOnLowSysMem= */ true,
             commandManager,
@@ -266,7 +266,7 @@ public class ServerWatcherRunnableTest {
     thread.start();
     thread.join(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
 
-    verify(mockGrpcCommandServer).shutdown();
+    verify(mockShutdown).run();
     assertThat(checkCounter.get()).isEqualTo(2);
     // 5 minutes until first memory check (t=300s, skipped due to concurrent command that advances
     // clock to t=320s > initial 310s deadline), immediate return from real waitForChange(timeout)
@@ -331,7 +331,7 @@ public class ServerWatcherRunnableTest {
     CommandManager mockCommandManager = mock(CommandManager.class);
     ServerWatcherRunnable underTest =
         new ServerWatcherRunnable(
-            mockGrpcCommandServer,
+            mockShutdown,
             // Shut down after an hour if we see no memory issues.
             /* maxIdleSeconds= */ Duration.ofHours(1).toSeconds(),
             shutdownOnLowSysMem,
@@ -352,7 +352,7 @@ public class ServerWatcherRunnableTest {
 
     thread.start();
     thread.join(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
-    verify(mockGrpcCommandServer).shutdown();
+    verify(mockShutdown).run();
 
     // If we shut down due to memory pressure, it will only be after 5 minutes of being idle.
     return serverWatcherLoopCounter.get() == 5;
