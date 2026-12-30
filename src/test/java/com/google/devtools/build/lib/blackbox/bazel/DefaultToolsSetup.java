@@ -17,10 +17,11 @@ package com.google.devtools.build.lib.blackbox.bazel;
 import com.google.devtools.build.lib.blackbox.framework.BlackBoxTestContext;
 import com.google.devtools.build.lib.blackbox.framework.ToolsSetup;
 import com.google.devtools.build.lib.util.OS;
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
+import java.net.InetSocketAddress;
+import java.net.StandardProtocolFamily;
+import java.nio.channels.DatagramChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -61,7 +62,7 @@ public class DefaultToolsSetup implements ToolsSetup {
     // Use BCR module mirror to avoid flaky network errors.
     lines.add("common --module_mirrors=https://bcr.cloudflaremirrors.com");
 
-    if (OS.getCurrent() == OS.DARWIN && hasIpv6DefaultRouteOnDarwin()) {
+    if (OS.getCurrent() == OS.DARWIN && hasIpv6DefaultRoute()) {
       // Prefer IPv6 network on macOS only when an IPv6 default route exists.
       lines.add("startup --host_jvm_args=-Djava.net.preferIPv6Addresses=true");
       lines.add("build --jvmopt=-Djava.net.preferIPv6Addresses");
@@ -83,26 +84,21 @@ public class DefaultToolsSetup implements ToolsSetup {
     }
   }
 
-  private static boolean hasIpv6DefaultRouteOnDarwin() {
-    if (OS.getCurrent() != OS.DARWIN) {
+  /**
+   * Returns whether this machine has a route to global IPv6 addresses.
+   *
+   * <p>{@code netstat -rn} isn't enough to tell: macOS lists a default route for each tunnel
+   * interface (utun0, ...), even on a machine without IPv6. The kernel doesn't use those routes for
+   * connections that aren't bound to the interface, so connecting fails with "No route to host".
+   */
+  private static boolean hasIpv6DefaultRoute() {
+    try (DatagramChannel channel = DatagramChannel.open(StandardProtocolFamily.INET6)) {
+      // Connecting a UDP socket only looks up the route. It sends nothing.
+      channel.connect(new InetSocketAddress("2001:4860:4860::8888", 53));
+      return true;
+    } catch (IOException | UnsupportedOperationException e) {
+      // UnsupportedOperationException: the machine has no IPv6 at all.
       return false;
     }
-    try {
-      Process p =
-          new ProcessBuilder("netstat", "-rn", "-f", "inet6").redirectErrorStream(true).start();
-      try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-        String line;
-        while ((line = r.readLine()) != null) {
-          if (line.trim().startsWith("default")) {
-            p.destroy();
-            return true;
-          }
-        }
-      }
-      p.waitFor();
-    } catch (Exception e) {
-      // netstat not found or failed; assume no IPv6 default route.
-    }
-    return false;
   }
 }
