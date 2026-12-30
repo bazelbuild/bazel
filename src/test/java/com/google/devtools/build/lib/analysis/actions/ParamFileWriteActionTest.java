@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.actions.DiscoveredModulesPruner;
+import com.google.devtools.build.lib.actions.ExecutionRequirements;
 import com.google.devtools.build.lib.actions.Executor;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.ParameterFile.ParameterFileType;
@@ -213,6 +214,7 @@ public class ParamFileWriteActionTest extends BuildViewTestCase {
   private enum KeyAttributes {
     COMMANDLINE,
     FILE_TYPE,
+    PATH_MAPPING,
   }
 
   @Test
@@ -229,10 +231,16 @@ public class ParamFileWriteActionTest extends BuildViewTestCase {
                   : ParameterFileType.UNQUOTED;
           return new ParameterFileWriteAction(
               ActionsTestUtil.NULL_ACTION_OWNER,
+              NestedSetBuilder.emptySet(Order.STABLE_ORDER),
               outputArtifact,
               commandLine,
               parameterFileType,
-              false);
+              /* makeExecutable= */ false,
+              AbstractFileWriteAction.MNEMONIC,
+              ImmutableMap.of(ExecutionRequirements.SUPPORTS_PATH_MAPPING, ""),
+              attributesToFlip.contains(KeyAttributes.PATH_MAPPING)
+                  ? CoreOptions.OutputPathsMode.STRIP
+                  : CoreOptions.OutputPathsMode.OFF);
         },
         actionKeyContext);
   }

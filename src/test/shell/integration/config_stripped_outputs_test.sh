@@ -1045,4 +1045,50 @@ EOF
   done
 }
 
+# Test: written files follow changes of path mapping.
+# Aim: Verify that a file with paths written by ctx.actions.write is written again when path mapping
+# is turned on or off for the action.
+# Case: The paths written to the file are the only thing that changes between the builds.
+function test_written_paths_follow_path_mapping() {
+  local -r pkg="${FUNCNAME[0]}"
+  mkdir -p "$pkg"
+  cat > $pkg/defs.bzl <<'EOF'
+def _write_path_impl(ctx):
+    data = ctx.actions.declare_file(ctx.label.name + ".data")
+    ctx.actions.write(data, "")
+    out = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.write(
+        out,
+        ctx.actions.args().add(data),
+        execution_requirements = {"supports-path-mapping": ""},
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+write_path = rule(_write_path_impl)
+EOF
+  cat > $pkg/BUILD <<'EOF'
+load(":defs.bzl", "write_path")
+
+write_path(name = "path")
+EOF
+
+  local bazel_out
+  bazel_out="$(basename "$(bazel info output_path)")"
+  local -r mapped="${bazel_out}/cfg/bin/$pkg/path.data"
+  local -r written="${bazel_out:0:5}-bin/$pkg/path.txt"
+
+  bazel build --experimental_output_paths=off "//$pkg:path" &> "$TEST_log" \
+    || fail "Expected success"
+  assert_not_contains "$mapped" "$written"
+  assert_contains "/bin/$pkg/path.data" "$written"
+
+  bazel build --experimental_output_paths=strip "//$pkg:path" &> "$TEST_log" \
+    || fail "Expected success"
+  assert_contains "^$mapped$" "$written"
+
+  bazel build --experimental_output_paths=off "//$pkg:path" &> "$TEST_log" \
+    || fail "Expected success"
+  assert_not_contains "$mapped" "$written"
+}
+
 run_suite "Tests stripping config prefixes from output paths for better action caching"
