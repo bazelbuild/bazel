@@ -59,6 +59,7 @@ java_library(
     deps = [
         ":version",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
+        "//src/main/java/com/google/devtools/build/lib/concurrent",
         "//src/main/java/com/google/devtools/build/lib/skyframe/serialization/autocodec",
         "//src/main/java/net/starlark/java/eval",
         "//third_party/java/auto:auto_value",
