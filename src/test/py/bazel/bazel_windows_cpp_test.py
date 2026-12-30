@@ -153,6 +153,58 @@ class BazelWindowsCppTest(test_base.TestBase):
     _, stdout, _ = self.RunBazel(['info', info_key])
     return stdout[0]
 
+  def testCpp20ModulesRecompileImportersAfterPartitionChange(self):
+    self.AddBazelDep('rules_cc')
+    self.ScratchFile(
+        'BUILD',
+        [
+            'load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")',
+            'package(features = ["cpp_modules"])',
+            'cc_library(name = "lib", module_interfaces = ["lib.ixx", "part.ixx"])',
+            'cc_binary(name = "main", srcs = ["main.cc", "other.cc"], deps = [":lib"])',
+        ],
+    )
+    self.ScratchFile('lib.ixx', ['export module lib;', 'export import :part;'])
+    self.ScratchFile(
+        'main.cc',
+        [
+            'import lib;',
+            'int other();',
+            'int main(int argc, char** argv) {',
+            "  int expected = argv[1][0] - '0';",
+            '  constexpr int current = value();',
+            '  return current == expected && other() == expected ? 0 : 1;',
+            '}',
+        ],
+    )
+    self.ScratchFile(
+        'other.cc',
+        [
+            'import lib;',
+            'int other() { constexpr int n = value(); return n; }',
+        ],
+    )
+    flags = [
+        '--experimental_cpp_modules',
+        '--cxxopt=/std:c++latest',
+    ]
+
+    def build_and_check(expected):
+      self.ScratchFile(
+          'part.ixx',
+          [
+              'export module lib:part;',
+              f'export constexpr int value() {{ return {expected}; }}',
+          ],
+      )
+      self.RunBazel(['run'] + flags + ['//:main', '--', str(expected)])
+
+    build_and_check(1)
+    build_and_check(2)
+    # Also exercise input discovery restored from the persistent action cache.
+    self.RunBazel(['shutdown'])
+    build_and_check(3)
+
   def testBuildDynamicLibraryWithUserExportedSymbol(self):
     self.createProjectFiles()
     bazel_bin = self.getBazelInfo('bazel-bin')
