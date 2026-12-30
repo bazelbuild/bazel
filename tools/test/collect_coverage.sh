@@ -136,6 +136,10 @@ fi
 
 # ------------------EXPERIMENTAL---------------------
 # After this point we can run the code necessary for the coverage spawn
+#
+# Bazel doesn't run the coverage spawn if neither CC_CODE_COVERAGE_SCRIPT nor
+# LCOV_MERGER would be run below. If you add a step that does something without
+# them, also update needsCoveragePostProcessing in StandaloneTestStrategy.java.
 
 # Make sure no binaries run later produce coverage data.
 unset LLVM_PROFILE_FILE
