@@ -654,6 +654,30 @@ public abstract sealed class Artifact
   }
 
   /**
+   * Returns an external artifact's repository name and path without first prepending {@code ../}.
+   * Returns null for artifacts outside an external repository.
+   */
+  @Nullable
+  public final PathFragment getExternalRlocationPath() {
+    if (root.isSourceRoot()) {
+      return root.isExternal() ? getExecPath().subFragment(1) : null;
+    }
+    String path = getExecPathString();
+    int start = root.getExecPath().getPathString().length() + 1;
+    String prefix = LabelConstants.EXTERNAL_PATH_PREFIX.getPathString();
+    if (!path.startsWith(prefix, start)) {
+      return null;
+    }
+    int end = start + prefix.length();
+    if (end == path.length()) {
+      return PathFragment.EMPTY_FRAGMENT;
+    }
+    return path.charAt(end) == '/'
+        ? PathFragment.createAlreadyNormalized(path.substring(end + 1))
+        : null;
+  }
+
+  /**
    * Returns the path of this artifact relative to the root of a runfiles tree, which is the path
    * runfiles libraries accept.
    */

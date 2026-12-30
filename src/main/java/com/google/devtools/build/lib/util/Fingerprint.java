@@ -277,6 +277,20 @@ public final class Fingerprint implements BytesSink {
     return addString(input.getPathString());
   }
 
+  /** Writes the same bytes as {@code addPath(dir.getRelative(descendant))} for nonempty names. */
+  public void addDescendantPath(PathFragment dir, PathFragment descendant) {
+    byte[] prefix = StringUnsafe.getInternalStringBytes(dir.getPathString());
+    byte[] name = StringUnsafe.getInternalStringBytes(descendant.getPathString());
+    try {
+      codedOut.writeUInt32NoTag(prefix.length + 1 + name.length);
+      codedOut.writeRawBytes(prefix);
+      codedOut.writeRawByte('/');
+      codedOut.writeRawBytes(name);
+    } catch (IOException e) {
+      throw new IllegalStateException("failed to write path", e);
+    }
+  }
+
   /**
    * Appends a collection of strings to the fingerprint message as a unit. The collection must have
    * a deterministic iteration order.

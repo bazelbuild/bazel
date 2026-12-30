@@ -74,6 +74,11 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
     }
 
     @Override
+    public RunfilesLayout getLayout() {
+      return wrapped.getLayout();
+    }
+
+    @Override
     public NestedSet<Artifact> getArtifacts() {
       return wrapped.getArtifacts();
     }

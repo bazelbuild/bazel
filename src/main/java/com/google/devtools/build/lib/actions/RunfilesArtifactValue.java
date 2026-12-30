@@ -87,16 +87,7 @@ public final class RunfilesArtifactValue implements RichArtifactData {
   private byte[] computeDigest() {
     Fingerprint result = new Fingerprint();
 
-    var mapping = runfilesTree.getMapping();
-    result.addInt(mapping.size());
-    mapping.forEach(
-        (path, artifact) -> {
-          result.addPath(path);
-          result.addBoolean(artifact != null);
-          if (artifact != null) {
-            result.addPath(artifact.getExecPath());
-          }
-        });
+    runfilesTree.getLayout().fingerprint(result);
 
     result.addInt(files.size());
     for (int i = 0; i < files.size(); i++) {

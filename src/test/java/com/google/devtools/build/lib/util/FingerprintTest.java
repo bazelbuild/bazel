@@ -218,4 +218,16 @@ public class FingerprintTest {
         .addUUID(UUID.fromString("12345678-1234-1234-1234-1234567890ab"))
         .hexDigestAndReset();
   }
+
+  @Test
+  public void descendantPathMatchesConcreteBytesAcrossVarintBoundaries() {
+    var dir = PathFragment.create("p/\u00ff");
+    for (int bytes : new int[] {127, 128, 129, 16_383, 16_384, 16_385}) {
+      var name = PathFragment.create("a/" + "\u0080".repeat(bytes - 6));
+      var actual = new Fingerprint();
+      actual.addDescendantPath(dir, name);
+      assertThat(actual.hexDigestAndReset())
+          .isEqualTo(new Fingerprint().addPath(dir.getRelative(name)).hexDigestAndReset());
+    }
+  }
 }

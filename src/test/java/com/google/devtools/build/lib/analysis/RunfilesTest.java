@@ -14,10 +14,10 @@
 package com.google.devtools.build.lib.analysis;
 
 import static com.google.common.truth.Truth.assertThat;
-import static com.google.common.truth.Truth.assertWithMessage;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -35,13 +35,12 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.common.options.Options;
 import com.google.devtools.common.options.OptionsParsingException;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.Set;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Mutability;
 import net.starlark.java.eval.StarlarkList;
 import net.starlark.java.eval.StarlarkThread;
+import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -49,14 +48,6 @@ import org.junit.runners.JUnit4;
 /** Test for {@link Runfiles}. */
 @RunWith(JUnit4.class)
 public final class RunfilesTest extends FoundationTestCase {
-
-  private void checkWarning() {
-    assertContainsEvent("obscured by a -> x");
-    assertWithMessage("Runfiles.filterListForObscuringSymlinks should have warned once")
-        .that(eventCollector.count())
-        .isEqualTo(1);
-    assertThat(Iterables.getOnlyElement(eventCollector).getKind()).isEqualTo(EventKind.WARNING);
-  }
 
   private static StarlarkThread newStarlarkThread(String... options)
       throws OptionsParsingException {
@@ -66,75 +57,119 @@ public final class RunfilesTest extends FoundationTestCase {
   }
 
   @Test
-  public void testFilterListForObscuringSymlinksCatchesBadObscurer() {
-    Map<PathFragment, Artifact> obscuringMap = new HashMap<>();
-    PathFragment pathA = PathFragment.create("a");
-    ArtifactRoot root = ArtifactRoot.asSourceRoot(Root.fromPath(scratch.resolve("/workspace")));
-    Artifact artifactA = ActionsTestUtil.createArtifact(root, "x");
-    obscuringMap.put(pathA, artifactA);
-    obscuringMap.put(PathFragment.create("a/b"), ActionsTestUtil.createArtifact(root, "c/b"));
-    assertThat(
-            Runfiles.filterListForObscuringSymlinks(warningPrefixConflictReceiver(), obscuringMap))
-        .containsExactly(pathA, artifactA);
-    checkWarning();
-  }
+  public void driveRelativeNameDoesNotObscureDriveAbsolutePath() {
+    var child = PathFragment.create("C:/child");
+    Assume.assumeTrue(child.isAbsolute());
+    var root = ArtifactRoot.asSourceRoot(Root.fromPath(scratch.resolve("/workspace")));
+    var x = ActionsTestUtil.createArtifact(root, "x");
+    var y = ActionsTestUtil.createArtifact(root, "y");
+    var runfiles =
+        new Runfiles.Builder()
+            .addSymlink(PathFragment.create("C:"), x)
+            .addSymlink(child, y)
+            .build();
 
-  @Test
-  public void testFilterListForObscuringSymlinksCatchesBadGrandParentObscurer() {
-    Map<PathFragment, Artifact> obscuringMap = new HashMap<>();
-    PathFragment pathA = PathFragment.create("a");
-    ArtifactRoot root = ArtifactRoot.asSourceRoot(Root.fromPath(scratch.resolve("/workspace")));
-    Artifact artifactA = ActionsTestUtil.createArtifact(root, "x");
-    obscuringMap.put(pathA, artifactA);
-    obscuringMap.put(PathFragment.create("a/b/c"), ActionsTestUtil.createArtifact(root, "b/c"));
+    var main = PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME);
     assertThat(
-            Runfiles.filterListForObscuringSymlinks(warningPrefixConflictReceiver(), obscuringMap))
-        .containsExactly(pathA, artifactA);
-    checkWarning();
-  }
-
-  @Test
-  public void testFilterListForObscuringSymlinksCatchesBadObscurerNoListener() {
-    Map<PathFragment, Artifact> obscuringMap = new HashMap<>();
-    PathFragment pathA = PathFragment.create("a");
-    ArtifactRoot root = ArtifactRoot.asSourceRoot(Root.fromPath(scratch.resolve("/workspace")));
-    Artifact artifactA = ActionsTestUtil.createArtifact(root, "a");
-    obscuringMap.put(pathA, artifactA);
-    obscuringMap.put(PathFragment.create("a/b"), ActionsTestUtil.createArtifact(root, "c/b"));
-    assertThat(
-            Runfiles.filterListForObscuringSymlinks(warningPrefixConflictReceiver(), obscuringMap))
-        .containsExactly(pathA, artifactA);
-  }
-
-  @Test
-  public void testFilterListForObscuringSymlinksIgnoresOkObscurer() {
-    Map<PathFragment, Artifact> obscuringMap = new HashMap<>();
-    PathFragment pathA = PathFragment.create("a");
-    ArtifactRoot root = ArtifactRoot.asSourceRoot(Root.fromPath(scratch.resolve("/workspace")));
-    Artifact artifactA = ActionsTestUtil.createArtifact(root, "a");
-    obscuringMap.put(pathA, artifactA);
-    obscuringMap.put(PathFragment.create("a/b"), ActionsTestUtil.createArtifact(root, "a/b"));
-
-    assertThat(
-            Runfiles.filterListForObscuringSymlinks(warningPrefixConflictReceiver(), obscuringMap))
-        .containsExactly(pathA, artifactA);
+            runfiles.getRunfilesInputs(
+                warningPrefixConflictReceiver(), /* repoMappingManifest= */ null))
+        .containsExactly(main.getRelative("C:"), x, child, y);
     assertNoEvents();
   }
 
   @Test
-  public void testFilterListForObscuringSymlinksNoObscurers() {
-    Map<PathFragment, Artifact> obscuringMap = new HashMap<>();
-    PathFragment pathA = PathFragment.create("a");
-    ArtifactRoot root = ArtifactRoot.asSourceRoot(Root.fromPath(scratch.resolve("/workspace")));
-    Artifact artifactA = ActionsTestUtil.createArtifact(root, "a");
-    obscuringMap.put(pathA, artifactA);
-    PathFragment pathBC = PathFragment.create("b/c");
-    Artifact artifactBC = ActionsTestUtil.createArtifact(root, "a/b");
-    obscuringMap.put(pathBC, artifactBC);
-    assertThat(
-            Runfiles.filterListForObscuringSymlinks(warningPrefixConflictReceiver(), obscuringMap))
-        .containsExactly(pathA, artifactA, pathBC, artifactBC);
+  public void obscuringLinksReportNearestAncestorInInputOrder() {
+    var root = ArtifactRoot.asSourceRoot(Root.fromPath(scratch.resolve("/workspace")));
+    var x = ActionsTestUtil.createArtifact(root, "x");
+    var y = ActionsTestUtil.createArtifact(root, "y");
+    var runfiles =
+        new Runfiles.Builder()
+            .addSymlink(PathFragment.create("a/b/c"), x)
+            .addSymlink(PathFragment.create("a"), x)
+            .addSymlink(PathFragment.create("a-b"), y)
+            .addSymlink(PathFragment.create("a/b"), y)
+            .build();
+
+    var quiet = runfiles.getRunfilesInputs(/* repoMappingManifest= */ null);
+    var main = PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME);
+    assertThat(quiet).containsExactly(main.getRelative("a"), x, main.getRelative("a-b"), y);
     assertNoEvents();
+
+    assertThat(
+            runfiles.getRunfilesInputs(
+                warningPrefixConflictReceiver(), /* repoMappingManifest= */ null))
+        .isEqualTo(quiet);
+    assertThat(Iterables.transform(eventCollector, Event::getMessage))
+        .containsExactly(
+            "runfiles symlink a/b/c -> x obscured by a/b -> y",
+            "runfiles symlink a/b -> y obscured by a -> x")
+        .inOrder();
+    assertThat(Iterables.transform(eventCollector, Event::getKind))
+        .containsExactly(EventKind.WARNING, EventKind.WARNING);
+  }
+
+  @Test
+  public void obscuredLinkThatResolvesThroughAncestorIsOmittedWithoutWarning() {
+    var root = ArtifactRoot.asSourceRoot(Root.fromPath(scratch.resolve("/workspace")));
+    var x = ActionsTestUtil.createArtifact(root, "x");
+    var runfiles =
+        new Runfiles.Builder()
+            .addSymlink(
+                PathFragment.create("../r/a/b/c"), ActionsTestUtil.createArtifact(root, "x/b/c"))
+            .addSymlink(PathFragment.create("../r/a"), x)
+            .build();
+    var placeholder =
+        PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME).getRelative(".runfile");
+    assertThat(
+            runfiles.getRunfilesInputs(
+                warningPrefixConflictReceiver(), /* repoMappingManifest= */ null))
+        .containsExactly(PathFragment.create("r/a"), x, placeholder, null);
+    assertNoEvents();
+  }
+
+  @Test
+  public void layoutDigestMatchesSortedPhysicalPathsAndRootOverrides() {
+    var root = ArtifactRoot.asSourceRoot(Root.fromPath(scratch.resolve("/workspace")));
+    var main = PathFragment.create(LabelConstants.MAIN_REPO_DIR_NAME);
+    var source = ActionsTestUtil.createArtifact(root, "pkg/data");
+    var external =
+        new Artifact.SourceArtifact(
+            ArtifactRoot.asExternalSourceRoot(Root.fromPath(scratch.resolve("/exec/external/r+"))),
+            PathFragment.create("external/r+/source"),
+            ActionsTestUtil.NULL_ARTIFACT_OWNER);
+    var output =
+        ArtifactRoot.asDerivedRoot(scratch.resolve("/exec"), ArtifactRoot.RootType.OUTPUT, "out");
+    var generated = ActionsTestUtil.createArtifact(output, "external/r+/gen");
+    var files =
+        new Runfiles.Builder()
+            .addArtifact(source)
+            .addArtifact(external)
+            .addArtifact(generated)
+            .addSymlink(PathFragment.create("r"), source)
+            .addRootSymlink(main.getRelative("pkg/data"), external)
+            .addRootSymlink(PathFragment.create("A"), generated)
+            .build();
+
+    var expected =
+        ImmutableMap.of(
+            PathFragment.create("A"), generated,
+            main.getRelative("pkg/data"), external,
+            main.getRelative("r"), source,
+            PathFragment.create("r+/gen"), generated,
+            PathFragment.create("r+/source"), external);
+    var expectedFingerprint = new Fingerprint().addInt(expected.size());
+    expected.forEach(
+        (p, a) -> expectedFingerprint.addPath(p).addBoolean(true).addPath(a.getExecPath()));
+    byte[] expectedDigest = expectedFingerprint.digestAndReset();
+
+    for (boolean cache : new boolean[] {false, true}) {
+      var tree =
+          new RunfilesSupport.RunfilesTreeImpl(PathFragment.create("test.runfiles"), files, cache);
+      assertThat(tree.getMapping()).containsExactlyEntriesIn(expected).inOrder();
+      var actual = new Fingerprint();
+      tree.getLayout().fingerprint(actual);
+      assertThat(actual.digestAndReset()).isEqualTo(expectedDigest);
+    }
   }
 
   private RunfilesConflictReceiver warningPrefixConflictReceiver() {

@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.CommandLine;
 import com.google.devtools.build.lib.actions.CommandLine.FlatCommandLine;
+import com.google.devtools.build.lib.actions.RunfilesLayout;
 import com.google.devtools.build.lib.actions.RunfilesTree;
 import com.google.devtools.build.lib.actions.RunfilesTreeAction;
 import com.google.devtools.build.lib.analysis.SourceManifestAction.ManifestType;
@@ -241,6 +242,15 @@ public final class RunfilesSupport {
     @Override
     public boolean isBuildRunfileLinks() {
       return buildRunfileLinks;
+    }
+
+    @Override
+    public RunfilesLayout getLayout() {
+      if (cachedMapping != null) {
+        return RunfilesTree.super.getLayout();
+      }
+      return runfiles.getLayout(
+          Runfiles.RunfilesConflictReceiver.NO_OP, repoMappingManifest, originatingTargetRoot);
     }
 
     @Override

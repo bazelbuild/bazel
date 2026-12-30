@@ -18,6 +18,7 @@ import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -386,9 +387,9 @@ public final class RemoteRewoundActionSynchronizerTest {
     Action consumer = newAction(ImmutableList.of(consumerOutput), ImmutableList.of(runfiles));
     mockActions(owner, ImmutableList.of(producer, unrelatedProducer, runfilesAction, consumer));
 
-    RunfilesTree runfilesTree = mock(RunfilesTree.class);
+    RunfilesTree runfilesTree = mock(RunfilesTree.class, CALLS_REAL_METHODS);
     when(runfilesTree.getArtifacts()).thenReturn(NestedSetBuilder.create(Order.STABLE_ORDER, file));
-    RunfilesTree unrelatedRunfilesTree = mock(RunfilesTree.class);
+    RunfilesTree unrelatedRunfilesTree = mock(RunfilesTree.class, CALLS_REAL_METHODS);
     when(unrelatedRunfilesTree.getArtifacts())
         .thenReturn(NestedSetBuilder.create(Order.STABLE_ORDER, unrelatedFile));
     InputMetadataProvider metadataProvider = mock(InputMetadataProvider.class);
@@ -758,7 +759,7 @@ public final class RemoteRewoundActionSynchronizerTest {
     mockActions(owner, ImmutableList.of(producer, unrelatedProducer, runfilesAction, consumer));
     var runfilesValue =
         new RunfilesArtifactValue(
-            mock(RunfilesTree.class),
+            mock(RunfilesTree.class, CALLS_REAL_METHODS),
             ImmutableList.of(file),
             ImmutableList.of(FileArtifactValue.createForNormalFile(new byte[32], null, 0)),
             ImmutableList.of(),
