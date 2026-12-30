@@ -55,6 +55,7 @@ import java.util.Collection;
 import java.util.NoSuchElementException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
@@ -1042,6 +1043,101 @@ public final class ResourceManagerTest {
     // Can't allocate because there is a hard limit x3 total CPU number.
     AssertionError e = assertThrows(AssertionError.class, () -> thread4.joinAndAssertState(1000));
     assertThat(e).hasCauseThat().hasMessageThat().contains("is still alive");
+  }
+
+  /** A request made on its own thread, so that the test can go on when it has to wait. */
+  private final class AsyncRequest {
+    private final FutureTask<ResourceHandle> acquisition;
+    private final Thread thread;
+
+    AsyncRequest(ResourceSet resources) {
+      this(resources, ResourcePriority.LOCAL);
+    }
+
+    AsyncRequest(ResourceSet resources, ResourcePriority priority) {
+      acquisition =
+          new FutureTask<>(() -> manager.acquireResources(resourceOwner, resources, priority));
+      thread = new Thread(acquisition);
+      thread.start();
+    }
+
+    /**
+     * Returns whether the request has its resources, once it has them or waits for them.
+     *
+     * @param waitCountIfBlocked how many requests wait if this one does
+     */
+    @SuppressWarnings("ThreadPriorityCheck")
+    boolean isGranted(int waitCountIfBlocked) {
+      while (!acquisition.isDone() && manager.getWaitCount() != waitCountIfBlocked) {
+        Thread.yield();
+      }
+      return acquisition.isDone();
+    }
+
+    void release() throws Exception {
+      ResourceHandle handle =
+          acquisition.get(TestUtils.WAIT_TIMEOUT_MILLISECONDS, TimeUnit.MILLISECONDS);
+      manager.acquireResourceOwnership();
+      handle.close();
+    }
+  }
+
+  private static ImmutableMap<String, Double> cpus(double cpu) {
+    return ImmutableMap.of(ResourceSet.CPU, cpu);
+  }
+
+  /** Two CPUs and enough slots for all tests. */
+  private void makeTwoCpusAvailable() {
+    manager.setAvailableResources(
+        ResourceSet.create(
+            ImmutableMap.of(ResourceSet.MEMORY, 1000.0, ResourceSet.CPU, 2.0),
+            /* localTestCount= */ 10));
+  }
+
+  private static ResourceSet testWithCpus(double cpu) {
+    return ResourceSet.create(cpus(cpu), /* localTestCount= */ 1);
+  }
+
+  @Test
+  public void waitingBuildActionPassesWaitingTest() throws Exception {
+    makeTwoCpusAvailable();
+    AsyncRequest running = new AsyncRequest(testWithCpus(2));
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest test = new AsyncRequest(testWithCpus(2));
+    assertThat(test.isGranted(1)).isFalse();
+    AsyncRequest buildAction = new AsyncRequest(ResourceSet.create(cpus(2)));
+    assertThat(buildAction.isGranted(2)).isFalse();
+
+    running.release();
+
+    // Each needs both CPUs, so this times out if the test went first.
+    buildAction.release();
+    test.release();
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void waitingTestsGoBeforeDynamicRequestsInOrder() throws Exception {
+    makeTwoCpusAvailable();
+    AsyncRequest running = new AsyncRequest(testWithCpus(2));
+    assertThat(running.isGranted(1)).isTrue();
+    AsyncRequest dynamic =
+        new AsyncRequest(ResourceSet.create(cpus(2)), ResourcePriority.DYNAMIC_WORKER);
+    assertThat(dynamic.isGranted(1)).isFalse();
+    AsyncRequest firstTest = new AsyncRequest(testWithCpus(2));
+    assertThat(firstTest.isGranted(2)).isFalse();
+    AsyncRequest secondTest = new AsyncRequest(testWithCpus(2));
+    assertThat(secondTest.isGranted(3)).isFalse();
+
+    running.release();
+    assertThat(firstTest.isGranted(3)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(2);
+    firstTest.release();
+    assertThat(secondTest.isGranted(2)).isTrue();
+    assertThat(manager.getWaitCount()).isEqualTo(1);
+    secondTest.release();
+    dynamic.release();
+    assertThat(manager.inUse()).isFalse();
   }
 
   synchronized boolean isAvailable(ResourceManager rm, double ram, double cpu, int localTestCount) {
