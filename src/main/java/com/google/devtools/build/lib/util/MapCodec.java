@@ -145,7 +145,8 @@ public abstract class MapCodec<K, V> {
    * @throws IOException if an I/O error occurs
    */
   public Writer createWriter(Path path, int version, boolean overwrite) throws IOException {
-    boolean append = !overwrite && path.exists();
+    // An empty file still needs a header.
+    boolean append = !overwrite && path.exists() && path.getFileSize() > 0;
     RecordAlignedBufferedOutputStream recordOut =
         new RecordAlignedBufferedOutputStream(path.getOutputStream(append));
     DataOutputStream dataOut = new DataOutputStream(recordOut);
