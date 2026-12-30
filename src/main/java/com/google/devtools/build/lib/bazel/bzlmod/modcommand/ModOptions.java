@@ -113,7 +113,7 @@ public abstract class ModOptions extends OptionsBase {
   public abstract void setExtensionInfo(ExtensionShow value);
 
   @Option(
-      name = "canonical_repo_names",
+      name = "consistent_labels",
       defaultValue = "false",
       documentationCategory = OptionDocumentationCategory.MOD_COMMAND,
       effectTags = {OptionEffectTag.TERMINAL_OUTPUT},
@@ -123,9 +123,9 @@ public abstract class ModOptions extends OptionsBase {
           `@@<name>` accepted by `mod show_repo`, instead of the names used by the extension.
           Has no effect on JSON output, which includes both names whenever repos are shown.
           """)
-  public abstract boolean getCanonicalRepoNames();
+  public abstract boolean getEmitConsistentLabels();
 
-  public abstract void setCanonicalRepoNames(boolean value);
+  public abstract void setEmitConsistentLabels(boolean value);
 
   @Option(
       name = "base_module",

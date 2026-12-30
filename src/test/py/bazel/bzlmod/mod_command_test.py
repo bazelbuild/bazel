@@ -258,7 +258,7 @@ class ModCommandTest(test_base.TestBase):
             'graph',
             '--extension_info=all',
             '--extension_filter=@ext//:ext.bzl%ext',
-            '--canonical_repo_names',
+            '--consistent_labels',
         ],
         rstrip=True,
     )
@@ -303,7 +303,7 @@ class ModCommandTest(test_base.TestBase):
             'show_extension',
             '@ext//:ext.bzl%ext',
             '--extension_usages=foo@1.0',
-            '--canonical_repo_names',
+            '--consistent_labels',
         ],
         rstrip=True,
     )
@@ -335,7 +335,7 @@ class ModCommandTest(test_base.TestBase):
         {'repo1': 'ext++ext+repo1', 'repo3': 'ext2+'},
     )
 
-    _, stdout, _ = self.RunBazel(args + ['--canonical_repo_names'])
+    _, stdout, _ = self.RunBazel(args + ['--consistent_labels'])
     self.assertEqual(json.loads(''.join(stdout)), graph)
 
   def testGraphWithFailingExtensions(self):

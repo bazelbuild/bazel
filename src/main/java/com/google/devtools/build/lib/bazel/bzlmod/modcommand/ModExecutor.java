@@ -605,7 +605,7 @@ public class ModExecutor {
 
   private String toDisplayName(ModuleExtensionId extension, String internalName) {
     // The JSON output always contains both names.
-    return options.getCanonicalRepoNames() && options.getOutputFormat() != OutputFormat.JSON
+    return options.getEmitConsistentLabels() && options.getOutputFormat() != OutputFormat.JSON
         ? canonicalRepoNames.apply(extension, internalName).getNameWithAt()
         : internalName;
   }

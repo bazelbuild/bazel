@@ -848,7 +848,7 @@ public class ModExecutorTest {
 
     ModOptions options = ModOptions.getDefaultOptions();
     options.setExtensionInfo(ExtensionShow.ALL);
-    options.setCanonicalRepoNames(true);
+    options.setEmitConsistentLabels(true);
 
     var text = new ByteArrayOutputStream();
     options.setOutputFormat(OutputFormat.TEXT);
