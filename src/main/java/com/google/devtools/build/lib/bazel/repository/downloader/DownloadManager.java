@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.bazel.repository.downloader;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
 
 import com.google.auth.Credentials;
@@ -28,6 +29,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
 import com.google.devtools.build.lib.authandtls.StaticCredentials;
 import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
 import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache.KeyType;
@@ -53,6 +56,7 @@ import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import javax.annotation.Nullable;
 
 /**
@@ -62,6 +66,16 @@ import javax.annotation.Nullable;
  * to disk.
  */
 public class DownloadManager {
+  /**
+   * How many fetches may wait for a running download without holding a Skyframe thread.
+   *
+   * <p>This keeps down the memory that waiting fetches need if there are many repos. It doesn't
+   * limit the downloads themselves: a fetch can have started several, but only waits for one at a
+   * time.
+   */
+  @VisibleForTesting public static final int MAX_YIELDED_FETCHES = 256;
+
+  private final Semaphore yieldPermits = new Semaphore(MAX_YIELDED_FETCHES);
   private final DownloadCache downloadCache;
   private ImmutableList<Path> distdir = ImmutableList.of();
   private UrlRewriter rewriter;
@@ -122,7 +136,7 @@ public class DownloadManager {
     this.credentialFactory = credentialFactory;
   }
 
-  public Future<Path> startDownload(
+  public ListenableFuture<Path> startDownload(
       ExecutorService executorService,
       List<URI> originalUrls,
       Map<String, List<String>> headers,
@@ -134,7 +148,7 @@ public class DownloadManager {
       Map<String, String> clientEnv,
       String context,
       boolean mayHardlink) {
-    return executorService.submit(
+    return Futures.submit(
         () -> {
           try (SilentCloseable c = Profiler.instance().profile("fetching: " + context)) {
             return downloadInExecutor(
@@ -149,7 +163,22 @@ public class DownloadManager {
                 context,
                 mayHardlink);
           }
-        });
+        },
+        executorService);
+  }
+
+  /**
+   * Returns whether the caller may wait for the given download without holding a Skyframe thread.
+   * If not, it has to keep its thread while it waits.
+   */
+  public boolean tryAcquireYieldPermit(ListenableFuture<?> download) {
+    if (!yieldPermits.tryAcquire()) {
+      return false;
+    }
+    // Not when the caller gets a thread back: that can take long if many fetches wait for one, and
+    // new fetches would hold their threads in the meantime although few downloads are running.
+    download.addListener(yieldPermits::release, directExecutor());
+    return true;
   }
 
   public Path finalizeDownload(Future<Path> download) throws IOException, InterruptedException {

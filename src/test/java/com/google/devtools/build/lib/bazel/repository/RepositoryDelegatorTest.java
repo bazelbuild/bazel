@@ -18,6 +18,8 @@ package com.google.devtools.build.lib.bazel.repository;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.bazel.bzlmod.BzlmodTestUtil.createModuleKey;
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.junit.Assert.assertThrows;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.base.Suppliers;
@@ -48,7 +50,11 @@ import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.BazelCom
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.CheckDirectDepsMode;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.LockfileMode;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions.RequireRepoExtensionMetadataMode;
+import com.google.devtools.build.lib.bazel.repository.cache.DownloadCache;
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache;
+import com.google.devtools.build.lib.bazel.repository.downloader.DownloadManager;
+import com.google.devtools.build.lib.bazel.repository.downloader.Downloader;
+import com.google.devtools.build.lib.bazel.repository.downloader.HttpDownloader;
 import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.ExtendedEventHandler.FetchProgress;
@@ -79,6 +85,7 @@ import com.google.devtools.build.lib.testutil.FoundationTestCase;
 import com.google.devtools.build.lib.testutil.TestConstants;
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
 import com.google.devtools.build.lib.vfs.FileStateKey;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.SyscallCache;
@@ -92,7 +99,11 @@ import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import java.io.IOException;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import net.starlark.java.eval.StarlarkSemantics;
 import org.junit.Before;
@@ -108,6 +119,8 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
   private RecordingDifferencer differencer;
   private Path rootPath;
   private FakeRegistry.Factory registryFactory;
+  private RepositoryFetchFunction delegatorFunction;
+  private SingleExtensionEvalFunction singleExtensionEvalFunction;
 
   @Before
   public void setupDelegator() throws Exception {
@@ -121,7 +134,7 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
             new ServerDirectories(rootPath, rootPath, rootPath),
             rootPath,
             TestConstants.PRODUCT_NAME);
-    RepositoryFetchFunction delegatorFunction =
+    delegatorFunction =
         new RepositoryFetchFunction(
             ImmutableMap::of, ImmutableMap::of, directories, new LocalRepoContentsCache());
     AtomicReference<PathPackageLocator> pkgLocator =
@@ -147,6 +160,13 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
                 createModuleKey("bazel_tools", "1.0"),
                 "module(name='bazel_tools', version='1.0');");
     ModuleFileFunction.REGISTRIES.set(differencer, ImmutableList.of(registry.getUrl()));
+
+    singleExtensionEvalFunction =
+        new SingleExtensionEvalFunction(
+            directories,
+            new HiddenLockfileCache(directories.getOutputBase()),
+            ImmutableMap::of,
+            ImmutableMap::of);
 
     HashFunction hashFunction = fileSystem.getDigestFunction().getHashFunction();
     evaluator =
@@ -206,13 +226,7 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
                 .put(SkyFunctions.REPO_SPEC, new RepoSpecFunction())
                 .put(SkyFunctions.YANKED_VERSIONS, new YankedVersionsFunction())
                 .put(SkyFunctions.SINGLE_EXTENSION, new SingleExtensionFunction())
-                .put(
-                    SkyFunctions.SINGLE_EXTENSION_EVAL,
-                    new SingleExtensionEvalFunction(
-                        directories,
-                        new HiddenLockfileCache(directories.getOutputBase()),
-                        ImmutableMap::of,
-                        ImmutableMap::of))
+                .put(SkyFunctions.SINGLE_EXTENSION_EVAL, singleExtensionEvalFunction)
                 .put(SkyFunctions.SINGLE_EXTENSION_USAGES, new SingleExtensionUsagesFunction())
                 .put(
                     SkyFunctions.MODULE_EXTENSION_REPO_MAPPING_ENTRIES,
@@ -359,6 +373,245 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
     assertThat(progress).isNotEmpty();
     assertThat(progress.getFirst().isFinished()).isFalse();
     assertThat(progress.getLast().isFinished()).isTrue();
+  }
+
+  /** What a download does once it has started. */
+  @FunctionalInterface
+  private interface DownloadBody {
+    void run(String fileName) throws IOException, InterruptedException;
+  }
+
+  /** Lets repo rules and module extensions download files that contain a BUILD file's text. */
+  private void setDownloader(DownloadBody body) {
+    Downloader downloader =
+        (urls,
+            headers,
+            credentials,
+            checksum,
+            canonicalId,
+            output,
+            eventHandler,
+            clientEnv,
+            type,
+            context) -> {
+          body.run(urls.getFirst().getPath().substring(1));
+          FileSystemUtils.writeContentAsLatin1(output, "# downloaded");
+        };
+    DownloadManager downloadManager =
+        new DownloadManager(
+            new DownloadCache(), downloader, new HttpDownloader(), new StoredEventHandler());
+    delegatorFunction.setDownloadManager(downloadManager);
+    singleExtensionEvalFunction.setDownloadManager(downloadManager);
+  }
+
+  /** Defines the repos 'repo0' to 'repoN', which each download the file of the same name. */
+  private ImmutableList<SkyKey> defineDownloadingRepos(int count) throws Exception {
+    scratch.file(rootPath.getRelative("BUILD").getPathString());
+    scratch.file(
+        rootPath.getRelative("repo_rule.bzl").getPathString(),
+        "def _impl(ctx):",
+        "    ctx.download('https://example.com/' + ctx.original_name, 'BUILD')",
+        "http_repo = repository_rule(implementation = _impl)");
+    StringBuilder moduleFile =
+        new StringBuilder("http_repo = use_repo_rule('//:repo_rule.bzl', 'http_repo')\n");
+    ImmutableList.Builder<SkyKey> keys = ImmutableList.builder();
+    for (int i = 0; i < count; i++) {
+      moduleFile.append("http_repo(name = 'repo%d')\n".formatted(i));
+      keys.add(
+          RepositoryDirectoryValue.key(
+              RepositoryName.createUnvalidated("+http_repo+repo" + i)));
+    }
+    scratch.overwriteFile(
+        rootPath.getRelative("MODULE.bazel").getPathString(), moduleFile.toString());
+    return keys.build();
+  }
+
+  private EvaluationResult<SkyValue> evaluateWithOneThread(ImmutableList<SkyKey> keys)
+      throws InterruptedException {
+    return evaluateWithOneThread(keys, /* keepGoing= */ true);
+  }
+
+  private EvaluationResult<SkyValue> evaluateWithOneThread(
+      ImmutableList<SkyKey> keys, boolean keepGoing) throws InterruptedException {
+    return evaluator.evaluate(
+        keys,
+        EvaluationContext.newBuilder()
+            .setKeepGoing(keepGoing)
+            .setParallelism(1)
+            .setEventHandler(new StoredEventHandler())
+            .build());
+  }
+
+  /** Waits until as many downloads as the latch counts are running at the same time. */
+  private static void awaitOthers(CountDownLatch started) throws IOException, InterruptedException {
+    started.countDown();
+    if (!started.await(30, SECONDS)) {
+      // The downloads after this one needn't wait as well.
+      while (started.getCount() > 0) {
+        started.countDown();
+      }
+      throw new IOException("the other downloads didn't start");
+    }
+  }
+
+  @Test
+  public void download_oneThread_reposDownloadAtTheSameTime() throws Exception {
+    ImmutableList<SkyKey> keys = defineDownloadingRepos(3);
+    CountDownLatch started = new CountDownLatch(3);
+    setDownloader(unused -> awaitOthers(started));
+
+    EvaluationResult<SkyValue> result = evaluateWithOneThread(keys);
+
+    assertThat(result.hasError()).isFalse();
+    for (SkyKey key : keys) {
+      assertThat(((Success) result.get(key)).root().getRelative("BUILD").exists()).isTrue();
+    }
+  }
+
+  @Test
+  public void download_oneThread_failureDoesNotAffectOtherRepos() throws Exception {
+    ImmutableList<SkyKey> keys = defineDownloadingRepos(3);
+    CountDownLatch started = new CountDownLatch(3);
+    setDownloader(
+        fileName -> {
+          awaitOthers(started);
+          if (fileName.equals("repo0")) {
+            throw new IOException("no such file");
+          }
+        });
+
+    EvaluationResult<SkyValue> result = evaluateWithOneThread(keys);
+
+    assertThat(result.getError(keys.get(0)).getException())
+        .hasMessageThat()
+        .contains("no such file");
+    assertThat(result.get(keys.get(1))).isInstanceOf(Success.class);
+    assertThat(result.get(keys.get(2))).isInstanceOf(Success.class);
+  }
+
+  @Test
+  public void download_oneThread_noKeepGoing_failureStopsOtherDownloads() throws Exception {
+    ImmutableList<SkyKey> keys = defineDownloadingRepos(3);
+    CountDownLatch started = new CountDownLatch(3);
+    CountDownLatch interrupted = new CountDownLatch(2);
+    setDownloader(
+        fileName -> {
+          try {
+            awaitOthers(started);
+            if (fileName.equals("repo0")) {
+              throw new IOException("no such file");
+            }
+            // Only an interrupt ends this early.
+            SECONDS.sleep(60);
+          } catch (InterruptedException e) {
+            interrupted.countDown();
+            throw e;
+          }
+        });
+
+    EvaluationResult<SkyValue> result = evaluateWithOneThread(keys, /* keepGoing= */ false);
+
+    assertThat(result.getError().getException()).hasMessageThat().contains("no such file");
+    // No download outlives the evaluation, as it would write to the directory of the next fetch.
+    assertThat(interrupted.getCount()).isEqualTo(0);
+
+    // The stopped fetches didn't fail, so they can be done again.
+    setDownloader(unused -> {});
+    result = evaluateWithOneThread(keys.subList(1, 3), /* keepGoing= */ false);
+    assertThat(result.hasError()).isFalse();
+  }
+
+  @Test
+  public void download_oneThread_interruptStopsDownloadsAndAllowsRefetch() throws Exception {
+    ImmutableList<SkyKey> keys = defineDownloadingRepos(3);
+    CountDownLatch started = new CountDownLatch(3);
+    CountDownLatch interrupted = new CountDownLatch(3);
+    Thread evaluatingThread = Thread.currentThread();
+    AtomicBoolean interruptSent = new AtomicBoolean();
+    setDownloader(
+        unused -> {
+          try {
+            awaitOthers(started);
+            if (interruptSent.compareAndSet(false, true)) {
+              evaluatingThread.interrupt();
+            }
+            new CountDownLatch(1).await();
+          } finally {
+            interrupted.countDown();
+          }
+        });
+
+    assertThrows(InterruptedException.class, () -> evaluateWithOneThread(keys));
+    // No download outlives the evaluation, as it would write to the directory of the next fetch.
+    assertThat(interrupted.getCount()).isEqualTo(0);
+
+    setDownloader(unused -> {});
+    EvaluationResult<SkyValue> result = evaluateWithOneThread(keys);
+    assertThat(result.hasError()).isFalse();
+  }
+
+  @Test
+  public void download_oneThread_extensionsDownloadAtTheSameTime() throws Exception {
+    scratch.file(rootPath.getRelative("BUILD").getPathString());
+    scratch.file(
+        rootPath.getRelative("ext.bzl").getPathString(),
+        "def _repo_impl(ctx):",
+        "    ctx.file('BUILD', ctx.attr.content)",
+        "_repo = repository_rule(implementation = _repo_impl, attrs = {'content': attr.string()})",
+        "def _ext_impl(ctx):",
+        "    ctx.download('https://example.com/ext', 'file')",
+        "    _repo(name = 'repo', content = ctx.read('file'))",
+        "ext1 = module_extension(implementation = _ext_impl)",
+        "ext2 = module_extension(implementation = _ext_impl)",
+        "ext3 = module_extension(implementation = _ext_impl)");
+    scratch.overwriteFile(
+        rootPath.getRelative("MODULE.bazel").getPathString(),
+        "ext1 = use_extension('//:ext.bzl', 'ext1')",
+        "use_repo(ext1, repo1 = 'repo')",
+        "ext2 = use_extension('//:ext.bzl', 'ext2')",
+        "use_repo(ext2, repo2 = 'repo')",
+        "ext3 = use_extension('//:ext.bzl', 'ext3')",
+        "use_repo(ext3, repo3 = 'repo')");
+    CountDownLatch started = new CountDownLatch(3);
+    setDownloader(unused -> awaitOthers(started));
+
+    ImmutableList<SkyKey> keys =
+        ImmutableList.of(
+            RepositoryDirectoryValue.key(RepositoryName.createUnvalidated("+ext1+repo")),
+            RepositoryDirectoryValue.key(RepositoryName.createUnvalidated("+ext2+repo")),
+            RepositoryDirectoryValue.key(RepositoryName.createUnvalidated("+ext3+repo")));
+    EvaluationResult<SkyValue> result = evaluateWithOneThread(keys);
+
+    assertThat(result.hasError()).isFalse();
+    for (SkyKey key : keys) {
+      assertThat(
+              FileSystemUtils.readContentAsLatin1(
+                  ((Success) result.get(key)).root().getRelative("BUILD")))
+          .isEqualTo("# downloaded");
+    }
+  }
+
+  @Test
+  public void download_oneThread_limitsDownloads() throws Exception {
+    // Once no more fetch may wait without a thread, the only thread waits for one more download.
+    int limit = DownloadManager.MAX_YIELDED_FETCHES + 1;
+    ImmutableList<SkyKey> keys = defineDownloadingRepos(limit + 50);
+    CountDownLatch started = new CountDownLatch(limit);
+    AtomicInteger running = new AtomicInteger();
+    AtomicInteger maxRunning = new AtomicInteger();
+    setDownloader(
+        unused -> {
+          maxRunning.accumulateAndGet(running.incrementAndGet(), Math::max);
+          awaitOthers(started);
+          // Gives a download over the limit the time to start.
+          Thread.sleep(100);
+          running.decrementAndGet();
+        });
+
+    EvaluationResult<SkyValue> result = evaluateWithOneThread(keys);
+
+    assertThat(result.hasError()).isFalse();
+    assertThat(maxRunning.get()).isEqualTo(limit);
   }
 
   @Test

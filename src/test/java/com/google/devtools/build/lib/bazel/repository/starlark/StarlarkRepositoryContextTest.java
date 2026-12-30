@@ -32,6 +32,7 @@ import com.google.common.collect.ImmutableSortedMap;
 import com.google.common.collect.ImmutableTable;
 import com.google.common.io.BaseEncoding;
 import com.google.common.io.CharStreams;
+import com.google.common.util.concurrent.Futures;
 import com.google.devtools.build.lib.actions.FileContentsProxy;
 import com.google.devtools.build.lib.actions.FileStateValue.RegularFileStateValueWithContentsProxy;
 import com.google.devtools.build.lib.actions.FileValue;
@@ -89,7 +90,6 @@ import java.nio.file.Files;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Dict;
@@ -1200,7 +1200,7 @@ public final class StarlarkRepositoryContextTest {
             any(),
             any(),
             any(boolean.class)))
-        .thenReturn(CompletableFuture.completedFuture(downloadedFile));
+        .thenReturn(Futures.immediateFuture(downloadedFile));
     when(downloader.finalizeDownload(any())).thenReturn(downloadedFile);
 
     var unused = download("dir_link/payload");
