@@ -6,39 +6,39 @@ title: 'Platforms'
 
 ## Intro
 
-Bazel can build and test code on a variety of hardware, operating systems, and
+Bazel can build and test code across different hardware, operating systems, and
 system configurations. This can involve different versions of build tools like
 linkers and compilers. To help manage this complexity, Bazel has the concepts
 of *constraints* and *platforms*.
 
-A *constraint* is a distinguishing property of a build or production machine.
-Common constraints are CPU architecture, presence or absence of a GPU, or
-version of a locally installed compiler. But constraints can be *anything* that
-meaningfully distinguishes machines when orchestrating build work.
+A *constraint* is a property that distinguishes one machine from another -- such
+as CPU architecture, whether a GPU is present, or a locally installed compiler
+version. A constraint can be *anything* that matters when deciding where to run
+build work.
 
-A *platform* is a collection of constraints that specifies a complete machine.
-Bazel uses this concept to let developers choose which machines they want to
-build for, which machines should run compile and test actions, and which
-[toolchains](/extending/toolchains) build actions should compile with.
+A *platform* is a collection of constraints that describes a complete machine.
+Platforms let you choose which machines to build for, which machines run compile
+and test actions, and which [toolchains](/extending/toolchains) those actions
+use.
 
-Developers can also use constraints to [select](/docs/configurable-attributes)
-custom properties or dependencies on their build rules. For example: "*use
-`src_arm.cc` when the build targets an Arm machine*".
+You can also use constraints to [select](/docs/configurable-attributes) custom
+attributes or dependencies in your build rules. For example: "*use `src_arm.cc`
+when the build targets an Arm machine*".
 
 ## Platform types
 
-Bazel recognizes three roles a platform may play:
+A platform can play three roles:
 
-*  **Host** - The platform on which Bazel itself runs.
-*  **Execution** - A platform which runs compile actions to produce build outputs.
-*  **Target** - A platform the code being built should run on.
+*  **Host** - The platform where Bazel itself runs.
+*  **Execution** - A platform that runs build actions to produce outputs.
+*  **Target** - A platform where the built code will run.
 
 Note: Builds only have one host platform, but often have multiple execution and
 target platforms. For example, both remote Linux CI machines and developer Macs
 may run build actions. And mobile apps have code for multiple phone types and
 hardware extensions.
 
-Builds generally have three kinds of relationships to platforms:
+Builds typically fall into three patterns:
 
 *  **Single-platform builds** - Host, execution, and target platforms are the
    same. For example, building on a developer machine without remote execution,
@@ -54,38 +54,38 @@ Builds generally have three kinds of relationships to platforms:
 
 ## Specifying platforms
 
-The most common way for developers to use platforms is to specify desired
-target machines with the `--platforms` flag:
+The most common way for developers to use platforms is to specify the desired
+target machine with the `--platforms` flag:
 
 ```shell
 $ bazel build //:my_linux_app --platforms=//myplatforms:linux_x86
 ```
 
-Organizations generally maintain their own platform definitions because build
-machine setups vary between organizations.
+Most organizations maintain their own platform definitions, since machine setups
+vary between organizations.
 
-When `--platforms` isn't set, it defaults to `@platforms//host`. This is
-specially defined to auto-detect the host machine's OS and CPU properties so
-builds target the same machine Bazel runs on. Build rules can
-[select](/docs/configurable-attributes) on these properties with the
+When `--platforms` isn't set, it defaults to `@platforms//host`. This
+auto-detects the host machine's OS and CPU so builds target the machine Bazel
+runs on. Build rules can [select](/docs/configurable-attributes) on these
+properties with the
 [@platforms/os](https://github.com/bazelbuild/platforms/blob/main/os/BUILD) and
 [@platforms/cpu](https://github.com/bazelbuild/platforms/blob/main/cpu/BUILD)
 constraints.
 
 ## Generally useful constraints and platforms {#useful-constraints-platforms}
 
-To keep the ecosystem consistent, Bazel team maintains a repository with
+To keep the ecosystem consistent, the Bazel team maintains a repository with
 constraint definitions for the most popular CPU architectures and operating
 systems. These are all defined in
 [https://github.com/bazelbuild/platforms](https://github.com/bazelbuild/platforms).
 
-Bazel ships with the following special platform definition:
-`@platforms//host` (aliased as `@bazel_tools//tools:host_platform`). This
-auto-detects the OS and CPU properties of the machine Bazel runs on.
+Bazel also includes a built-in platform, `@platforms//host` (aliased as
+`@bazel_tools//tools:host_platform`). This auto-detects the OS and CPU of the
+machine Bazel runs on.
 
 ## Defining constraints {#constraints}
 
-Constraints are modeled with the [`constraint_setting`][constraint_setting] and
+You define constraints with the [`constraint_setting`][constraint_setting] and
 [`constraint_value`][constraint_value] build rules.
 
 [constraint_setting]: /reference/be/platforms-and-toolchains#constraint_setting
@@ -106,8 +106,8 @@ constraint_value(
 )
 ```
 
-These can be referenced as labels when defining platforms or customizing build rules
-on them. If the above examples are defined in `cpus/BUILD`, you can reference
+You refer to constraints by label when defining platforms or configuring build
+rules. If the above examples are defined in `cpus/BUILD`, you can reference
 the `x86` constraint as `//cpus:x86`.
 
 If visibility allows, you can extend an existing `constraint_setting` by
@@ -128,21 +128,20 @@ platform(
 )
 ```
 
-This models a machine that must have both the `@platforms//os:linux` and `@platforms//cpu:x86`
-constraints.
+This describes a machine that has both the `@platforms//os:linux` and
+`@platforms//cpu:x86` constraints.
 
-Platforms may only have one `constraint_value` for a given `constraint_setting`.
-This means, for example, a platform can't have two CPUs unless you create another
-`constraint_setting` type to model the second value.
+A platform can only have one `constraint_value` per `constraint_setting`. For
+example, a platform can't have two CPUs unless you define a second
+`constraint_setting` for the extra CPU.
 
 ## Skipping incompatible targets {#skipping-incompatible-targets}
 
-When building for a specific target platform it is often desirable to skip
-targets that will never work on that platform. For example, your Windows device
-driver is likely going to generate lots of compiler errors when building on a
-Linux machine with `//...`. Use the
+When building for a specific platform, you'll often want to skip targets that
+can't run on it. For example, a Windows device driver will likely fail with
+compiler errors when building `//...` on Linux. Use the
 [`target_compatible_with`](/reference/be/common-definitions#common.target_compatible_with)
-attribute to tell Bazel what target platform constraints your code has.
+attribute to tell Bazel which platform constraints your code requires.
 
 The simplest use of this attribute restricts a target to a single platform.
 The target won't be built for any platform that doesn't satisfy all of the
@@ -160,16 +159,15 @@ cc_library(
 )
 ```
 
-`:win_driver_lib` is *only* compatible for building with 64-bit Windows and
-incompatible with all else. Incompatibility is transitive. Any targets
-that transitively depend on an incompatible target are themselves considered
-incompatible.
+`:win_driver_lib` only builds on 64-bit Windows and is incompatible with
+everything else. Incompatibility is transitive: any target that depends
+(directly or indirectly) on an incompatible target is also incompatible.
 
 ### When are targets skipped? {#when-targets-skipped}
 
-Targets are skipped when they are considered incompatible and included in the
-build as part of a target pattern expansion. For example, the following two
-invocations skip any incompatible targets found in a target pattern expansion.
+Incompatible targets are skipped when they're pulled into a build via a wildcard
+pattern (like `...` or `:all`). For example, both of these commands skip
+incompatible targets:
 
 ```console
 $ bazel build --platforms=//:myplatform //...
@@ -180,14 +178,14 @@ $ bazel build --platforms=//:myplatform //:all
 ```
 
 Incompatible tests in a [`test_suite`](/reference/be/general#test_suite) are
-similarly skipped if the `test_suite` is specified on the command line with
-[`--expand_test_suites`](/reference/command-line-reference#flag--expand_test_suites).
-In other words, `test_suite` targets on the command line behave like `:all` and
-`...`. Using `--noexpand_test_suites` prevents expansion and causes
-`test_suite` targets with incompatible tests to also be incompatible.
+also skipped when you pass the `test_suite` on the command line with
+[`--expand_test_suites`](/reference/command-line-reference#flag--expand_test_suites)
+-- it expands just like `:all` and `...`. Passing `--noexpand_test_suites`
+disables expansion, making a `test_suite` incompatible if any of its tests are
+incompatible.
 
-Explicitly specifying an incompatible target on the command line results in an
-error message and a failed build.
+Naming an incompatible target directly on the command line fails the build with
+an error:
 
 ```console
 $ bazel build --platforms=//:myplatform //:target_incompatible_with_myplatform
@@ -197,22 +195,21 @@ ERROR: Target //:target_incompatible_with_myplatform is incompatible and cannot 
 FAILED: Build did NOT complete successfully
 ```
 
-Incompatible explicit targets are silently skipped if
-`--skip_incompatible_explicit_targets` is enabled.
+To silently skip explicitly requested incompatible targets instead, pass
+`--skip_incompatible_explicit_targets`.
 
 ### More expressive constraints {#expressive-constraints}
 
-For more flexibility in expressing constraints, use the
-`@platforms//:incompatible`
+For more flexible constraints, use `@platforms//:incompatible` -- a
 [`constraint_value`](/reference/be/platforms-and-toolchains#constraint_value)
-that no platform satisfies.
+that no platform matches.
 
-Use [`select()`](/reference/be/functions#select) in combination with
-`@platforms//:incompatible` to express more complicated restrictions. For
-example, use it to implement basic OR logic. The following marks a library
-compatible with macOS and Linux, but no other platforms.
+Combine [`select()`](/reference/be/functions#select) with
+`@platforms//:incompatible` for more complex rules, such as OR logic. The
+following marks a library compatible with macOS and Linux, but no other
+platforms.
 
-Note: An empty constraints list is equivalent to "compatible with everything".
+Note: An empty constraints list means "compatible with everything".
 
 ```python
 cc_library(
@@ -226,20 +223,20 @@ cc_library(
 )
 ```
 
-The above can be interpreted as follows:
+Here's how that works:
 
 1. When targeting macOS, the target has no constraints.
 2. When targeting Linux, the target has no constraints.
 3. Otherwise, the target has the `@platforms//:incompatible` constraint. Because
-   `@platforms//:incompatible` is not part of any platform, the target is
-   deemed incompatible.
+   `@platforms//:incompatible` isn't part of any platform, the target is treated
+   as incompatible.
 
 To make your constraints more readable, use
 [skylib](https://github.com/bazelbuild/bazel-skylib)'s
 [`selects.with_or()`](https://github.com/bazelbuild/bazel-skylib/blob/main/docs/selects_doc.md#selectswith_or).
 
-You can express inverse compatibility in a similar way. The following example
-describes a library that is compatible with everything _except_ for ARM.
+You can also exclude specific platforms the same way. This example is compatible
+with everything _except_ ARM:
 
 ```python
 cc_library(
@@ -254,14 +251,11 @@ cc_library(
 
 ### Detecting incompatible targets using `bazel cquery` {#cquery-incompatible-target-detection}
 
-You can use the
+You can check for
 [`IncompatiblePlatformProvider`](/rules/lib/providers/IncompatiblePlatformProvider)
-in `bazel cquery`'s [Starlark output format](/query/cquery#output-format-definition) to distinguish
-incompatible targets from compatible ones.
-
-This can be used to filter out incompatible targets. The example below will
-only print the labels for targets that are compatible. Incompatible targets are
-not printed.
+in `bazel cquery`'s [Starlark output format](/query/cquery#output-format-definition)
+to tell compatible and incompatible targets apart. For example, this query
+prints only compatible target labels:
 
 ```console
 $ cat example.cquery
