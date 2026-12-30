@@ -21,6 +21,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.annotations.FormatMethod;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -275,6 +276,7 @@ public final class Resolver extends NodeVisitor {
     private final ImmutableList<Binding> freevars;
     private final ImmutableList<String> globals; // TODO(adonovan): move to Program.
     private final boolean mutationFreeAtTopLevel;
+    private final boolean dependsOnEnclosingCall;
 
     private Function(
         String name,
@@ -290,7 +292,8 @@ public final class Resolver extends NodeVisitor {
         List<Binding> locals,
         List<Binding> freevars,
         ImmutableList<String> globals,
-        boolean mutationFreeAtTopLevel) {
+        boolean mutationFreeAtTopLevel,
+        boolean dependsOnEnclosingCall) {
       this.name = name;
       this.location = loc;
       this.functionId = functionId;
@@ -313,6 +316,7 @@ public final class Resolver extends NodeVisitor {
       this.freevars = ImmutableList.copyOf(freevars);
       this.globals = globals;
       this.mutationFreeAtTopLevel = mutationFreeAtTopLevel;
+      this.dependsOnEnclosingCall = dependsOnEnclosingCall;
 
       // Create an index of the locals that are cells.
       int ncells = 0;
@@ -413,6 +417,15 @@ public final class Resolver extends NodeVisitor {
      */
     public ImmutableList<Binding> getFreeVars() {
       return freevars;
+    }
+
+    /**
+     * Returns whether closures created from this function hold values from the call of an enclosing
+     * function, either as free variables or as default parameter values. Values bound at the top
+     * level of the file, such as load bindings, don't count.
+     */
+    public boolean dependsOnEnclosingCall() {
+      return dependsOnEnclosingCall;
     }
 
     /** Returns the location of the function's identifier. */
@@ -599,6 +612,10 @@ public final class Resolver extends NodeVisitor {
       this.frame = frame;
       this.freevars = freevars;
     }
+
+    boolean belongsToFunction() {
+      return freevars != null;
+    }
   }
 
   private final List<SyntaxError> errors;
@@ -624,6 +641,8 @@ public final class Resolver extends NodeVisitor {
   private int nextFunctionId = 0;
   private int nextCastId = 0;
   private int functionDepth = 0;
+  // Slot IDs of the bindings in function frames, whose values come from a call of the function.
+  private final BitSet functionSlotIds = new BitSet();
 
   /**
    * A heuristic indicating whether the program being resolved contains any top-level expressions
@@ -1234,6 +1253,12 @@ public final class Resolver extends NodeVisitor {
     visitAll(body);
     functionDepth--;
     popLocalBlock();
+    // Default values are evaluated in the enclosing environment. A free variable shares the slot ID
+    // of the binding it ultimately captures.
+    boolean dependsOnEnclosingCall =
+        locals.belongsToFunction()
+            && (seenOptional
+                || freevars.stream().anyMatch(fv -> functionSlotIds.get(fv.getSlotId())));
 
     if (cachedGlobals == null) {
       cachedGlobals = ImmutableList.copyOf(globals);
@@ -1253,7 +1278,8 @@ public final class Resolver extends NodeVisitor {
         frame,
         freevars,
         cachedGlobals,
-        /* mutationFreeAtTopLevel= */ false);
+        /* mutationFreeAtTopLevel= */ false,
+        dependsOnEnclosingCall);
   }
 
   private void bindParam(ImmutableList.Builder<Parameter> params, Parameter param) {
@@ -1320,6 +1346,9 @@ public final class Resolver extends NodeVisitor {
         }
         locals.bindings.put(name, bind);
         locals.frame.add(bind);
+        if (locals.belongsToFunction()) {
+          functionSlotIds.set(bind.getSlotId());
+        }
       }
 
       if (isLoad) {
@@ -1458,7 +1487,8 @@ public final class Resolver extends NodeVisitor {
             frame,
             /* freevars= */ ImmutableList.of(),
             ImmutableList.copyOf(r.globals),
-            !r.sawPossibleMutationAtTopLevel));
+            !r.sawPossibleMutationAtTopLevel,
+            /* dependsOnEnclosingCall= */ false));
   }
 
   /**
@@ -1500,7 +1530,8 @@ public final class Resolver extends NodeVisitor {
         frame,
         /* freevars= */ ImmutableList.of(),
         ImmutableList.copyOf(r.globals),
-        !r.sawPossibleMutationAtTopLevel);
+        !r.sawPossibleMutationAtTopLevel,
+        /* dependsOnEnclosingCall= */ false);
   }
 
   private void pushLocalBlock(

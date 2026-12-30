@@ -179,4 +179,32 @@ public final class SymbolGenerator<T> {
       return true;
     }
   }
+
+  /**
+   * An identifier for a function that is fully determined by its definition.
+   *
+   * <p>The symbol refers to the evaluation of the file containing the definition, even if the
+   * function was created by a later call into that file.
+   */
+  @AutoValue
+  abstract static class DefinitionSymbol<T> extends Symbol<T> {
+    static <T> DefinitionSymbol<T> create(Symbol<T> evaluation, int functionId) {
+      return new AutoValue_SymbolGenerator_DefinitionSymbol<>(evaluation, functionId);
+    }
+
+    /** The symbol of the function that holds the top-level statements of the file. */
+    abstract Symbol<T> getEvaluation();
+
+    abstract int getFunctionId();
+
+    @Override
+    public final T getOwner() {
+      return getEvaluation().getOwner();
+    }
+
+    @Override
+    public final boolean isGlobal() {
+      return false;
+    }
+  }
 }

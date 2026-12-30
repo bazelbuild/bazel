@@ -32,7 +32,12 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Module;
+import net.starlark.java.eval.Mutability;
+import net.starlark.java.eval.Sequence;
+import net.starlark.java.eval.Starlark;
+import net.starlark.java.eval.StarlarkFunction;
 import net.starlark.java.eval.StarlarkSemantics;
+import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.syntax.Types;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -106,6 +111,52 @@ public class ModuleCodecTest extends BuildViewTestCase {
             module);
 
     assertThat(deserialized).isSameInstanceAs(module);
+  }
+
+  @Test
+  public void testCanonicalInstancesOfDeserializedFunctions() throws Exception {
+    scratch.file("pkg/helpers.bzl", "csv = ','.join");
+    scratch.file(
+        "pkg/foo.bzl",
+        """
+        load(":helpers.bzl", "csv")
+        def make():
+            return lambda x: "csv" if x == csv else "plain"
+        values = [csv]
+        """);
+    scratch.file("pkg/BUILD", "load(':foo.bzl', 'make')");
+    assertThat(getPackage("pkg")).isNotNull();
+    var module =
+        ((BzlLoadValue) getDoneValue(keyForBuild(Label.parseCanonical("//pkg:foo.bzl"))))
+            .getModule();
+    var make = (StarlarkFunction) module.getGlobal("make");
+
+    var deserializedMake =
+        (StarlarkFunction)
+            RoundTripping.roundTripWithSkyframe(
+                new ObjectCodecs()
+                    .withCodecOverridesForTesting(
+                        ImmutableList.of(moduleCodec(), new BuiltinManagerCodec())),
+                FingerprintValueService.createForTesting(),
+                this::getDoneValue,
+                make);
+
+    assertThat(deserializedMake.getModule()).isSameInstanceAs(module);
+    try (var mu = Mutability.create("test")) {
+      var thread = StarlarkThread.createTransient(mu, StarlarkSemantics.DEFAULT);
+      var deserialized1 = (StarlarkFunction) Starlark.positionalOnlyCall(thread, deserializedMake);
+      var deserialized2 = (StarlarkFunction) Starlark.positionalOnlyCall(thread, deserializedMake);
+      var function = (StarlarkFunction) Starlark.positionalOnlyCall(thread, make);
+
+      assertThat(deserialized1).isNotSameInstanceAs(deserialized2);
+      assertThat(deserialized1.canonicalize()).isSameInstanceAs(deserialized2.canonicalize());
+      // The deserialized functions have their own copy of csv, which is only equal to itself.
+      var csv = Sequence.cast(module.getGlobal("values"), Object.class, "values").getFirst();
+      assertThat(Starlark.positionalOnlyCall(thread, deserialized1.canonicalize(), csv))
+          .isEqualTo("plain");
+      assertThat(Starlark.positionalOnlyCall(thread, function.canonicalize(), csv))
+          .isEqualTo("csv");
+    }
   }
 
   @Nullable

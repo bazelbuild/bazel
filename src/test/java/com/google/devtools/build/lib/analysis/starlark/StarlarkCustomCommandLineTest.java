@@ -1131,6 +1131,37 @@ public final class StarlarkCustomCommandLineTest {
   }
 
   @Test
+  public void vectorArg_capturingMapEach_inValuesUnlessGlobal(@TestParameter boolean global)
+      throws Exception {
+    var mapEach =
+        (StarlarkFunction)
+            execStarlark(
+                """
+                def make(suffix):
+                  def map_each(x):
+                    return x + suffix
+                  return map_each
+
+                map_each = make("_global")
+                %s
+                """
+                    .formatted(global ? "map_each" : "make('_local')"));
+
+    var commandLine =
+        (StarlarkCustomCommandLine)
+            builder
+                .add(vectorArg("val").setLocation(Location.BUILTIN).setMapEach(mapEach))
+                .build(/* flagPerLine= */ false, RepositoryMapping.EMPTY);
+
+    assertThat(commandLine.arguments()).containsExactly(global ? "val_global" : "val_local");
+    if (global) {
+      assertThat(commandLine.rawValuesAsList()).doesNotContain(mapEach);
+    } else {
+      assertThat(commandLine.rawValuesAsList()).contains(mapEach);
+    }
+  }
+
+  @Test
   public void supportsHeuristicPathMapping_stripsAllArgsWithOutputPaths() throws Exception {
     ActionsTestUtil.MockAction heuristicAction =
         new ActionsTestUtil.MockAction(
