@@ -248,7 +248,7 @@ the protoc compiler (as we prefer not to version generated files).
 The full install instructions to install a release version of bazel can be found
 at https://bazel.build/install/compile-source
 For a rationale, why the bootstrap process is organized in this way, see
-https://bazel.build/designs/2016/10/11/distribution-artifact.html
+https://github.com/bazelbuild/bazel/blob/1b4b3417bd05b6163824b7147e333f46686ca2be/site/designs/_posts/2016-10-11-distribution-artifact.md
 --------------------------------------------------------------------------------
 
 '
