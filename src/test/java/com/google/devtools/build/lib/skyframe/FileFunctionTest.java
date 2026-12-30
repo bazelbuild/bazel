@@ -40,6 +40,8 @@ import com.google.devtools.build.lib.bazel.repository.RepoDefinitionFunction;
 import com.google.devtools.build.lib.bazel.repository.RepoDefinitionValue;
 import com.google.devtools.build.lib.bazel.repository.RepoMetadataRequirements;
 import com.google.devtools.build.lib.bazel.repository.RepositoryFetchFunction;
+import com.google.devtools.build.lib.bazel.repository.RepositoryFunctionException;
+import com.google.devtools.build.lib.bazel.repository.RepositoryFunctionException.AlreadyReportedRepositoryAccessException;
 import com.google.devtools.build.lib.bazel.repository.RepositoryOptions;
 import com.google.devtools.build.lib.bazel.repository.cache.LocalRepoContentsCache;
 import com.google.devtools.build.lib.clock.BlazeClock;
@@ -82,6 +84,7 @@ import com.google.devtools.build.skyframe.MemoizingEvaluator;
 import com.google.devtools.build.skyframe.RecordingDifferencer;
 import com.google.devtools.build.skyframe.SequencedRecordingDifferencer;
 import com.google.devtools.build.skyframe.SkyFunction;
+import com.google.devtools.build.skyframe.SkyFunctionException.Transience;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
@@ -121,6 +124,7 @@ public class FileFunctionTest {
   private Path outputBase;
   private Root outputBaseRoot;
   @Nullable private Path repoContentsCachePath;
+  @Nullable private SkyFunction repositoryDirectoryFunction;
   private PathPackageLocator pkgLocator;
   private boolean fastDigest;
   private ManualClock manualClock;
@@ -196,11 +200,13 @@ public class FileFunctionTest {
                         BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY))
                 .put(
                     SkyFunctions.REPOSITORY_DIRECTORY,
-                    new RepositoryFetchFunction(
-                        ImmutableMap::of,
-                        ImmutableMap::of,
-                        directories,
-                        new LocalRepoContentsCache()))
+                    repositoryDirectoryFunction != null
+                        ? repositoryDirectoryFunction
+                        : new RepositoryFetchFunction(
+                            ImmutableMap::of,
+                            ImmutableMap::of,
+                            directories,
+                            new LocalRepoContentsCache()))
                 .put(
                     SkyFunctions.REPOSITORY_MAPPING,
                     new SkyFunction() {
@@ -447,6 +453,26 @@ public class FileFunctionTest {
             rootedPath("/output_base/external"),
             rootedPath("/output_base/external/a"),
             rootedPath("/output_base/external/a/b"));
+  }
+
+  @Test
+  public void testSymlinkIntoRepoThatFailedToFetch() throws Exception {
+    repositoryDirectoryFunction =
+        (skyKey, env) -> {
+          throw new RepositoryFunctionException(
+              new AlreadyReportedRepositoryAccessException(new IOException("boom")),
+              Transience.PERSISTENT);
+        };
+    directory("/output_base/external");
+    symlink("a", "/output_base/external/repo/file");
+
+    SkyKey key = skyKey("a");
+    EvaluationResult<FileValue> result =
+        makeEvaluator().evaluate(ImmutableList.of(key), EVALUATION_OPTIONS);
+
+    Exception e = result.getError().getException();
+    assertThat(e).isInstanceOf(IOException.class);
+    assertThat(e).hasMessageThat().isEqualTo("failed to fetch repository '@@repo': boom");
   }
 
   @Test

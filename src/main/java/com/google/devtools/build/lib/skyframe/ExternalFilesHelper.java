@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
+import net.starlark.java.eval.EvalException;
 
 /** Common utilities for dealing with paths outside the package roots. */
 public class ExternalFilesHelper {
@@ -364,10 +365,23 @@ public class ExternalFilesHelper {
    * through symlinks. So the upwards transitive closure of external files is small.
    */
   private void addExternalFilesDependencies(RootedPath rootedPath, Environment env)
-      throws InterruptedException {
+      throws IOException, InterruptedException {
     var repositoryName = getExternalRepoName(rootedPath);
-    if (repositoryName != null) {
-      env.getValue(RepositoryDirectoryValue.key(repositoryName));
+    if (repositoryName == null) {
+      return;
+    }
+    // A failed fetch must surface as an IOException on the file: callers such as ArtifactFunction
+    // only know how to turn that into a proper error, while the repository's own exception would
+    // propagate up to the top-level key as an unexpected exception type.
+    try {
+      env.getValueOrThrow(
+          RepositoryDirectoryValue.key(repositoryName),
+          IOException.class,
+          EvalException.class,
+          AlreadyReportedException.class);
+    } catch (IOException | EvalException | AlreadyReportedException e) {
+      throw new IOException(
+          "failed to fetch repository '%s': %s".formatted(repositoryName, e.getMessage()), e);
     }
   }
 
