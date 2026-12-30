@@ -368,4 +368,16 @@ public class WorkerPoolTest {
     verify(factoryMock).destroyWorker(workerKey, worker1);
     verify(factoryMock).destroyWorker(workerKey, worker2);
   }
+
+  @Test
+  public void testReturn_exitedWorkerDoesNotShrinkPool() throws Exception {
+    WorkerKey workerKey = createWorkerKey(fileSystem, "mnem", false);
+    Worker worker = workerPool.borrowWorker(workerKey);
+    worker.getStatus().maybeUpdateStatus(Status.KILLED_UNKNOWN);
+
+    workerPool.returnWorker(workerKey, worker);
+
+    assertThat(workerPool.getMaxTotalPerKey(workerKey)).isEqualTo(2);
+    assertThat(workerPool.getNumActive(workerKey)).isEqualTo(0);
+  }
 }
