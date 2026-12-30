@@ -13,9 +13,12 @@
 // limitations under the License.
 package com.google.devtools.build.lib.util.regex;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.devtools.build.lib.util.StringEncoding.internalToUnicode;
 import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInternal;
+import static java.util.Arrays.stream;
 
+import com.google.common.collect.ImmutableList;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -33,6 +36,12 @@ public final class RegexUtil {
   private static final Pattern EXTRACT_SUFFIX_MATCH =
       Pattern.compile("(?:\\^|\\\\A)*\\.\\*(?<suffix>[^?+].*)?");
 
+  // If a regex matches this pattern, every "|" in it separates two alternatives of the whole regex:
+  // it has no groups or character classes, and "\" only appears as "\.", which rules out an escaped
+  // or quoted "|".
+  private static final Pattern ONLY_TOP_LEVEL_ALTERNATIONS =
+      Pattern.compile("(?:[^\\[(\\\\]|\\\\\\.)*+");
+
   // Matches inline flags that may enable comments mode, in which "#" starts a comment that extends
   // to the end of the line and would thus swallow a "\\z" appended to the pattern.
   private static final Pattern MAY_ENABLE_COMMENTS = Pattern.compile("\\(\\?[a-zA-Z-]*x");
@@ -45,6 +54,22 @@ public final class RegexUtil {
    */
   public static Predicate<String> asOptimizedMatchingPredicate(Pattern regexPattern) {
     String pattern = regexPattern.pattern();
+    // Optimize the alternatives individually. The string as a whole has to match, so it matches the
+    // regex if and only if it matches one of them.
+    if (pattern.contains("|") && ONLY_TOP_LEVEL_ALTERNATIONS.matcher(pattern).matches()) {
+      ImmutableList<Predicate<String>> alternatives =
+          stream(pattern.split("\\|", /* limit= */ -1))
+              .map(a -> asOptimizedMatchingPredicate(Pattern.compile(a, regexPattern.flags())))
+              .collect(toImmutableList());
+      return s -> {
+        for (var alternative : alternatives) {
+          if (alternative.test(s)) {
+            return true;
+          }
+        }
+        return false;
+      };
+    }
     if (pattern.contains("|") || pattern.contains("\\Q")) {
       // Alternations make it so that appending "$" may not force a match to the end. While we could
       // wrap the pattern in "(?:" + pattern + ")$", that would no longer be amenable to the regex

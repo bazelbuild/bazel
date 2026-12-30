@@ -43,6 +43,7 @@ public class RegexUtilBenchmark {
   @Param({
     ".*/coverage\\.dat",
     ".*/my_action.outputs/.*",
+    ".*/my_action.outputs/.*|.*\\.dat",
     ".*/testlogs/.*/test\\.xml",
     ".*/testlogs/.*/attempt_[0-9]+\\.xml"
   })
