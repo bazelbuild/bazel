@@ -35,6 +35,26 @@ BEP contains an event like the following:
 }
 ```
 
+If a target refers to a target that doesn't exist, although its package loads,
+the event has the label of the missing target. There is one event for each such
+label, even if several targets refer to it. Without `--keep_going`, Bazel stops
+early and reports at least the first label. Queries can also report labels that
+aren't in their result, for example with `--notool_deps`:
+
+```json
+{
+  "id": {
+    "unconfiguredLabel": {
+      "label": "//foo/bar:missing"
+    }
+  },
+  "aborted": {
+    "reason": "LOADING_FAILURE",
+    "description": "no such target '//foo/bar:missing': ..."
+  }
+}
+```
+
 ## ActionExecuted {#actionexecuted}
 
 Provides details about the execution of a specific

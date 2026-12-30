@@ -23,6 +23,7 @@ import com.google.devtools.build.lib.packages.NoSuchTargetException;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException;
+import com.google.devtools.build.lib.skyframe.MissingTargetEvent;
 import com.google.devtools.build.lib.skyframe.PackageValue;
 import com.google.devtools.build.lib.skyframe.RepositoryMappingValue;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
@@ -71,6 +72,7 @@ public final class PlatformFunction implements SkyFunction {
       }
       target = pkgValue.getPackage().getTarget(platformLabel.getName());
     } catch (NoSuchPackageException | NoSuchTargetException e) {
+      MissingTargetEvent.maybePost(env.getListener(), e);
       throw new PlatformFunctionException(new InvalidPlatformException(e));
     }
 
@@ -89,6 +91,7 @@ public final class PlatformFunction implements SkyFunction {
       }
       configuredTarget = configuredTargetValue.getConfiguredTarget();
     } catch (ConfiguredValueCreationException e) {
+      MissingTargetEvent.maybePost(env.getListener(), e);
       throw new PlatformFunctionException(new InvalidPlatformException(platformLabel, e));
     }
 
