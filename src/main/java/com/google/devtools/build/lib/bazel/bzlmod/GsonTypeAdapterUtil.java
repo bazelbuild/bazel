@@ -337,13 +337,18 @@ public final class GsonTypeAdapterUtil {
             @Override
             public void write(JsonWriter jsonWriter, RepoRecordedInput.WithValue value)
                 throws IOException {
-              jsonWriter.value(internalToUnicode(value.toString()));
+              jsonWriter.value(
+                  internalToUnicode(
+                      value.input().equals(PARSE_FAILURE) ? value.value() : value.toString()));
             }
 
             @Override
             public RepoRecordedInput.WithValue read(JsonReader jsonReader) throws IOException {
-              return RepoRecordedInput.WithValue.parse(unicodeToInternal(jsonReader.nextString()))
-                  .orElseGet(() -> new RepoRecordedInput.WithValue(PARSE_FAILURE, ""));
+              String entry = unicodeToInternal(jsonReader.nextString());
+              // PARSE_FAILURE can't be serialized, but the entry is written again if its extension
+              // isn't evaluated. Keep its text as the value, which isn't used otherwise.
+              return RepoRecordedInput.WithValue.parse(entry)
+                  .orElseGet(() -> new RepoRecordedInput.WithValue(PARSE_FAILURE, entry));
             }
           };
 
