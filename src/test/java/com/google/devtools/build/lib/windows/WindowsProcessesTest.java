@@ -29,6 +29,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -263,6 +265,56 @@ public class WindowsProcessesTest {
 
     assertThat(readStdout(buf, 0, 3)).isEqualTo(3);
     assertThat(new String(buf, UTF_8)).isEqualTo("oob");
+  }
+
+  @Test
+  public void testErrorOfWriteIsKeptWhileOtherThreadWaits() throws Exception {
+    process = WindowsProcesses.createProcess(mockBinary, mockArgs("X42"), null, null, null, null);
+    byte[] buf = new byte[1];
+    assertThat(WindowsProcesses.writeStdin(process, buf, -1, 1)).isEqualTo(-1);
+
+    try (ExecutorService otherThread = Executors.newSingleThreadExecutor()) {
+      otherThread
+          .submit(
+              () -> {
+                assertThat(WindowsProcesses.waitFor(process, -1)).isEqualTo(0);
+                assertNoProcessError();
+                return null;
+              })
+          .get();
+    }
+
+    assertThat(WindowsProcesses.processGetLastError(process)).contains("Array index out of bounds");
+  }
+
+  @Test
+  public void testErrorOfReadIsKeptWhileOtherThreadAsksForAvailableBytes() throws Exception {
+    process = WindowsProcesses.createProcess(mockBinary, mockArgs("X42"), null, null, null, null);
+    long stdout = WindowsProcesses.getStdout(process);
+    assertThat(readStdout(new byte[1], -1, 1)).isEqualTo(-1);
+
+    try (ExecutorService otherThread = Executors.newSingleThreadExecutor()) {
+      otherThread
+          .submit(
+              () -> {
+                assertThat(WindowsProcesses.streamBytesAvailable(stdout)).isEqualTo(0);
+                assertNoStreamError(stdout);
+                return null;
+              })
+          .get();
+    }
+
+    assertThat(WindowsProcesses.streamGetLastError(stdout)).contains("Array index out of bounds");
+  }
+
+  @Test
+  public void testGetExitCodeClearsErrorOfEarlierCall() throws Exception {
+    process = WindowsProcesses.createProcess(mockBinary, mockArgs("X42"), null, null, null, null);
+    assertThat(WindowsProcesses.waitFor(process, -1)).isEqualTo(0);
+    assertThat(WindowsProcesses.writeStdin(process, new byte[1], -1, 1)).isEqualTo(-1);
+
+    assertThat(WindowsProcesses.getExitCode(process)).isEqualTo(42);
+    assertNoProcessError();
   }
 
   @Test
