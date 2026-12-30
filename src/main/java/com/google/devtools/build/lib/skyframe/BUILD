@@ -1469,8 +1469,10 @@ java_library(
 java_library(
     name = "local_diff_awareness",
     srcs = [
+        "GitFsmonitor.java",
         "LocalDiffAwareness.java",
         "MacOSXFsEventsDiffAwareness.java",
+        "ParallelWatchRegistrar.java",
         "WatchServiceDiffAwareness.java",
     ],
     deps = [
