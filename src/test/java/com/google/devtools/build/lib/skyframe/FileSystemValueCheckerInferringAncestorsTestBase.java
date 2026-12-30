@@ -36,7 +36,9 @@ import com.google.devtools.build.skyframe.InMemoryGraph;
 import com.google.errorprone.annotations.ForOverride;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import javax.annotation.Nullable;
 import org.junit.After;
 import org.junit.Before;
@@ -48,6 +50,7 @@ public class FileSystemValueCheckerInferringAncestorsTestBase {
   protected Root root;
   protected InMemoryGraph inMemoryGraph;
   protected Exception throwOnStat;
+  protected final Map<String, IOException> throwOnStatOfPath = new HashMap<>();
 
   private Root untrackedRoot;
 
@@ -69,7 +72,12 @@ public class FileSystemValueCheckerInferringAncestorsTestBase {
               throwIfUnchecked(toThrow);
               throw new AssertionError("Unexpected exception type", toThrow);
             }
-            statedPaths.add(path.relativeTo(srcRoot).toString());
+            String relativePath = path.relativeTo(srcRoot).toString();
+            IOException e = throwOnStatOfPath.remove(relativePath);
+            if (e != null) {
+              throw e;
+            }
+            statedPaths.add(relativePath);
             return super.statIfFound(path, followSymlinks);
           }
         };
@@ -86,6 +94,7 @@ public class FileSystemValueCheckerInferringAncestorsTestBase {
   @After
   public void checkExceptionThrown() {
     assertThat(throwOnStat).isNull();
+    assertThat(throwOnStatOfPath).isEmpty();
     syscallCache.clear();
   }
 
