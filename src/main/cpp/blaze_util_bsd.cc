@@ -34,11 +34,15 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/param.h>
+#include <sys/proc.h>
 #include <sys/queue.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#if defined(__FreeBSD__)
+# include <sys/user.h>  // for struct kinfo_proc
+#endif
 #include <unistd.h>
 #if defined(HAVE_PROCSTAT)
 # include <libprocstat.h>  // must be included after <sys/...> headers
@@ -248,7 +252,44 @@ bool VerifyServerProcess(int pid, const blaze_util::Path &output_base) {
   // TODO(lberki): This only checks for the process's existence, not whether
   // its start time matches. Therefore this might accidentally kill an
   // unrelated process if the server died and the PID got reused.
-  return killpg(pid, 0) == 0;
+  //
+  // The server leads its own process group, but the group can outlive it: a
+  // child of the server, or a process that such a child left behind, stays in
+  // the group. So ask for the process, not for the group.
+  if (kill(pid, 0) != 0) {
+    return false;
+  }
+
+  // kill() also succeeds for a zombie. That is a server that has exited, but
+  // that its parent hasn't waited for, which can happen with exec-server.
+  struct kinfo_proc info;
+  size_t size = sizeof(info);
+#if defined(__OpenBSD__)
+  int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid, sizeof(info), 1};
+#else
+  int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+#endif
+  if (sysctl(mib, sizeof(mib) / sizeof(mib[0]), &info, &size, nullptr, 0) !=
+      0) {
+    // FreeBSD reports ESRCH if the process is gone by now.
+    return errno != ESRCH;
+  }
+  if (size == 0) {
+    return false;
+  }
+#if defined(__OpenBSD__)
+  return (info.p_psflags & PS_ZOMBIE) == 0;
+#else
+  return info.ki_stat != SZOMB;
+#endif
+}
+
+void KillProcessesLeftByServer(int pid) {
+  // These are normally processes that the server left behind. But if the PID got
+  // reused for the leader of another process group, and that leader has exited
+  // too, this kills what is left of that unrelated group. That needs the group
+  // of the server to be gone, for example because of a reboot.
+  killpg(pid, SIGKILL);
 }
 
 std::string ParseProcStatDiagnosis(absl::string_view /*statline*/,

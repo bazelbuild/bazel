@@ -252,7 +252,32 @@ bool VerifyServerProcess(int pid, const blaze_util::Path &output_base) {
   // TODO(lberki): This only checks for the process's existence, not whether
   // its start time matches. Therefore this might accidentally kill an
   // unrelated process if the server died and the PID got reused.
-  return killpg(pid, 0) == 0;
+  //
+  // The server leads its own process group, but the group can outlive it: a
+  // child of the server, or a process that such a child left behind, stays in
+  // the group. So ask for the process, not for the group.
+  if (kill(pid, 0) != 0) {
+    return false;
+  }
+
+  // kill() also succeeds for a zombie. That is a server that has exited, but
+  // that its parent hasn't waited for, which can happen with exec-server.
+  struct kinfo_proc info;
+  size_t size = sizeof(info);
+  int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+  if (sysctl(mib, 4, &info, &size, nullptr, 0) != 0) {
+    return true;
+  }
+  // The size is 0 if the process is gone by now.
+  return size > 0 && info.kp_proc.p_stat != SZOMB;
+}
+
+void KillProcessesLeftByServer(int pid) {
+  // These are normally processes that the server left behind. But if the PID got
+  // reused for the leader of another process group, and that leader has exited
+  // too, this kills what is left of that unrelated group. That needs the group
+  // of the server to be gone, for example because of a reboot.
+  killpg(pid, SIGKILL);
 }
 
 std::string ParseProcStatDiagnosis(absl::string_view /*statline*/,

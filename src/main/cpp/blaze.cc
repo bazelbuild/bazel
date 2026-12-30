@@ -519,6 +519,8 @@ static void EnsurePreviousServerProcessTerminated(
         logging_info->SetRestartReasonIfNotSet(SERVER_VANISHED);
       }
     } else {
+      // The server crashed: it deletes the PID file when it exits normally.
+      KillProcessesLeftByServer(server_pid);
       logging_info->SetRestartReasonIfNotSet(PID_FILE_BUT_NO_SERVER);
     }
   }

@@ -684,11 +684,14 @@ void RunServerMode(const string& install_md5,
   BAZEL_LOG(INFO) << "Running in server mode.";
 
   int server_pid = GetServerPid(server_dir);
-  if (server_pid > 0 &&
-      VerifyServerProcess(server_pid, startup_options.output_base)) {
-    BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
-        << "exec-server failed, please shut down existing server pid="
-        << server_pid << " and retry.";
+  if (server_pid > 0) {
+    if (VerifyServerProcess(server_pid, startup_options.output_base)) {
+      BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
+          << "exec-server failed, please shut down existing server pid="
+          << server_pid << " and retry.";
+    }
+    // The server crashed: it deletes the PID file when it exits normally.
+    KillProcessesLeftByServer(server_pid);
   }
 
   if (NeedsNewInstallationSymlink(startup_options)) {

@@ -914,6 +914,9 @@ bool VerifyServerProcess(int pid, const blaze_util::Path& output_base) {
   return !file_present || recorded_start_time == absl::StrCat(start_time);
 }
 
+// Not supported.
+void KillProcessesLeftByServer(int /*pid*/) {}
+
 std::string ParseProcStatDiagnosis(absl::string_view /*statline*/,
                                    int /*pid*/) {
   return "";

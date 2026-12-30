@@ -16,6 +16,7 @@
 #include <sys/resource.h>
 #include <sys/wait.h>
 
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -27,6 +28,7 @@
 
 #include "src/main/cpp/blaze_util.h"
 #include "src/main/cpp/blaze_util_platform.h"
+#include "src/main/cpp/util/path_platform.h"
 #include "googletest/include/gtest/gtest.h"
 
 namespace blaze {
@@ -207,6 +209,81 @@ TEST_F(UnlimitResourcesTest, Coredumps) {
     Die("UnlimitCoredumps did not increase the soft RLIMIT_CORE to the system "
         "limit\n");
   }
+}
+
+// A server can leave processes behind in its process group, for example a
+// daemon that a workspace status command started.
+TEST(VerifyServerProcessTest, IgnoresProcessesTheServerLeftBehind) {
+  int pid_pipe[2];
+  int exit_pipe[2];
+  ASSERT_EQ(0, pipe(pid_pipe));
+  ASSERT_EQ(0, pipe(exit_pipe));
+
+  const pid_t server = fork();
+  ASSERT_NE(-1, server);
+  if (server == 0) {
+    // Like the real server, lead an own process group.
+    setsid();
+    // Only the test keeps this end open, so that closing it is noticed.
+    close(exit_pipe[1]);
+    const pid_t child = fork();
+    if (child == 0) {
+      pause();
+      _exit(EXIT_SUCCESS);
+    }
+    if (write(pid_pipe[1], &child, sizeof child) != sizeof child) {
+      _exit(EXIT_FAILURE);
+    }
+    // Exit when the test closes its end of the pipe.
+    char c;
+    _exit(read(exit_pipe[0], &c, 1) == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
+  }
+
+  pid_t child;
+  ASSERT_EQ(sizeof child, read(pid_pipe[0], &child, sizeof child));
+  ASSERT_NE(-1, child);
+  const blaze_util::Path output_base(testing::TempDir());
+  EXPECT_TRUE(VerifyServerProcess(server, output_base));
+
+  close(exit_pipe[1]);
+  int status;
+  ASSERT_EQ(server, waitpid(server, &status, 0));
+  EXPECT_TRUE(WIFEXITED(status));
+  EXPECT_EQ(EXIT_SUCCESS, WEXITSTATUS(status));
+  // The child is still there, and still in the group of the server.
+  EXPECT_EQ(server, getpgid(child));
+  EXPECT_FALSE(VerifyServerProcess(server, output_base));
+
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+  KillProcessesLeftByServer(server);
+#else
+  EXPECT_EQ(0, kill(child, SIGKILL));
+#endif
+  // Only the child still has the other end open, so this ends when it is dead.
+  close(pid_pipe[1]);
+  char c;
+  EXPECT_EQ(0, read(pid_pipe[0], &c, 1));
+  close(pid_pipe[0]);
+  close(exit_pipe[0]);
+}
+
+// The parent of a server that runs in the foreground may not wait for it.
+TEST(VerifyServerProcessTest, IgnoresZombie) {
+  const pid_t server = fork();
+  ASSERT_NE(-1, server);
+  if (server == 0) {
+    setsid();
+    _exit(EXIT_SUCCESS);
+  }
+
+  // Wait until the server has exited, but leave it as a zombie.
+  siginfo_t info;
+  ASSERT_EQ(0, waitid(P_PID, server, &info, WEXITED | WNOWAIT));
+  EXPECT_EQ(0, kill(server, 0));
+  EXPECT_FALSE(
+      VerifyServerProcess(server, blaze_util::Path(testing::TempDir())));
+
+  EXPECT_EQ(server, waitpid(server, nullptr, 0));
 }
 
 }  // namespace blaze
