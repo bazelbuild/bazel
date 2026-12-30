@@ -31,6 +31,7 @@ import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.BuildConfigurationEvent;
 import com.google.devtools.build.lib.actions.CommandLineLimits;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
+import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions.IncludeConfigFragmentsEnum;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
@@ -803,6 +804,17 @@ public class BuildConfigurationValue
   /** Returns true if this is an execution configuration. */
   public boolean isExecConfiguration() {
     return options.getIsExec();
+  }
+
+  @Override
+  @Nullable
+  public Label getPlatformInOutputDirectoryName() {
+    PlatformOptions platformOptions = buildOptions.get(PlatformOptions.class);
+    if (platformOptions == null || platformOptions.getPlatforms().size() > 1) {
+      return null;
+    }
+    Label platform = platformOptions.computeTargetPlatform();
+    return options.usePlatformInOutputDir(platform) ? platform : null;
   }
 
   @Override
