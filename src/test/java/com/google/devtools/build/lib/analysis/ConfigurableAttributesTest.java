@@ -151,6 +151,14 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
           attr("one_two", Type.STRING)
               .allowedValues(new Attribute.AllowedValueSet("one", "two")));
 
+  private static final MockRule RULE_WITH_ALLOWED_VALUES_AND_DEFAULT =
+      () ->
+          MockRule.define(
+              "rule_with_allowed_values_and_default",
+              attr("one_two", Type.STRING)
+                  .allowedValues(new Attribute.AllowedValueSet("one", "two"))
+                  .value("two"));
+
   private static final MockRule RULE_WITH_LABEL_DEFAULT =
       () ->
           MockRule.define(
@@ -184,6 +192,7 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
             .addRuleDefinition(RULE_WITH_COMPUTED_DEFAULT)
             .addRuleDefinition(RULE_WITH_BOOLEAN_ATTR)
             .addRuleDefinition(RULE_WITH_ALLOWED_VALUES)
+            .addRuleDefinition(RULE_WITH_ALLOWED_VALUES_AND_DEFAULT)
             .addRuleDefinition(RULE_WITH_LABEL_DEFAULT)
             .addRuleDefinition(RULE_WITH_NO_PLATFORM)
             .addRuleDefinition(RULE_WITH_STRING_LIST_DICT_ATTR);
@@ -1478,6 +1487,80 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
     assertContainsEvent(
         "invalid value in 'one_two' attribute: "
         + "has to be one of 'one' or 'two' instead of 'ono'");
+  }
+
+  @Test
+  public void selectNoneBranchSkipsAllowedValuesCheck() throws Exception {
+    writeConfigRules();
+    scratch.file(
+        "foo/BUILD",
+        """
+        rule_with_allowed_values(
+            name = 'rule',
+            one_two = select({
+                '//conditions:a': 'one',
+                '//conditions:default': None,
+            }))
+        """);
+    assertThat(getConfiguredTarget("//foo:rule")).isNotNull();
+    assertNoEvents();
+  }
+
+  @Test
+  public void unconditionalSelectNoneSkipsAllowedValuesCheck() throws Exception {
+    scratch.file(
+        "foo/BUILD",
+        """
+        rule_with_allowed_values(
+            name = 'rule',
+            one_two = select({
+                '//conditions:default': None,
+            }))
+        """);
+    for (boolean simplify : new boolean[] {true, false}) {
+      setBuildLanguageOptions(
+          "--incompatible_simplify_unconditional_selects_in_rule_attrs=" + simplify);
+      assertThat(getConfiguredTarget("//foo:rule")).isNotNull();
+      assertNoEvents();
+    }
+  }
+
+  @Test
+  public void selectNoneWithAllowedValuesResolvesToRuleDefault() throws Exception {
+    writeConfigRules();
+    scratch.file(
+        "foo/BUILD",
+        """
+        rule_with_allowed_values_and_default(
+            name = 'rule',
+            one_two = select({
+                '//conditions:a': 'one',
+                '//conditions:default': None,
+            }))
+        """);
+    AttributeMap attributes =
+        getMapperFromConfiguredTargetAndTarget(getConfiguredTargetAndData("//foo:rule"));
+    assertThat(attributes.get("one_two", Type.STRING)).isEqualTo("two");
+  }
+
+  @Test
+  public void selectConcatenationWithNoneBranchChecksExplicitValues() throws Exception {
+    writeConfigRules();
+    scratch.file(
+        "foo/BUILD",
+        """
+        rule_with_allowed_values(
+            name = 'rule',
+            one_two = 'on' + select({
+                '//conditions:a': 'e',
+                '//conditions:default': None,
+            }))
+        """);
+    reporter.removeHandler(failFastHandler); // Expect errors.
+    getConfiguredTarget("//foo:rule");
+    assertContainsEvent(
+        "invalid value in 'one_two' attribute: has to be one of 'one' or 'two' instead of 'on'");
+    assertDoesNotContainEvent("instead of 'one'");
   }
 
   @Test
