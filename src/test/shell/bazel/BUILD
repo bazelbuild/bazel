@@ -1588,6 +1588,23 @@ sh_test(
 )
 
 sh_test(
+    name = "server_aot_cache_test",
+    size = "large",
+    srcs = ["server_aot_cache_test.sh"],
+    data = [
+        "//src:bazel-bin_jdk_minimal",
+        "//src/test/shell:bin/bazel_jdk_minimal",
+        "//src/test/shell/bazel:test-deps-wo-bazel",
+        "@bazel_tools//tools/bash/runfiles",
+    ],
+    tags = [
+        # The test reads the memory maps of the server in /proc.
+        "no_macos",
+        "no_windows",
+    ],
+)
+
+sh_test(
     name = "nojdk_startup_options_test",
     size = "medium",
     srcs = ["nojdk_startup_options_test.sh"],

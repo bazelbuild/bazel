@@ -507,6 +507,11 @@ bool SetMtimeToDistantFuture(const Path &path) {
   return SetMtime(path, kDistantFuture);
 }
 
+bool SetMtimeToFixedFuture(const Path &path) {
+  constexpr time_t k2100 = 4102444800;
+  return SetMtime(path, k2100);
+}
+
 // mkdir -p path. Returns true if the path was created or already exists and
 // could
 // be chmod-ed to exactly the given permissions. If final part of the path is a

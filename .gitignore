@@ -28,6 +28,8 @@ eclipse-*bin/
 /bazel-*
 # Ignore outputs generated during Bazel bootstrapping.
 /output/
+# An AOT cache for //src:server_aot_cache.
+/src/server.aot
 # Ignore jekyll build output.
 /production
 /.sass-cache

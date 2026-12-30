@@ -49,6 +49,12 @@ bool SetMtimeToNowIfPossible(const Path &path);
 // Returns true if the mtime was changed successfully.
 bool SetMtimeToDistantFuture(const Path &path);
 
+// Sets the mtime of file under `path` to 2100-01-01 00:00:00 UTC, so that it is
+// the same on every machine.
+// Returns true if the mtime was changed successfully. A filesystem that can't
+// store the time may store another one, so check IsUntampered() afterwards.
+bool SetMtimeToFixedFuture(const Path &path);
+
 #if defined(_WIN32) || defined(__CYGWIN__)
 // We cannot include <windows.h> because it #defines many symbols that conflict
 // with our function names, e.g. GetUserName, SendMessage.
