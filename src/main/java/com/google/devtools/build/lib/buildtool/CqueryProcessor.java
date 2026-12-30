@@ -17,6 +17,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.analysis.ConfiguredAspect;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
+import com.google.devtools.build.lib.cmdline.TargetParsingException;
 import com.google.devtools.build.lib.cmdline.TargetPattern;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
 import com.google.devtools.build.lib.query2.PostAnalysisQueryEnvironment.TopLevelConfigurations;
@@ -28,7 +29,10 @@ import com.google.devtools.build.lib.query2.engine.QueryEnvironment.QueryFunctio
 import com.google.devtools.build.lib.query2.engine.QueryExpression;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator;
+import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.skyframe.WalkableGraph;
+import java.util.ArrayList;
+import javax.annotation.Nullable;
 import net.starlark.java.eval.StarlarkSemantics;
 
 /** Performs {@code cquery} processing. */
@@ -45,12 +49,30 @@ public final class CqueryProcessor extends PostAnalysisQueryProcessor<CqueryNode
   }
 
   @Override
+  protected boolean needsConfiguredTargetKeys(QueryExpression queryExpression) {
+    var patterns = new ArrayList<String>();
+    queryExpression.collectTargetPatterns(patterns);
+    for (String pattern : patterns) {
+      try {
+        if (ConfiguredTargetQueryEnvironment.usesConfigurationIndex(
+            mainRepoTargetParser.parse(pattern))) {
+          return true;
+        }
+      } catch (TargetParsingException e) {
+        // The query reports the error when it evaluates the pattern.
+      }
+    }
+    return false;
+  }
+
+  @Override
   protected ConfiguredTargetQueryEnvironment getQueryEnvironment(
       BuildRequest request,
       CommandEnvironment env,
       TopLevelConfigurations configurations,
       ImmutableMap<String, BuildConfigurationValue> transitiveConfigurations,
       ImmutableMap<AspectKeyCreator.AspectKey, ConfiguredAspect> topLevelAspects,
+      @Nullable ImmutableList<ConfiguredTargetKey> configuredTargetKeys,
       WalkableGraph walkableGraph) {
     ImmutableList<QueryFunction> extraFunctions =
         new ImmutableList.Builder<QueryFunction>()
@@ -58,9 +80,23 @@ public final class CqueryProcessor extends PostAnalysisQueryProcessor<CqueryNode
             .addAll(env.getRuntime().getQueryFunctions())
             .build();
     CqueryOptions cqueryOptions = request.getOptions(CqueryOptions.class);
+    var skyframeExecutor = env.getSkyframeExecutor();
+    // With an explicit universe, a query may only look up a few of its top-level targets.
+    boolean indexAllPatterns =
+        cqueryOptions.getOutputFormat().equals("label")
+            && cqueryOptions.getUniverseScope().isEmpty()
+            && transitiveConfigurations.size() >= 16
+            && (long) configurations.size() * transitiveConfigurations.size()
+                >= Math.max(
+                    65_536, skyframeExecutor.getEvaluator().getInMemoryGraph().valuesSize());
+    if (indexAllPatterns && configuredTargetKeys == null) {
+      // Repository-wide wildcards already collected their keys with the configurations.
+      // For other patterns, only scan again if it costs less than looking up every pair.
+      configuredTargetKeys = skyframeExecutor.getAnalysisGraphKeys(true).configuredTargetKeys();
+    }
     StarlarkSemantics starlarkSemantics =
-        env.getSkyframeExecutor()
-            .getEffectiveStarlarkSemantics(env.getOptions().getOptions(BuildLanguageOptions.class));
+        skyframeExecutor.getEffectiveStarlarkSemantics(
+            env.getOptions().getOptions(BuildLanguageOptions.class));
     return new ConfiguredTargetQueryEnvironment(
         request.getKeepGoing(),
         env.getReporter(),
@@ -71,6 +107,8 @@ public final class CqueryProcessor extends PostAnalysisQueryProcessor<CqueryNode
         mainRepoTargetParser,
         env.getPackageManager().getPackagePath(),
         () -> walkableGraph,
+        configuredTargetKeys,
+        indexAllPatterns,
         cqueryOptions,
         request.getTopLevelArtifactContext(),
         request

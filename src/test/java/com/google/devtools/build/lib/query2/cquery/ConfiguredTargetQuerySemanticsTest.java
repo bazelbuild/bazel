@@ -122,6 +122,80 @@ public class ConfiguredTargetQuerySemanticsTest extends ConfiguredTargetQueryTes
   }
 
   @Test
+  public void repositoryWildcard_matchesPackageWildcard() throws Exception {
+    writeFile(
+        "test/defs.bzl",
+        """
+        def _impl(ctx):
+            return []
+
+        int_setting = rule(implementation = _impl, build_setting = config.int(flag = True))
+
+        def _set_impl(settings, attr):
+            return {"//test:setting": 2}
+
+        def _increment_impl(settings, attr):
+            return {"//test:setting": settings["//test:setting"] + 1}
+
+        _set = transition(
+            implementation = _set_impl,
+            inputs = [],
+            outputs = ["//test:setting"],
+        )
+        _increment = transition(
+            implementation = _increment_impl,
+            inputs = ["//test:setting"],
+            outputs = ["//test:setting"],
+        )
+
+        plain = rule(implementation = _impl)
+        non_idempotent = rule(implementation = _impl, cfg = _increment)
+        consumer = rule(implementation = _impl, attrs = {"dep": attr.label(cfg = _set)})
+        """);
+    writeFile(
+        "test/BUILD",
+        """
+        load(":defs.bzl", "consumer", "int_setting", "non_idempotent", "plain")
+
+        int_setting(name = "setting", build_setting_default = 0)
+        plain(name = "plain")
+        alias(name = "alias", actual = ":plain")
+        non_idempotent(name = "non_idempotent")
+        consumer(name = "alias_consumer", dep = ":alias")
+        consumer(name = "transition_consumer", dep = ":non_idempotent")
+        exports_files(["source.txt"])
+        """);
+    // Keep //... to the packages above: the mock workspace has others that do not load here.
+    var ignored = new StringBuilder();
+    if (getHelper().getRootDirectory().getRelative(".bazelignore").exists()) {
+      ignored.append(getHelper().getScratch().readFile(".bazelignore"));
+    }
+    for (Path entry : getHelper().getRootDirectory().getDirectoryEntries()) {
+      if (entry.isDirectory() && !entry.getBaseName().equals("test")) {
+        ignored.append('\n').append(entry.getBaseName());
+      }
+    }
+    getHelper().getScratch().overwriteFile(".bazelignore", ignored.toString());
+    getHelper().setWholeTestUniverseScope("//...:*");
+
+    ImmutableList<String> packageWildcard = configuredLabels(eval("//test/...:*"));
+    ImmutableList<String> repositoryWildcard =
+        configuredLabels(eval("filter('^//test:', //...:*)"));
+
+    assertThat(repositoryWildcard).containsExactlyElementsIn(packageWildcard);
+    assertThat(repositoryWildcard.stream().filter(s -> s.startsWith("//test:alias "))).hasSize(2);
+    assertThat(repositoryWildcard.stream().filter(s -> s.startsWith("//test:non_idempotent ")))
+        .hasSize(2);
+    assertThat(repositoryWildcard).contains("//test:source.txt null");
+  }
+
+  private static ImmutableList<String> configuredLabels(Set<CqueryNode> nodes) {
+    return nodes.stream()
+        .map(node -> node.getOriginalLabel() + " " + node.getConfigurationKey())
+        .collect(toImmutableList());
+  }
+
+  @Test
   public void testLabelFunction_getsCorrectConfigurations() throws Exception {
     setUpLabelsFunctionTests();
 
@@ -841,7 +915,7 @@ public class ConfiguredTargetQuerySemanticsTest extends ConfiguredTargetQueryTes
     var result =
         eval("filter(//donut, deps(//donut:test_rule))").stream()
             .map(cf -> cf.getDescription(LabelPrinter.legacy()))
-            .collect(ImmutableList.toImmutableList());
+            .collect(toImmutableList());
     assertThat(result)
         .containsExactly(
             "//donut:test_rule",
@@ -947,7 +1021,7 @@ public class ConfiguredTargetQuerySemanticsTest extends ConfiguredTargetQueryTes
     var result =
         eval("filter(//donut, deps(//donut:test_rule))").stream()
             .map(cf -> cf.getDescription(LabelPrinter.legacy()))
-            .collect(ImmutableList.toImmutableList());
+            .collect(toImmutableList());
 
     assertThat(result)
         .containsExactly(
