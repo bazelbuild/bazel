@@ -14,11 +14,13 @@
 package com.google.devtools.build.lib.bazel.repository.cache;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.spy;
 
 import com.google.common.collect.Collections2;
+import com.google.devtools.build.lib.server.IdleTaskException;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.FileSystemLock;
 import com.google.devtools.build.lib.util.FileSystemLock.LockMode;
@@ -92,6 +94,76 @@ public final class LocalRepoContentsCacheTest {
     }
     assertThat(cachePath.getRelative(LocalRepoContentsCache.TRASH_PATH).getDirectoryEntries())
         .isEmpty();
+  }
+
+  @Test
+  public void gc_deletesTheTrashOfAnInterruptedGcFirst() throws Exception {
+    var fs =
+        new JavaIoFileSystem(DigestHashFunction.SHA256) {
+          @Override
+          public void renameTo(PathFragment sourcePath, PathFragment targetPath)
+              throws IOException {
+            super.renameTo(sourcePath, targetPath);
+            // As a new command does while garbage collection runs.
+            Thread.currentThread().interrupt();
+          }
+        };
+    Path cachePath = TestUtils.createUniqueTmpDir(fs);
+    Path trashDir = cachePath.getChild(LocalRepoContentsCache.TRASH_PATH);
+    var cache = new LocalRepoContentsCache();
+    cache.setPath(cachePath);
+    var gc = cache.createGcIdleTask(Duration.ofMillis(1), Duration.ZERO);
+    addOldRepo(cachePath.getChild("first"));
+    assertThrows(InterruptedException.class, gc::run);
+    assertThat(trashDir.getDirectoryEntries()).hasSize(1);
+    Path trashedByFirstGc = trashDir.getDirectoryEntries().iterator().next();
+
+    addOldRepo(cachePath.getChild("second"));
+    assertThrows(InterruptedException.class, gc::run);
+
+    assertThat(trashedByFirstGc.exists()).isFalse();
+  }
+
+  @Test
+  public void gc_goesOnPastTrashItCannotDelete() throws Exception {
+    var fs =
+        new JavaIoFileSystem(DigestHashFunction.SHA256) {
+          @Override
+          public void deleteTree(PathFragment path) throws IOException {
+            if (path.getBaseName().startsWith("undeletable")) {
+              throw new IOException("cannot delete " + path.getBaseName());
+            }
+            super.deleteTree(path);
+          }
+        };
+    Path cachePath = TestUtils.createUniqueTmpDir(fs);
+    Path trashDir = cachePath.getChild(LocalRepoContentsCache.TRASH_PATH);
+    for (String leftover : new String[] {"undeletable1", "deletable", "undeletable2"}) {
+      trashDir.getChild(leftover).createDirectoryAndParents();
+    }
+    Path entryDir = cachePath.getChild("entry");
+    addOldRepo(entryDir);
+    var cache = new LocalRepoContentsCache();
+    cache.setPath(cachePath);
+
+    var e =
+        assertThrows(
+            IdleTaskException.class,
+            () -> cache.createGcIdleTask(Duration.ofMillis(1), Duration.ZERO).run());
+
+    // The failures are reported, but both the other leftover and the old repo are gone.
+    assertThat(e).hasCauseThat().hasMessageThat().startsWith("cannot delete undeletable");
+    assertThat(e.getCause().getSuppressed()).hasLength(1);
+    assertThat(entryDir.getDirectoryEntries()).isEmpty();
+    assertThat(trashDir.getDirectoryEntries())
+        .containsExactly(trashDir.getChild("undeletable1"), trashDir.getChild("undeletable2"));
+  }
+
+  private static void addOldRepo(Path entryDir) throws IOException {
+    entryDir.getChild("repo").createDirectoryAndParents();
+    Path inputs = entryDir.getChild("repo" + LocalRepoContentsCache.RECORDED_INPUTS_SUFFIX);
+    FileSystemUtils.writeContentAsLatin1(inputs, entryDir.getBaseName());
+    inputs.setLastModifiedTimeNanos(1);
   }
 
   @Test
