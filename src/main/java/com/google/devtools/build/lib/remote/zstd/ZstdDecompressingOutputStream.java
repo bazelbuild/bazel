@@ -13,34 +13,48 @@
 // limitations under the License.
 package com.google.devtools.build.lib.remote.zstd;
 
-import com.github.luben.zstd.ZstdInputStreamNoFinalizer;
-import java.io.ByteArrayInputStream;
+import com.github.luben.zstd.BufferPool;
+import com.github.luben.zstd.RecyclingBufferPool;
+import com.github.luben.zstd.ZstdBufferDecompressingStreamNoFinalizer;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import javax.annotation.Nullable;
 
-/** An {@link OutputStream} that use zstd to decompress the content. */
+/**
+ * An {@link OutputStream} that use zstd to decompress the content.
+ *
+ * <p>A stream is created for every compressed blob that is downloaded, before any of its data
+ * arrives, so there can be many thousands at once. It therefore holds no buffers between writes:
+ * the decompressor reads each written chunk in place, its native state is created on the first
+ * write, and the output buffer is borrowed from a shared pool for the duration of a write.
+ */
 public final class ZstdDecompressingOutputStream extends OutputStream {
+  private static final BufferPool OUTPUT_BUFFERS = RecyclingBufferPool.INSTANCE;
+  private static final int OUTPUT_BUFFER_SIZE =
+      ZstdBufferDecompressingStreamNoFinalizer.recommendedTargetBufferSize();
+
+  /** A decompressor whose input can be replaced once it has been consumed. */
+  private static final class Decompressor extends ZstdBufferDecompressingStreamNoFinalizer {
+    Decompressor() {
+      super(ByteBuffer.allocate(0));
+    }
+
+    void setInput(ByteBuffer input) {
+      source = input;
+    }
+
+    boolean hasInput() {
+      return source.hasRemaining();
+    }
+  }
+
   private final OutputStream out;
-  private ByteArrayInputStream inner;
-  private final ZstdInputStreamNoFinalizer zis;
+  @Nullable private Decompressor decompressor;
+  private boolean closed;
 
-  public ZstdDecompressingOutputStream(OutputStream out) throws IOException {
+  public ZstdDecompressingOutputStream(OutputStream out) {
     this.out = out;
-    zis =
-        new ZstdInputStreamNoFinalizer(
-                new InputStream() {
-                  @Override
-                  public int read() {
-                    return inner.read();
-                  }
-
-                  @Override
-                  public int read(byte[] b, int off, int len) {
-                    return inner.read(b, off, len);
-                  }
-                })
-            .setContinuous(true);
   }
 
   @Override
@@ -55,8 +69,38 @@ public final class ZstdDecompressingOutputStream extends OutputStream {
 
   @Override
   public void write(byte[] b, int off, int len) throws IOException {
-    inner = new ByteArrayInputStream(b, off, len);
-    zis.transferTo(out);
+    if (closed) {
+      throw new IOException("Stream closed");
+    }
+    if (len == 0) {
+      return;
+    }
+    if (decompressor != null && !decompressor.hasRemaining()) {
+      // The previous frame ended exactly at the end of the previous write, after which the
+      // decompressor reports the end of the stream. The content may continue with another frame.
+      decompressor.close();
+      decompressor = null;
+    }
+    if (decompressor == null) {
+      decompressor = new Decompressor();
+    }
+    decompressor.setInput(ByteBuffer.wrap(b, off, len));
+    ByteBuffer output = OUTPUT_BUFFERS.get(OUTPUT_BUFFER_SIZE);
+    try {
+      int produced;
+      do {
+        output.clear();
+        produced = decompressor.read(output);
+        // Once it has all of the content, the underlying stream may not even accept an empty write.
+        if (produced > 0) {
+          out.write(output.array(), output.arrayOffset(), produced);
+        }
+        // Output that doesn't fit into the buffer stays in the decompressor until the next read,
+        // so read until it neither consumes input nor produces output.
+      } while (produced > 0 || decompressor.hasInput());
+    } finally {
+      OUTPUT_BUFFERS.release(output);
+    }
   }
 
   @Override
@@ -69,6 +113,10 @@ public final class ZstdDecompressingOutputStream extends OutputStream {
    * Free resources related to decompression without closing the underlying {@link OutputStream}.
    */
   public void closeShallow() throws IOException {
-    zis.close();
+    closed = true;
+    if (decompressor != null) {
+      decompressor.close();
+      decompressor = null;
+    }
   }
 }

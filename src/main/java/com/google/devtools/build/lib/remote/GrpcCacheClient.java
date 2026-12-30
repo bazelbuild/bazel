@@ -543,12 +543,8 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
     SettableFuture<Long> future = SettableFuture.create();
     // Prevent misbehaving servers from sending more bytes than expected.
     SizeLimitingOutputStream sizeLimitedOut = new SizeLimitingOutputStream(rawOut, digest);
-    OutputStream out;
-    try {
-      out = compressed ? new ZstdDecompressingOutputStream(sizeLimitedOut) : sizeLimitedOut;
-    } catch (IOException e) {
-      return Futures.immediateFailedFuture(e);
-    }
+    OutputStream out =
+        compressed ? new ZstdDecompressingOutputStream(sizeLimitedOut) : sizeLimitedOut;
     bsAsyncStub(context, channel)
         .read(
             ReadRequest.newBuilder()
