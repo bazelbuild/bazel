@@ -323,11 +323,11 @@ public final class RemoteRewoundActionSynchronizer implements RewoundActionSynch
   }
 
   /**
-   * Registers a cancellation callback for an upload of action outputs that may still be running
-   * after the action has completed.
+   * Registers a cancellation callback for a task that may still read action outputs after the
+   * action has completed, such as their upload or their reuse by other spawns.
    *
-   * <p>The returned callback must be run once the upload has completed so that the task doesn't
-   * remain registered (and thus retained) for the rest of the build.
+   * <p>The returned callback must be run once the task has completed so that it doesn't remain
+   * registered (and thus retained) for the rest of the build.
    *
    * @return a callback that unregisters this exact task
    */

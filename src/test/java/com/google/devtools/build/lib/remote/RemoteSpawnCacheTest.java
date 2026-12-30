@@ -18,6 +18,8 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.extensions.proto.ProtoTruth.assertThat;
 import static com.google.common.util.concurrent.Futures.immediateVoidFuture;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.util.concurrent.TimeUnit.MINUTES;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
@@ -45,6 +47,7 @@ import com.google.common.collect.Iterables;
 import com.google.common.collect.Sets;
 import com.google.common.io.ByteStreams;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.ActionContext;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
@@ -97,6 +100,8 @@ import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Spawn.Code;
+import com.google.devtools.build.lib.testutil.TestThread;
+import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.TempPathGenerator;
 import com.google.devtools.build.lib.util.io.FileOutErr;
@@ -108,6 +113,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.build.skyframe.WalkableGraph;
 import com.google.devtools.common.options.Options;
 import com.google.protobuf.ByteString;
 import java.io.IOException;
@@ -285,13 +291,23 @@ public class RemoteSpawnCacheTest {
 
   private static SimpleSpawn simplePathMappedSpawn(
       String configSegment, ActionExecutionMetadata owner) {
+    return simplePathMappedSpawn(configSegment, owner, ImmutableMap.of());
+  }
+
+  private static SimpleSpawn simplePathMappedSpawn(
+      String configSegment,
+      ActionExecutionMetadata owner,
+      ImmutableMap<String, String> extraExecutionInfo) {
     String inputPath = "bazel-bin/%s/bin/input";
     String outputPath = "bazel-bin/%s/bin/output";
     return new SimpleSpawn(
         owner,
         ImmutableList.of("cp", inputPath.formatted("cfg"), outputPath.formatted("cfg")),
         ImmutableMap.of("VARIABLE", "value"),
-        ImmutableMap.of(ExecutionRequirements.SUPPORTS_PATH_MAPPING, ""),
+        ImmutableMap.<String, String>builder()
+            .put(ExecutionRequirements.SUPPORTS_PATH_MAPPING, "")
+            .putAll(extraExecutionInfo)
+            .buildOrThrow(),
         SpawnInputs.of(
             NestedSetBuilder.emptySet(Order.STABLE_ORDER),
             ImmutableList.of(ActionInputHelper.fromPath(inputPath.formatted(configSegment)))),
@@ -331,8 +347,14 @@ public class RemoteSpawnCacheTest {
   }
 
   private static Spawn pathMappedSpawnWithTreeOutput(String configSegment, ArtifactRoot root) {
+    return pathMappedSpawnWithTreeOutput(
+        configSegment, root, new FakeOwner("Mnemonic", "Progress Message", "//dummy:label"));
+  }
+
+  private static Spawn pathMappedSpawnWithTreeOutput(
+      String configSegment, ArtifactRoot root, ActionExecutionMetadata owner) {
     return new SimpleSpawn(
-        new FakeOwner("Mnemonic", "Progress Message", "//dummy:label"),
+        owner,
         ImmutableList.of("tool"),
         ImmutableMap.of("VARIABLE", "value"),
         ImmutableMap.of(ExecutionRequirements.SUPPORTS_PATH_MAPPING, ""),
@@ -373,6 +395,11 @@ public class RemoteSpawnCacheTest {
 
   private RemoteSpawnCache remoteSpawnCacheWithOptions(
       RemoteOptions options, ExecutionOptions executionOptions) {
+    return remoteSpawnCacheWithOptions(options, executionOptions, mock(OutputService.class));
+  }
+
+  private RemoteSpawnCache remoteSpawnCacheWithOptions(
+      RemoteOptions options, ExecutionOptions executionOptions, OutputService outputService) {
     RemoteExecutionService service =
         spy(
             new RemoteExecutionService(
@@ -390,7 +417,7 @@ public class RemoteSpawnCacheTest {
                 tempPathGenerator,
                 /* captureCorruptedOutputsDir= */ null,
                 DUMMY_REMOTE_OUTPUT_CHECKER,
-                mock(OutputService.class),
+                outputService,
                 Sets.newConcurrentHashSet(),
                 wasRewound));
     return new RemoteSpawnCache(options, /* verboseFailures= */ true, service, digestUtil);
@@ -1047,6 +1074,233 @@ public class RemoteSpawnCacheTest {
   }
 
   @Test
+  public void rewoundPathMappedActionDoesNotReuseItsOwnDeletedOutputs() throws Exception {
+    // arrange
+    var synchronizer = createRewoundActionSynchronizer();
+    // Nothing is uploaded, so the execution stays available for reuse until the end of the build.
+    RemoteOptions options = Options.getDefaults(RemoteOptions.class);
+    options.setRemoteUploadLocalResults(false);
+    RemoteSpawnCache cache = remoteSpawnCacheWithSynchronizer(options, synchronizer);
+
+    ArtifactRoot outputRoot = ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "bazel-bin");
+    Action action = createActionWithTreeOutput("k8-fastbuild", outputRoot);
+    Spawn spawn = pathMappedSpawnWithTreeOutput("k8-fastbuild", outputRoot, ownerOf(action));
+    Path dir = action.getPrimaryOutput().getPath();
+    try (CacheHandle cacheHandle = cache.lookup(spawn, createPolicyWithInput(spawn))) {
+      dir.createDirectoryAndParents();
+      FileSystemUtils.writeContent(dir.getRelative("file"), UTF_8, "hello");
+      cacheHandle.store(successfulSpawnResult());
+    }
+    assertThat(cache.getInFlightExecutionsSize()).isEqualTo(1);
+
+    // act
+    when(wasRewound.test(spawn.getResourceOwner())).thenReturn(true);
+    try (var ignored = synchronizer.enterActionPreparation(action, /* wasRewound= */ true)) {
+      // Before an action is executed, its outputs are deleted and its output directories created.
+      dir.deleteTreesBelow();
+      try (CacheHandle cacheHandle = cache.lookup(spawn, createPolicyWithInput(spawn))) {
+        // assert
+        assertThat(cacheHandle.hasResult()).isFalse();
+      }
+    }
+  }
+
+  @Test
+  public void rewindingAwaitsReuseOfOutputsByOtherPathMappedAction() throws Exception {
+    // arrange
+    var synchronizer = createRewoundActionSynchronizer();
+    RemoteSpawnCache cache =
+        remoteSpawnCacheWithSynchronizer(Options.getDefaults(RemoteOptions.class), synchronizer);
+
+    ArtifactRoot outputRoot = ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "bazel-bin");
+    Action firstAction = createActionWithTreeOutput("k8-fastbuild", outputRoot);
+    Spawn firstSpawn =
+        pathMappedSpawnWithTreeOutput("k8-fastbuild", outputRoot, ownerOf(firstAction));
+    Action secondAction = createActionWithTreeOutput("k8-opt", outputRoot);
+    Spawn secondSpawn = pathMappedSpawnWithTreeOutput("k8-opt", outputRoot, ownerOf(secondAction));
+    SpawnExecutionContext secondPolicy = createPolicyWithInput(secondSpawn);
+
+    RemoteExecutionService remoteExecutionService = cache.getRemoteExecutionService();
+    CountDownLatch enteredWaitForAndReuseOutputs = new CountDownLatch(1);
+    CountDownLatch completeWaitForAndReuseOutputs = new CountDownLatch(1);
+    Mockito.doAnswer(
+            (Answer<SpawnResult>)
+                invocation -> {
+                  enteredWaitForAndReuseOutputs.countDown();
+                  completeWaitForAndReuseOutputs.await();
+                  return (SpawnResult) invocation.callRealMethod();
+                })
+        .when(remoteExecutionService)
+        .waitForAndReuseOutputs(any(), any());
+    // Simulate a very slow upload to the remote cache.
+    AtomicReference<Runnable> onUploadComplete = new AtomicReference<>();
+    Mockito.doAnswer(
+            invocation -> {
+              onUploadComplete.set(invocation.getArgument(2));
+              return null;
+            })
+        .when(remoteExecutionService)
+        .uploadOutputs(any(), any(), any(), any());
+
+    Path firstDir = firstAction.getPrimaryOutput().getPath();
+    try (CacheHandle firstCacheHandle =
+        cache.lookup(firstSpawn, createPolicyWithInput(firstSpawn))) {
+      firstDir.createDirectoryAndParents();
+      FileSystemUtils.writeContent(firstDir.getRelative("file"), UTF_8, "hello");
+      firstCacheHandle.store(successfulSpawnResult());
+    }
+
+    // act
+    // The second spawn starts to reuse the outputs of the first one, then the first is rewound.
+    AtomicReference<CacheHandle> secondCacheHandle = new AtomicReference<>();
+    TestThread lookupSecondSpawn =
+        new TestThread(() -> secondCacheHandle.set(cache.lookup(secondSpawn, secondPolicy)));
+    lookupSecondSpawn.start();
+    enteredWaitForAndReuseOutputs.await();
+    CountDownLatch deletedFirstOutputs = new CountDownLatch(1);
+    TestThread rewindFirstAction =
+        new TestThread(
+            () -> {
+              try (var ignored =
+                  synchronizer.enterActionPreparation(firstAction, /* wasRewound= */ true)) {
+                firstDir.deleteTreesBelow();
+                deletedFirstOutputs.countDown();
+              }
+            });
+    rewindFirstAction.start();
+    // Gives rewinding time to delete the outputs if it doesn't wait for their reuse.
+    boolean deletedDuringReuse = deletedFirstOutputs.await(1, SECONDS);
+    completeWaitForAndReuseOutputs.countDown();
+    lookupSecondSpawn.joinAndAssertState(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+    rewindFirstAction.joinAndAssertState(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+
+    // assert
+    assertThat(deletedDuringReuse).isFalse();
+    assertThat(secondCacheHandle.get().hasResult()).isTrue();
+    assertThat(
+            FileSystemUtils.readContent(
+                secondAction.getPrimaryOutput().getPath().getRelative("file"), UTF_8))
+        .isEqualTo("hello");
+    assertThat(cache.getInFlightExecutionsSize()).isEqualTo(0);
+
+    // The late end of the first upload must not remove a newer execution with the same key.
+    try (CacheHandle ignored = cache.lookup(firstSpawn, createPolicyWithInput(firstSpawn))) {
+      onUploadComplete.get().run();
+      assertThat(cache.getInFlightExecutionsSize()).isEqualTo(1);
+    }
+  }
+
+  @Test
+  public void uploadedPathMappedActionIsNotRetainedForRewinding() throws Exception {
+    // arrange
+    var synchronizer = createRewoundActionSynchronizer();
+    RemoteSpawnCache cache =
+        remoteSpawnCacheWithSynchronizer(Options.getDefaults(RemoteOptions.class), synchronizer);
+
+    ArtifactRoot outputRoot = ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "bazel-bin");
+    Action action = createActionWithTreeOutput("k8-fastbuild", outputRoot);
+    Spawn spawn = pathMappedSpawnWithTreeOutput("k8-fastbuild", outputRoot, ownerOf(action));
+    AtomicReference<Runnable> onUploadComplete = new AtomicReference<>();
+    Mockito.doAnswer(
+            invocation -> {
+              onUploadComplete.set(invocation.getArgument(2));
+              return null;
+            })
+        .when(cache.getRemoteExecutionService())
+        .uploadOutputs(any(), any(), any(), any());
+
+    // act
+    try (CacheHandle cacheHandle = cache.lookup(spawn, createPolicyWithInput(spawn))) {
+      cacheHandle.store(successfulSpawnResult());
+    }
+
+    // assert
+    assertThat(synchronizer.hasRegisteredOutputUploadTasks(action)).isTrue();
+    onUploadComplete.get().run();
+    assertThat(synchronizer.hasRegisteredOutputUploadTasks(action)).isFalse();
+  }
+
+  @Test
+  public void pathMappedActionWithLostCacheHitIsNotRetainedForRewinding() throws Exception {
+    // arrange
+    var synchronizer = createRewoundActionSynchronizer();
+    RemoteSpawnCache cache =
+        remoteSpawnCacheWithSynchronizer(Options.getDefaults(RemoteOptions.class), synchronizer);
+
+    ArtifactRoot outputRoot = ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "bazel-bin");
+    Action action = createActionWithTreeOutput("k8-fastbuild", outputRoot);
+    SimpleSpawn spawn = simplePathMappedSpawn("k8-fastbuild", ownerOf(action));
+    RemoteExecutionService remoteExecutionService = cache.getRemoteExecutionService();
+    doReturn(
+            RemoteActionResult.createFromCache(
+                CachedActionResult.remote(createSuccessfulResult(spawn))))
+        .when(remoteExecutionService)
+        .lookupCache(any());
+    doThrow(new CacheNotFoundException(digestUtil.computeAsUtf8("content")))
+        .when(remoteExecutionService)
+        .downloadOutputs(any(), any());
+    doAnswer(
+            invocation -> {
+              invocation.<Runnable>getArgument(2).run();
+              return null;
+            })
+        .when(remoteExecutionService)
+        .uploadOutputs(any(), any(), any(), any());
+
+    // act
+    // The cache hit closes the execution before its outputs turn out to be lost.
+    try (CacheHandle cacheHandle = cache.lookup(spawn, createPolicyWithInput(spawn))) {
+      assertThat(cacheHandle.hasResult()).isFalse();
+      cacheHandle.store(successfulSpawnResult());
+    }
+
+    // assert
+    verify(remoteExecutionService).downloadOutputs(any(), any());
+    assertThat(synchronizer.hasRegisteredOutputUploadTasks(action)).isFalse();
+  }
+
+  private static RemoteRewoundActionSynchronizer createRewoundActionSynchronizer() {
+    return new RemoteRewoundActionSynchronizer(
+        mock(RemoteActionInputFetcher.class), mock(WalkableGraph.class));
+  }
+
+  private RemoteSpawnCache remoteSpawnCacheWithSynchronizer(
+      RemoteOptions options, RemoteRewoundActionSynchronizer synchronizer) {
+    RemoteOutputService outputService = mock(RemoteOutputService.class);
+    when(outputService.getRewoundActionSynchronizer()).thenReturn(synchronizer);
+    return remoteSpawnCacheWithOptions(
+        options, Options.getDefaults(ExecutionOptions.class), outputService);
+  }
+
+  /** Returns an action with the same tree output as {@link #pathMappedSpawnWithTreeOutput}. */
+  private static Action createActionWithTreeOutput(String configSegment, ArtifactRoot root) {
+    Artifact output =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            root, "%s/bin/dir".formatted(configSegment));
+    Action action = mock(Action.class);
+    when(action.getPrimaryOutput()).thenReturn(output);
+    when(action.getOutputs()).thenReturn(ImmutableSet.of(output));
+    return action;
+  }
+
+  private static ActionExecutionMetadata ownerOf(Action action) {
+    Artifact primaryOutput = action.getPrimaryOutput();
+    return new FakeOwner("Mnemonic", "Progress Message", "//dummy:label") {
+      @Override
+      public Artifact getPrimaryOutput() {
+        return primaryOutput;
+      }
+    };
+  }
+
+  private SpawnExecutionContext createPolicyWithInput(Spawn spawn) throws IOException {
+    FakeActionInputFileCache fakeFileCache = new FakeActionInputFileCache(execRoot);
+    fakeFileCache.createScratchInput(
+        Iterables.getOnlyElement(spawn.getInputFiles().flatten()), "xyz");
+    return createSpawnExecutionContext(spawn, execRoot, fakeFileCache, outErr);
+  }
+
+  @Test
   public void pathMappedActionWithStdoutIsDeduplicated() throws Exception {
     // arrange
     RemoteSpawnCache cache = createRemoteSpawnCache();
@@ -1513,6 +1767,311 @@ public class RemoteSpawnCacheTest {
     assertThrows(ExecException.class, () -> cache.lookup(spawn, policy).close());
 
     // assert
+    assertThat(cache.getInFlightExecutionsSize()).isEqualTo(0);
+  }
+
+  private static SpawnResult successfulSpawnResult() {
+    return new SpawnResult.Builder()
+        .setExitCode(0)
+        .setStatus(Status.SUCCESS)
+        .setRunnerName("test")
+        .build();
+  }
+
+  private static SpawnResult failedSpawnResult() {
+    return new SpawnResult.Builder()
+        .setExitCode(1)
+        .setStatus(Status.NON_ZERO_EXIT)
+        .setFailureDetail(
+            FailureDetail.newBuilder()
+                .setMessage("test spawn failed")
+                .setSpawn(
+                    FailureDetails.Spawn.newBuilder()
+                        .setCode(FailureDetails.Spawn.Code.NON_ZERO_EXIT))
+                .build())
+        .setRunnerName("test")
+        .build();
+  }
+
+  private SpawnExecutionContext pathMappedSpawnContext(Spawn spawn, boolean bustCaches)
+      throws IOException {
+    FakeActionInputFileCache fakeFileCache = new FakeActionInputFileCache(execRoot);
+    fakeFileCache.createScratchInput(
+        Iterables.getOnlyElement(spawn.getInputFiles().flatten()), "xyz");
+    return createSpawnExecutionContext(spawn, execRoot, fakeFileCache, outErr, bustCaches);
+  }
+
+  /** Looks up {@code spawn} in another thread and returns once it waits for output reuse. */
+  private Thread lookUpWhileWaitingForOutputReuse(
+      RemoteSpawnCache cache,
+      Spawn spawn,
+      SpawnExecutionContext context,
+      AtomicReference<CacheHandle> cacheHandle)
+      throws InterruptedException, IOException {
+    CountDownLatch enteredWaitForAndReuseOutputs = new CountDownLatch(1);
+    Mockito.doAnswer(
+            invocation -> {
+              enteredWaitForAndReuseOutputs.countDown();
+              return invocation.callRealMethod();
+            })
+        .when(cache.getRemoteExecutionService())
+        .waitForAndReuseOutputs(any(), any());
+    Thread thread =
+        new Thread(
+            () -> {
+              try {
+                cacheHandle.set(cache.lookup(spawn, context));
+              } catch (InterruptedException | IOException | ExecException e) {
+                throw new IllegalStateException(e);
+              }
+            });
+    thread.start();
+    assertThat(enteredWaitForAndReuseOutputs.await(1, MINUTES)).isTrue();
+    return thread;
+  }
+
+  @Test
+  public void pathMappedActionIsDeduplicatedWhileInFlightWithoutCache() throws Exception {
+    // arrange
+    combinedCache = null;
+    RemoteSpawnCache cache = createRemoteSpawnCache();
+    SimpleSpawn firstSpawn = simplePathMappedSpawn("k8-fastbuild");
+    SimpleSpawn secondSpawn = simplePathMappedSpawn("k8-opt");
+
+    // act
+    CacheHandle firstCacheHandle =
+        cache.lookup(firstSpawn, pathMappedSpawnContext(firstSpawn, /* bustCaches= */ false));
+    AtomicReference<CacheHandle> secondCacheHandle = new AtomicReference<>();
+    Thread lookUpSecondSpawn =
+        lookUpWhileWaitingForOutputReuse(
+            cache,
+            secondSpawn,
+            pathMappedSpawnContext(secondSpawn, /* bustCaches= */ false),
+            secondCacheHandle);
+    FileSystemUtils.writeContent(
+        fs.getPath("/exec/root/bazel-bin/k8-fastbuild/bin/output"), UTF_8, "hello");
+    assertThat(firstCacheHandle.willStore()).isTrue();
+    firstCacheHandle.store(successfulSpawnResult());
+    firstCacheHandle.close();
+    lookUpSecondSpawn.join();
+
+    // assert
+    assertThat(secondCacheHandle.get().hasResult()).isTrue();
+    assertThat(secondCacheHandle.get().getResult().getRunnerName()).isEqualTo("deduplicated");
+    assertThat(
+            FileSystemUtils.readContent(
+                fs.getPath("/exec/root/bazel-bin/k8-opt/bin/output"), UTF_8))
+        .isEqualTo("hello");
+  }
+
+  @Test
+  public void pathMappedActionIsDeduplicatedAfterCompletionWithoutCache() throws Exception {
+    combinedCache = null;
+    pathMappedActionIsDeduplicatedAfterCompletion(Options.getDefaults(RemoteOptions.class));
+  }
+
+  @Test
+  public void pathMappedActionIsDeduplicatedAfterCompletionWithoutUpload() throws Exception {
+    RemoteOptions options = Options.getDefaults(RemoteOptions.class);
+    options.setRemoteUploadLocalResults(false);
+    pathMappedActionIsDeduplicatedAfterCompletion(options);
+  }
+
+  @Test
+  public void pathMappedActionIsDeduplicatedAfterCompletionWithoutAcceptingCachedResults()
+      throws Exception {
+    RemoteOptions options = Options.getDefaults(RemoteOptions.class);
+    options.setRemoteAcceptCached(false);
+    pathMappedActionIsDeduplicatedAfterCompletion(options);
+  }
+
+  private void pathMappedActionIsDeduplicatedAfterCompletion(RemoteOptions options)
+      throws Exception {
+    // arrange
+    RemoteSpawnCache cache = remoteSpawnCacheWithOptions(options);
+    SimpleSpawn firstSpawn = simplePathMappedSpawn("k8-fastbuild");
+    SimpleSpawn secondSpawn = simplePathMappedSpawn("k8-opt");
+    RemoteExecutionService remoteExecutionService = cache.getRemoteExecutionService();
+    Mockito.doCallRealMethod().when(remoteExecutionService).waitForAndReuseOutputs(any(), any());
+    doNothing().when(remoteExecutionService).uploadOutputs(any(), any(), any(), any());
+
+    // act
+    try (CacheHandle firstCacheHandle =
+        cache.lookup(firstSpawn, pathMappedSpawnContext(firstSpawn, /* bustCaches= */ false))) {
+      assertThat(firstCacheHandle.willStore()).isTrue();
+      FileSystemUtils.writeContent(
+          fs.getPath("/exec/root/bazel-bin/k8-fastbuild/bin/output"), UTF_8, "hello");
+      firstCacheHandle.store(successfulSpawnResult());
+    }
+    CacheHandle secondCacheHandle =
+        cache.lookup(secondSpawn, pathMappedSpawnContext(secondSpawn, /* bustCaches= */ false));
+
+    // assert
+    assertThat(secondCacheHandle.hasResult()).isTrue();
+    assertThat(secondCacheHandle.getResult().getRunnerName()).isEqualTo("deduplicated");
+    assertThat(
+            FileSystemUtils.readContent(
+                fs.getPath("/exec/root/bazel-bin/k8-opt/bin/output"), UTF_8))
+        .isEqualTo("hello");
+    assertThat(cache.getInFlightExecutionsSize()).isEqualTo(1);
+  }
+
+  @Test
+  public void failedPathMappedActionWithoutCacheIsRunAgainByWaitingSpawn() throws Exception {
+    // arrange
+    combinedCache = null;
+    RemoteSpawnCache cache = createRemoteSpawnCache();
+    SimpleSpawn firstSpawn = simplePathMappedSpawn("k8-fastbuild");
+    SimpleSpawn secondSpawn = simplePathMappedSpawn("k8-opt");
+
+    // act
+    CacheHandle firstCacheHandle =
+        cache.lookup(firstSpawn, pathMappedSpawnContext(firstSpawn, /* bustCaches= */ false));
+    AtomicReference<CacheHandle> secondCacheHandle = new AtomicReference<>();
+    Thread lookUpSecondSpawn =
+        lookUpWhileWaitingForOutputReuse(
+            cache,
+            secondSpawn,
+            pathMappedSpawnContext(secondSpawn, /* bustCaches= */ false),
+            secondCacheHandle);
+    FileSystemUtils.writeContent(
+        fs.getPath("/exec/root/bazel-bin/k8-fastbuild/bin/output"), UTF_8, "hello");
+    firstCacheHandle.store(failedSpawnResult());
+    firstCacheHandle.close();
+    lookUpSecondSpawn.join();
+
+    // assert
+    assertThat(secondCacheHandle.get().hasResult()).isFalse();
+    assertThat(fs.getPath("/exec/root/bazel-bin/k8-opt/bin/output").exists()).isFalse();
+    assertThat(cache.getInFlightExecutionsSize()).isEqualTo(0);
+  }
+
+  @Test
+  public void pathMappedActionWithSpawnOutputModificationIsNotKeptWithoutCache()
+      throws Exception {
+    // arrange
+    combinedCache = null;
+    RemoteSpawnCache cache = createRemoteSpawnCache();
+    SimpleSpawn firstSpawn =
+        simplePathMappedSpawn(
+            "k8-fastbuild",
+            new FakeOwner("Mnemonic", "Progress Message", "//dummy:label") {
+              @Override
+              public boolean mayModifySpawnOutputsAfterExecution() {
+                return true;
+              }
+            });
+    SimpleSpawn secondSpawn = simplePathMappedSpawn("k8-opt");
+    Mockito.doCallRealMethod()
+        .when(cache.getRemoteExecutionService())
+        .waitForAndReuseOutputs(any(), any());
+
+    // act
+    try (CacheHandle firstCacheHandle =
+        cache.lookup(firstSpawn, pathMappedSpawnContext(firstSpawn, /* bustCaches= */ false))) {
+      assertThat(firstCacheHandle.willStore()).isTrue();
+      FileSystemUtils.writeContent(
+          fs.getPath("/exec/root/bazel-bin/k8-fastbuild/bin/output"), UTF_8, "hello");
+      firstCacheHandle.store(successfulSpawnResult());
+    }
+    CacheHandle secondCacheHandle =
+        cache.lookup(secondSpawn, pathMappedSpawnContext(secondSpawn, /* bustCaches= */ false));
+
+    // assert
+    assertThat(secondCacheHandle.hasResult()).isFalse();
+    secondCacheHandle.close();
+    assertThat(cache.getInFlightExecutionsSize()).isEqualTo(0);
+  }
+
+  @Test
+  public void pathMappedActionWithStderrIsNotKeptWithoutCache() throws Exception {
+    // arrange
+    combinedCache = null;
+    RemoteSpawnCache cache = createRemoteSpawnCache();
+    SimpleSpawn firstSpawn = simplePathMappedSpawn("k8-fastbuild");
+    SimpleSpawn secondSpawn = simplePathMappedSpawn("k8-opt");
+    Mockito.doCallRealMethod()
+        .when(cache.getRemoteExecutionService())
+        .waitForAndReuseOutputs(any(), any());
+
+    // act
+    try (CacheHandle firstCacheHandle =
+        cache.lookup(firstSpawn, pathMappedSpawnContext(firstSpawn, /* bustCaches= */ false))) {
+      assertThat(firstCacheHandle.willStore()).isTrue();
+      FileSystemUtils.writeContent(
+          fs.getPath("/exec/root/bazel-bin/k8-fastbuild/bin/output"), UTF_8, "hello");
+      // Bazel deletes the stderr file once the action has completed.
+      outErr.printErr("warning: deleted with the action\n");
+      firstCacheHandle.store(successfulSpawnResult());
+    }
+    outErr = new FileOutErr(fs.getPath("/tmp/stdout2"), fs.getPath("/tmp/stderr2"));
+    CacheHandle secondCacheHandle =
+        cache.lookup(secondSpawn, pathMappedSpawnContext(secondSpawn, /* bustCaches= */ false));
+
+    // assert
+    assertThat(secondCacheHandle.hasResult()).isFalse();
+    secondCacheHandle.close();
+    assertThat(cache.getInFlightExecutionsSize()).isEqualTo(0);
+  }
+
+  @Test
+  public void pathMappedActionBustingCachesIsNotDeduplicatedAgainstCompletedExecution()
+      throws Exception {
+    // arrange
+    combinedCache = null;
+    RemoteSpawnCache cache = createRemoteSpawnCache();
+    SimpleSpawn firstSpawn = simplePathMappedSpawn("k8-fastbuild");
+    SimpleSpawn secondSpawn = simplePathMappedSpawn("k8-opt");
+    RemoteExecutionService remoteExecutionService = cache.getRemoteExecutionService();
+    Mockito.doCallRealMethod().when(remoteExecutionService).waitForAndReuseOutputs(any(), any());
+
+    // act
+    try (CacheHandle firstCacheHandle =
+        cache.lookup(firstSpawn, pathMappedSpawnContext(firstSpawn, /* bustCaches= */ false))) {
+      FileSystemUtils.writeContent(
+          fs.getPath("/exec/root/bazel-bin/k8-fastbuild/bin/output"), UTF_8, "hello");
+      firstCacheHandle.store(successfulSpawnResult());
+    }
+    assertThat(cache.getInFlightExecutionsSize()).isEqualTo(1);
+    CacheHandle secondCacheHandle =
+        cache.lookup(secondSpawn, pathMappedSpawnContext(secondSpawn, /* bustCaches= */ true));
+
+    // assert
+    assertThat(secondCacheHandle.hasResult()).isFalse();
+    assertThat(secondCacheHandle.willStore()).isFalse();
+    verify(remoteExecutionService, never()).waitForAndReuseOutputs(any(), any());
+    assertThat(fs.getPath("/exec/root/bazel-bin/k8-opt/bin/output").exists()).isFalse();
+  }
+
+  @Test
+  public void pathMappedSpawnsThatMayNotBeCachedAreNotHandledWithoutCache() throws Exception {
+    combinedCache = null;
+    RemoteSpawnCache cache = createRemoteSpawnCache();
+    FakeOwner owner = new FakeOwner("Mnemonic", "Progress Message", "//dummy:label");
+
+    SimpleSpawn deduplicatableSpawn = simplePathMappedSpawn("k8-fastbuild", owner);
+    SpawnExecutionContext deduplicatablePolicy =
+        pathMappedSpawnContext(deduplicatableSpawn, /* bustCaches= */ false);
+    try (CacheHandle cacheHandle = cache.lookup(deduplicatableSpawn, deduplicatablePolicy)) {
+      assertThat(cacheHandle.willStore()).isTrue();
+    }
+    assertThat(deduplicatablePolicy.getDigest()).isNotNull();
+
+    for (String requirement :
+        ImmutableList.of(ExecutionRequirements.NO_CACHE, ExecutionRequirements.LOCAL)) {
+      SimpleSpawn spawn =
+          simplePathMappedSpawn("k8-opt", owner, ImmutableMap.of(requirement, ""));
+      SpawnExecutionContext policy = pathMappedSpawnContext(spawn, /* bustCaches= */ false);
+      try (CacheHandle cacheHandle = cache.lookup(spawn, policy)) {
+        assertThat(cacheHandle.hasResult()).isFalse();
+        assertThat(cacheHandle.willStore()).isFalse();
+      }
+      assertThat(policy.getDigest()).isNull();
+    }
+    try (CacheHandle cacheHandle = cache.lookup(simpleSpawn, simplePolicy)) {
+      assertThat(cacheHandle.willStore()).isFalse();
+    }
+    assertThat(simplePolicy.getDigest()).isNull();
     assertThat(cache.getInFlightExecutionsSize()).isEqualTo(0);
   }
 
