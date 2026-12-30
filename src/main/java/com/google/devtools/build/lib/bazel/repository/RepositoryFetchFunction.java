@@ -231,7 +231,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
 
   /**
    * Posts a {@link RepoContentsMovedEvent} if the repo has been set up and its contents are in
-   * another directory than the last time.
+   * another directory than the last time. Also forgets what the repo linked in an earlier server.
    *
    * @param value the result of setting up the repo, which this returns
    */
@@ -244,6 +244,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
     if (!(value instanceof Success)) {
       return value;
     }
+    repoContentsCache.forgetLinkOnDisk(repositoryName.getName());
     PathFragment contents;
     try {
       contents = repoRoot.readSymbolicLink();
@@ -381,6 +382,8 @@ public final class RepositoryFetchFunction implements SkyFunction {
       // repository as valid even though it is in an inconsistent state. Clear the marker file and
       // only recreate it after fetching is done to prevent this scenario.
       DigestWriter.clearMarkerFile(directories, repositoryName);
+      // The fetch replaces what the repo links to, also if it fails.
+      repoContentsCache.forgetLinkOnDisk(repositoryName.getName());
       FetchResult result;
       try (var span =
           Profiler.instance()
