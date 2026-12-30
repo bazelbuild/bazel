@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.worker;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -401,6 +402,38 @@ public class WorkerProcessMetricsCollectorTest {
     // Worker 5's status should have been updated to killed_unknown, because it had executed actions
     // but is now non-measurable.
     assertThat(s5.get()).isEqualTo(Status.KILLED_UNKNOWN);
+  }
+
+  @Test
+  public void testCollectMetrics_workerStartedDuringCollectionIsNotKilled() {
+    WorkerProcessStatus status = new WorkerProcessStatus();
+    ResourceSnapshot snapshotWithoutWorker =
+        ResourceSnapshot.createEmpty(DEFAULT_CLOCK_START_INSTANT);
+    doAnswer(
+            invocation -> {
+              spyCollector.registerWorker(
+                  WORKER_ID_1,
+                  PROCESS_ID_1,
+                  status,
+                  JAVAC_MNEMONIC,
+                  /* isMultiplex= */ false,
+                  /* isSandboxed= */ false,
+                  WORKER_KEY_HASH_1,
+                  /* cgroup= */ null);
+              status.maybeUpdateStatus(Status.ALIVE);
+              spyCollector.onWorkerFinishExecution(PROCESS_ID_1);
+              return snapshotWithoutWorker;
+            })
+        .doReturn(snapshotWithoutWorker)
+        .when(spyCollector)
+        .collectResourceUsage();
+
+    assertThat(spyCollector.getLiveWorkerProcessMetrics()).hasSize(1);
+    assertThat(status.get()).isEqualTo(Status.ALIVE);
+
+    // The next collection includes the worker, so now it is known to be gone.
+    assertThat(spyCollector.getLiveWorkerProcessMetrics()).isEmpty();
+    assertThat(status.get()).isEqualTo(Status.KILLED_UNKNOWN);
   }
 
   @Test
