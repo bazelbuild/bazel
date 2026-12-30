@@ -167,8 +167,7 @@ public final class FilesOutputFormatterCallbackTest extends ConfiguredTargetQuer
                 OutputGroupInfo.determineOutputGroups(
                     outputGroups,
                     /* extraDefaultOutputGroups= */ ImmutableList.of(),
-                    ValidationMode.OFF,
-                    /* shouldRunTests= */ false),
+                    ValidationMode.OFF),
                 /* failOnUnknownOutputGroups= */ false,
                 /* forRunCommand= */ false));
     env.evaluateQuery(expression, callback);

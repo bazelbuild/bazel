@@ -446,6 +446,7 @@ public class BuildView {
                   labelToTargetMap,
                   topLevelCtKeys,
                   aspectKeys,
+                  loadingResult.getTestsToRunLabels(),
                   topLevelOptions,
                   eventBus,
                   bugReporter,

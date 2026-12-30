@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.analysis;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.analysis.OutputGroupInfo.HIDDEN_OUTPUT_GROUP_PREFIX;
+import static com.google.devtools.build.lib.analysis.TopLevelArtifactHelper.contextForTestedTarget;
 import static com.google.devtools.build.lib.analysis.TopLevelArtifactHelper.getAllArtifactsToBuild;
 import static java.util.Arrays.asList;
 
@@ -129,6 +130,38 @@ public class TopLevelArtifactHelperTest {
                 .getImportantArtifactsExcluding(ImmutableSet.of("skipped", "kept"))
                 .toList())
         .isEmpty();
+  }
+
+  @Test
+  public void contextForTestedTarget_addsDefaultOutputGroup() {
+    TopLevelArtifactContext context =
+        new TopLevelArtifactContext(
+            /* runTestsExclusively= */ true,
+            ImmutableSortedSet.of("foo"),
+            /* failOnUnknownOutputGroups= */ true,
+            /* forRunCommand= */ false,
+            /* forcedActionMnemonics= */ ImmutableSortedSet.of("Foo"));
+
+    assertThat(contextForTestedTarget(context))
+        .isEqualTo(
+            new TopLevelArtifactContext(
+                /* runTestsExclusively= */ true,
+                ImmutableSortedSet.of(OutputGroupInfo.DEFAULT, "foo"),
+                /* failOnUnknownOutputGroups= */ true,
+                /* forRunCommand= */ false,
+                /* forcedActionMnemonics= */ ImmutableSortedSet.of("Foo")));
+  }
+
+  @Test
+  public void contextForTestedTarget_defaultOutputGroupRequested_unchanged() {
+    TopLevelArtifactContext context =
+        new TopLevelArtifactContext(
+            /* runTestsExclusively= */ false,
+            ImmutableSortedSet.of(OutputGroupInfo.DEFAULT, "foo"),
+            /* failOnUnknownOutputGroups= */ false,
+            /* forRunCommand= */ false);
+
+    assertThat(contextForTestedTarget(context)).isEqualTo(context);
   }
 
   private NestedSetBuilder<Artifact> newArtifacts(int num) {

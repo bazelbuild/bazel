@@ -16,7 +16,6 @@ package com.google.devtools.build.lib.skyframe;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 
 import com.google.auto.value.AutoValue;
-import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.ActionLookupValue;
 import com.google.devtools.build.lib.analysis.ConfiguredObjectValue;
@@ -61,11 +60,6 @@ class TopLevelActionLookupConflictFindingFunction implements SkyFunction {
   @Override
   public String extractTag(SkyKey skyKey) {
     return Label.print(((Key) skyKey).actionLookupKey().getLabel());
-  }
-
-  static Iterable<Key> keys(
-      Iterable<ActionLookupKey> keys, TopLevelArtifactContext topLevelArtifactContext) {
-    return Iterables.transform(keys, k -> Key.create(k, topLevelArtifactContext));
   }
 
   @AutoValue

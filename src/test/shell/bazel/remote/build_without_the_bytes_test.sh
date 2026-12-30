@@ -767,6 +767,65 @@ function test_non_test_toplevel_targets_minimal() {
   [[ ! -f bazel-bin/a/foo.txt ]] || fail "Expected a/foo.txt to not be downloaded"
 }
 
+function do_test_alias_of_test_with_output_groups() {
+  # The default outputs of a test are built because it runs, even if another
+  # output group is requested. If an alias of the test is also a toplevel
+  # target, they are downloaded as well.
+  mkdir -p a
+  cat > a/defs.bzl <<'EOF'
+def _my_test_impl(ctx):
+    bin = ctx.actions.declare_file(ctx.label.name + ".sh")
+    default = ctx.actions.declare_file(ctx.label.name + ".default")
+    other = ctx.actions.declare_file(ctx.label.name + ".other")
+    ctx.actions.run_shell(
+        outputs = [bin, default, other],
+        command = "echo '#!/bin/sh' > $1 && chmod +x $1 && touch $2 $3",
+        arguments = [bin.path, default.path, other.path],
+    )
+    return [
+        DefaultInfo(executable = bin, files = depset([default])),
+        OutputGroupInfo(other = depset([other])),
+    ]
+
+my_test = rule(implementation = _my_test_impl, test = True)
+EOF
+  cat > a/BUILD <<'EOF'
+load(":defs.bzl", "my_test")
+my_test(name = "test")
+alias(name = "alias", actual = ":test")
+EOF
+
+  bazel test \
+    --remote_executor=grpc://localhost:${worker_port} \
+    --remote_download_toplevel \
+    --output_groups=other \
+    "$@" \
+    //a:test >& $TEST_log || fail "Failed to test //a:test"
+
+  assert_not_exists bazel-bin/a/test.default
+  assert_not_exists bazel-bin/a/test.other
+
+  bazel test \
+    --remote_executor=grpc://localhost:${worker_port} \
+    --remote_download_toplevel \
+    --output_groups=other \
+    "$@" \
+    //a:test //a:alias >& $TEST_log || fail "Failed to test //a:test //a:alias"
+
+  assert_exists bazel-bin/a/test.default
+  assert_exists bazel-bin/a/test.other
+}
+
+function test_alias_of_test_with_output_groups_skymeld() {
+  do_test_alias_of_test_with_output_groups \
+    --experimental_merged_skyframe_analysis_execution
+}
+
+function test_alias_of_test_with_output_groups_no_skymeld() {
+  do_test_alias_of_test_with_output_groups \
+    --noexperimental_merged_skyframe_analysis_execution
+}
+
 function test_downloads_minimal_bep() {
   # Test that when using --remote_download_minimal all URI's in the BEP
   # are rewritten as bytestream://..

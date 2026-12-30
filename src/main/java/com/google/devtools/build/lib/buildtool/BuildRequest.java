@@ -403,7 +403,12 @@ public class BuildRequest implements OptionsProvider {
     return warnings;
   }
 
-  /** Creates a new TopLevelArtifactContext from this build request. */
+  /**
+   * Creates a new TopLevelArtifactContext from this build request.
+   *
+   * <p>The targets whose tests this request runs need {@code
+   * TopLevelArtifactHelper.contextForTestedTarget} of it.
+   */
   public TopLevelArtifactContext getTopLevelArtifactContext() {
     BuildRequestOptions buildOptions = getBuildOptions();
     return new TopLevelArtifactContext(
@@ -411,8 +416,7 @@ public class BuildRequest implements OptionsProvider {
         OutputGroupInfo.determineOutputGroups(
             buildOptions.getOutputGroups(),
             buildOptions.getExtraDefaultOutputGroups(),
-            validationMode(),
-            /* shouldRunTests= */ shouldRunTests()),
+            validationMode()),
         buildOptions.getIncompatibleFailOnUnknownOutputGroups(),
         /* forRunCommand= */ commandName.equals("run"),
         ImmutableSortedSet.copyOf(buildOptions.getBuildActionsWithMnemonic()));
