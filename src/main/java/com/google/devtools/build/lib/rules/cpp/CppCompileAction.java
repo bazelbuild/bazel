@@ -792,12 +792,13 @@ public class CppCompileAction extends AbstractAction
 
   @Nullable
   private Predicate<Artifact> getValidUndeclaredHeaderPredicate() {
-    if (getDotdFile() != null) {
-      // If we'll be looking at .d files later, don't remove undeclared inputs now.
+    if (getDotdFile() != null && !needsIncludeValidation) {
+      // Undeclared headers are allowed and the .d file tells us later which ones were used.
       return null;
     }
 
-    Iterable<PathFragment> ignoreDirs = getEffectiveValidationIgnoredDirs();
+    Iterable<PathFragment> ignoreDirs =
+        getDotdFile() != null ? getBuiltInIncludeDirectories() : getEffectiveValidationIgnoredDirs();
     ImmutableSet<Artifact> additionalPrunableHeadersSet = additionalPrunableHeaders.toSet();
     return header ->
         additionalPrunableHeadersSet.contains(header)

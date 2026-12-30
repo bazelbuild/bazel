@@ -67,12 +67,27 @@ class InclusionWithContext {
   }
 
   /**
+   * Returns an inclusion of the same file that resumes the search after the given position on the
+   * search path, like an {@code #include_next} in a file found at that position.
+   */
+  InclusionWithContext asIncludeNext(int contextPathPos) {
+    Inclusion next =
+        inclusion.kind.isNext()
+            ? inclusion
+            : Inclusion.create(
+                inclusion.pathFragment,
+                inclusion.kind == Kind.QUOTE ? Kind.NEXT_QUOTE : Kind.NEXT_ANGLE);
+    return new InclusionWithContext(next, contextPathPos, contextKind);
+  }
+
+  /**
    * The position on the include path on which the containing file was found. Local inclusions
    * correspond conceptually to the first entry on the include, so the values are used like this:
    * <ul>
    * <li>-1: top-level or not a {@code #include_next} inclusion,
    * <li>0: {@code #include_next} inclusion and locally found header,
-   * <li>>0: {@code #include_next} inclusion and found on the include path.
+   * <li>>0: {@code #include_next} inclusion and found on the include path,
+   * <li>>-1: {@code #include_next} inclusion and found on the framework path.
    * </ul>
    */
   int getContextPathPos() {

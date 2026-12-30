@@ -323,6 +323,102 @@ EOF
   expect_log "fatal error: '\?dep.h'\?"
 }
 
+function test_include_scanning_ignores_undeclared_headers() {
+  add_rules_cc "MODULE.bazel"
+  # Both targets share the include search paths. Only with_shadow declares the first
+  # selection.h, so without_shadow must keep searching and find the second one.
+  mkdir -p pkg/first pkg/second
+  cat > pkg/BUILD <<'EOF'
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "without_shadow",
+    srcs = ["sample.cc"],
+    hdrs = ["second/selection.h"],
+    includes = ["first", "second"],
+    local_defines = ["EXPECTED=2"],
+)
+
+cc_library(
+    name = "with_shadow",
+    srcs = ["sample.cc", "first/selection.h"],
+    hdrs = ["second/selection.h"],
+    includes = ["first", "second"],
+    local_defines = ["EXPECTED=1"],
+)
+EOF
+  cat > pkg/sample.cc <<'EOF'
+#include <selection.h>
+static_assert(SELECTED == EXPECTED, "include search chose the wrong header");
+
+#if __has_include(<undeclared.h>)
+#include <undeclared.h>
+#endif
+EOF
+  echo '#define SELECTED 1' > pkg/first/selection.h
+  echo '#define SELECTED 2' > pkg/second/selection.h
+  echo '#error undeclared header was made visible to the compiler' > pkg/first/undeclared.h
+
+  bazel build --cc_include_scanning --features=cc_include_scanning \
+      --spawn_strategy=sandboxed //pkg:without_shadow //pkg:with_shadow &>"$TEST_log" \
+    || fail "Include scanning must respect each target's declared headers"
+
+  # Headers on system include paths don't have to be declared, but the undeclared ones are absent
+  # from the sandbox all the same.
+  bazel build --cc_include_scanning --features=cc_include_scanning \
+      --features=system_include_paths \
+      --spawn_strategy=sandboxed //pkg:without_shadow //pkg:with_shadow &>"$TEST_log" \
+    || fail "Include scanning must respect declared headers on system include paths"
+}
+
+function test_include_scanning_skips_undeclared_framework_header() {
+  type -P clang || return 0
+  add_rules_cc "MODULE.bazel"
+  mkdir -p first/Demo.framework/Headers second/Demo.framework/Headers
+  cat > BUILD.bazel <<'EOF'
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load(":frameworks.bzl", "frameworks")
+
+frameworks(
+    name = "framework_paths",
+    hdrs = ["second/Demo.framework/Headers/selection.h"],
+)
+
+cc_library(
+    name = "framework_sample",
+    srcs = ["framework_sample.cc"],
+    copts = ["-Ffirst", "-Fsecond"],
+    deps = [":framework_paths"],
+)
+EOF
+  cat > frameworks.bzl <<'EOF'
+load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+
+def _frameworks_impl(ctx):
+    return [CcInfo(compilation_context = cc_common.create_compilation_context(
+        framework_includes = depset(["first", "second"]),
+        headers = depset(ctx.files.hdrs),
+    ))]
+
+frameworks = rule(
+    implementation = _frameworks_impl,
+    attrs = {"hdrs": attr.label_list(allow_files = True)},
+)
+EOF
+  echo '#error picked undeclared framework header' > first/Demo.framework/Headers/selection.h
+  echo '#define SELECTED 2' > second/Demo.framework/Headers/selection.h
+  cat > framework_sample.cc <<'EOF'
+#include <Demo/selection.h>
+static_assert(SELECTED == 2, "wrong framework header");
+EOF
+
+  # The first framework is visible to the scanner, but its header is absent from the sandbox.
+  bazel build --repo_env=CC=clang --spawn_strategy=sandboxed --cc_include_scanning \
+      --features=cc_include_scanning //:framework_sample &>"$TEST_log" \
+    || fail "Include scanning must find the declared header in the second framework"
+}
+
 function test_env_inherit_cc_test() {
   add_rules_cc "MODULE.bazel"
   mkdir pkg
