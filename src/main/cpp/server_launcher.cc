@@ -13,13 +13,16 @@
 // limitations under the License.
 #include "src/main/cpp/server_launcher.h"
 
+#include <algorithm>
 #include <climits>
+#include <cstdio>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>  // NOLINT
 #include <utility>
 #include <vector>
 
@@ -41,6 +44,10 @@
 #include "absl/strings/str_replace.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
+
+#ifdef __GLIBC__
+#include <gnu/libc-version.h>
+#endif
 
 using blaze_util::GetLastErrorString;
 
@@ -590,10 +597,18 @@ void PrepareDirectories(StartupOptions* startup_options) {
   }
 }
 
+#ifdef __GLIBC__
+static bool IsGlibcBefore244() {
+  int major, minor;
+  return std::sscanf(gnu_get_libc_version(), "%d.%d", &major, &minor) == 2 &&
+         (major < 2 || (major == 2 && minor < 44));
+}
+#endif
+
 // Prepares the environment to be suitable to start a JVM.
 // Changes made to the environment in this function *will not* be part
 // of '--client_env'.
-map<string, EnvVarValue> PrepareEnvironmentForJvm() {
+map<string, EnvVarValue> PrepareEnvironmentForJvm(bool batch) {
   map<string, EnvVarValue> result;
 
   // Make sure all existing environment variables appear as part of the
@@ -658,6 +673,21 @@ map<string, EnvVarValue> PrepareEnvironmentForJvm() {
   }
 #endif
 
+#ifdef __GLIBC__
+  // Before version 2.44, glibc's malloc creates up to eight arenas per CPU and
+  // memory freed in an arena mostly stays there. With the many threads of a
+  // persistent server, this adds up to hundreds of MB of free native memory,
+  // so use the limit of glibc 2.44 instead. A batch mode server exits after
+  // its command and passes its environment on to "bazel run" targets.
+  if (!batch && IsGlibcBefore244() && !blaze::ExistsEnv("MALLOC_ARENA_MAX") &&
+      (":" + blaze::GetEnv("GLIBC_TUNABLES"))
+              .find(":glibc.malloc.arena_max=") == std::string::npos) {
+    result["MALLOC_ARENA_MAX"] = EnvVarValue(
+        EnvVarAction::SET,
+        absl::StrCat(std::max(8u, std::thread::hardware_concurrency())));
+  }
+#endif
+
   return result;
 }
 
@@ -712,7 +742,7 @@ void RunServerMode(const string& install_md5,
                 startup_options.io_nice_level);
 
   {
-    WithEnvVars env_obj(PrepareEnvironmentForJvm());
+    WithEnvVars env_obj(PrepareEnvironmentForJvm(/*batch=*/false));
 #ifdef __linux__
     bool run_in_user_cgroup = startup_options.run_in_user_cgroup;
 #else

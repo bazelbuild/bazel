@@ -174,8 +174,10 @@ java_library(
         ":idle_task",
         "//src/main/java/com/google/devtools/build/lib/concurrent",
         "//src/main/java/com/google/devtools/build/lib/profiler:google-auto-profiler-utils",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
         "//src/main/java/com/google/devtools/build/lib/util:string",
         "//third_party/java/flogger",
+        "//third_party/java/jsr305_annotations",
     ],
 )
 

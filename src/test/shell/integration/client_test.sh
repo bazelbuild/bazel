@@ -150,6 +150,71 @@ function test_server_restarted_on_explicit_heap_dump_path_change() {
   assert_not_equals "$PID1" "$PID2"
 }
 
+# Starts a new server and fails unless its MALLOC_ARENA_MAX is $1, or unset if
+# $1 is empty.
+function expect_server_malloc_arena_max() {
+  local -r expected="$1"
+  bazel shutdown >& $TEST_log || fail "bazel shutdown failed"
+  local server_pid
+  server_pid=$(bazel info server_pid 2>$TEST_log) || fail "bazel info failed"
+  if [[ -n "$expected" ]]; then
+    grep -zqxF "MALLOC_ARENA_MAX=$expected" "/proc/$server_pid/environ" \
+      || fail "server doesn't have MALLOC_ARENA_MAX=$expected"
+  elif grep -zq '^MALLOC_ARENA_MAX=' "/proc/$server_pid/environ"; then
+    fail "server has MALLOC_ARENA_MAX"
+  fi
+}
+
+function test_malloc_arena_max_only_set_for_persistent_server() {
+  local glibc_version
+  if ! is_linux || ! glibc_version=$(getconf GNU_LIBC_VERSION); then
+    return 0
+  fi
+  unset MALLOC_ARENA_MAX GLIBC_TUNABLES
+
+  mkdir -p pkg
+  cat > pkg/check_unset.sh <<'EOF'
+#!/bin/sh
+if [ -n "${MALLOC_ARENA_MAX+x}" ]; then
+  echo "MALLOC_ARENA_MAX is set" >&2
+  exit 1
+fi
+EOF
+  chmod +x pkg/check_unset.sh
+  cat > pkg/BUILD <<'EOF'
+genrule(
+    name = "check_action",
+    srcs = ["check_unset.sh"],
+    outs = ["check_action.txt"],
+    cmd = "$< && touch $@",
+    local = True,
+)
+
+genrule(
+    name = "check_run",
+    srcs = ["check_unset.sh"],
+    outs = ["check_run.sh"],
+    cmd = "cp $< $@",
+    executable = True,
+)
+EOF
+
+  local -r cpus=$(getconf _NPROCESSORS_ONLN)
+  local expected=$(( cpus > 8 ? cpus : 8 ))
+  # glibc 2.44 and later already use this limit.
+  if (( $(echo "$glibc_version" | cut -d. -f2) >= 44 )); then
+    expected=""
+  fi
+  expect_server_malloc_arena_max "$expected"
+  bazel build //pkg:check_action >& $TEST_log || fail "bazel build failed"
+
+  MALLOC_ARENA_MAX=2 expect_server_malloc_arena_max 2
+  GLIBC_TUNABLES=glibc.malloc.tcache_count=7:glibc.malloc.arena_max=2 \
+    expect_server_malloc_arena_max ""
+
+  bazel --batch run //pkg:check_run >& $TEST_log || fail "bazel run failed"
+}
+
 function test_shutdown() {
   local server_pid1=$(bazel info server_pid 2>$TEST_log)
   bazel shutdown >& $TEST_log || fail "Expected success"
