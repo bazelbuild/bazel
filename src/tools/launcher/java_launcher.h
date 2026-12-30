@@ -92,11 +92,12 @@ class JavaBinaryLauncher : public BinaryLauncherBase {
   // concurrent launcher processes sharing the same binary.
   const std::wstring rand_id_;
 
-  // Creates a classpath flagfile to pass the CLASSPATH value when its length is
-  // over the limit.
+  // Creates a classpath flagfile to pass the CLASSPATH value to `java_bin` when
+  // its length is over the limit.
   //
   // Returns the path to the classpath flagfile.
-  std::wstring CreateClasspathFlagfile(const std::wstring& classpath);
+  std::wstring CreateClasspathFlagfile(const std::wstring& classpath,
+                                       const std::wstring& java_bin);
 };
 
 }  // namespace launcher

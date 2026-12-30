@@ -211,6 +211,40 @@ TEST_F(LaunchUtilTest, RelativeToTest) {
   ASSERT_FALSE(RelativeTo(L"c:\\foo\\bar1", L"d:\\foo\\bar2", &value));
 }
 
+TEST_F(LaunchUtilTest, EncodeForJavaFlagfileTest) {
+  string result;
+  ASSERT_TRUE(EncodeForJavaFlagfile(L"", 1252, &result));
+  EXPECT_EQ(result, "");
+  ASSERT_TRUE(EncodeForJavaFlagfile(L"C:\\a b\\c.jar", 1252, &result));
+  EXPECT_EQ(result, "C:/a b/c.jar");
+  ASSERT_TRUE(EncodeForJavaFlagfile(L"//?/C:/caf\u00e9.jar", 1252, &result));
+  EXPECT_EQ(result, "//?/C:/caf\xe9.jar");
+  ASSERT_TRUE(EncodeForJavaFlagfile(L"C:/caf\u00e9/\u30bd\uff02.jar", CP_UTF8,
+                                    &result));
+  EXPECT_EQ(result, "C:/caf\xc3\xa9/\xe3\x82\xbd\xef\xbc\x82.jar");
+}
+
+TEST_F(LaunchUtilTest, EncodeForJavaFlagfileDoublesTrailingBackslashByte) {
+  string result;
+  ASSERT_TRUE(EncodeForJavaFlagfile(L"C:\\\u30bd\\n.jar", 932, &result));
+  EXPECT_EQ(result, "C:/\x83\\\\/n.jar");
+  ASSERT_TRUE(EncodeForJavaFlagfile(L"C:\\\u8aa0\\n.jar", 936, &result));
+  EXPECT_EQ(result, "C:/\xd5\\\\/n.jar");
+  ASSERT_TRUE(EncodeForJavaFlagfile(L"C:\\\u529f\\n.jar", 950, &result));
+  EXPECT_EQ(result, "C:/\xa5\\\\/n.jar");
+}
+
+TEST_F(LaunchUtilTest, EncodeForJavaFlagfileRejectsMissingCharacters) {
+  string result;
+  // By default, Windows replaces the first one with a quote.
+  EXPECT_FALSE(EncodeForJavaFlagfile(L"C:/\uff02.jar", 1252, &result));
+  EXPECT_FALSE(EncodeForJavaFlagfile(L"C:/caf\u00e9.jar", 932, &result));
+  EXPECT_FALSE(EncodeForJavaFlagfile(L"C:/\u30bd.jar", 1252, &result));
+  // File names can have an unpaired surrogate, which UTF-8 can't.
+  const wstring surrogate(1, static_cast<wchar_t>(0xd800));
+  EXPECT_FALSE(EncodeForJavaFlagfile(surrogate, CP_UTF8, &result));
+}
+
 TEST_F(LaunchUtilTest, GetLastErrorStringTest) {
   SetLastError(0);
   ASSERT_EQ("", GetLastErrorString());
