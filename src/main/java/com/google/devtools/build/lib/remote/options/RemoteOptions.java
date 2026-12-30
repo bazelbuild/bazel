@@ -56,8 +56,11 @@ public abstract class RemoteOptions extends CommonRemoteOptions {
       effectTags = {OptionEffectTag.UNKNOWN},
       help =
           "Connect to the remote cache through a proxy. Currently this flag can only be used to "
-              + "configure a Unix domain socket (unix:/path/to/socket). An empty value resets the"
-              + " flag to its default.")
+              + "configure a Unix domain socket (unix:/path/to/socket). With "
+              + "grpc+unix:/path/to/socket, Bazel speaks plaintext gRPC to the socket even if the "
+              + "target uses TLS, so that a local proxy can process the traffic and connect to the "
+              + "target with TLS itself. This isn't supported for HTTP caches. An empty value "
+              + "resets the flag to its default.")
   public abstract String getRemoteProxy();
 
   public abstract void setRemoteProxy(String value);
