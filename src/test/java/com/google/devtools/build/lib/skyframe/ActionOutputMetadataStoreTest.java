@@ -585,6 +585,26 @@ public final class ActionOutputMetadataStoreTest {
   }
 
   @Test
+  public void treeArtifactMaterializedAsSymlinkKeepsTargetPermissions() throws Exception {
+    TreeArtifact targetArtifact =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(outputRoot, "target");
+    TreeArtifact outputArtifact =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(outputRoot, "output");
+    Path targetPath = targetArtifact.getPath();
+    targetPath.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(targetPath.getRelative("child"), "foo");
+    outputArtifact.getPath().createSymbolicLink(targetPath.asFragment());
+
+    ActionOutputMetadataStore store = createStore(ImmutableSet.of(outputArtifact));
+    store.prepareForActionExecution();
+
+    assertThat(store.getTreeArtifactValue(outputArtifact).getChildren())
+        .containsExactly(TreeFileArtifact.createTreeOutput(outputArtifact, "child"));
+    assertThat(chmodCalls).isEmpty();
+    assertThat(targetPath.isWritable()).isTrue();
+  }
+
+  @Test
   public void getMetadataFromFilesetMapping() throws Exception {
     Artifact sourceArtifact = ActionsTestUtil.createArtifact(sourceRoot, "src.txt");
     FileArtifactValue metadata =

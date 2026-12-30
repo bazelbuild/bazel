@@ -270,6 +270,11 @@ final class ActionOutputMetadataStore implements OutputMetadataStore {
     ConcurrentLinkedQueue<TreeFileArtifact> childrenToBatchStat =
         batchStatter != null ? new ConcurrentLinkedQueue<>() : null;
 
+    // A root materialized as a symlink, e.g. by a symlink action, leads to a directory that this
+    // action doesn't own: another action's output, which a concurrent prefetch may be writing into
+    // after making it writable, or a source directory.
+    boolean chmodEntries = chmod && !treeDir.isSymbolicLink();
+
     TreeArtifactValue.visitTree(
         treeDir,
         (parentRelativePath, type, traversedSymlink) -> {
@@ -277,7 +282,7 @@ final class ActionOutputMetadataStore implements OutputMetadataStore {
           // Set the output permissions when the execution mode requires it, unless at least one
           // symlink was traversed on the way to this entry, as it might have led outside of the
           // root directory.
-          if (chmod && !traversedSymlink) {
+          if (chmodEntries && !traversedSymlink) {
             setPathPermissions(treeDir.getRelative(parentRelativePath));
           }
           if (type == Dirent.Type.DIRECTORY) {
