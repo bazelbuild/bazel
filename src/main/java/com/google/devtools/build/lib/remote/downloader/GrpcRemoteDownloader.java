@@ -211,6 +211,16 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
         throw StatusProto.toStatusRuntimeException(response.getStatus());
       }
       final Digest blobDigest = response.getBlobDigest();
+      // A server can answer with the digest of a different blob, for example the empty blob. Check
+      // this before reading the blob and outside the retrier. A wrong answer is not a transport
+      // failure, so it must not count toward the circuit breaker.
+      if (checksum.isPresent() && !matchesChecksum(blobDigest, checksum.get())) {
+        throw new IOException(
+            String.format(
+                "Remote downloader returned blob %s/%d, which does not match the expected"
+                    + " checksum %s",
+                blobDigest.getHash(), blobDigest.getSizeBytes(), checksum.get()));
+      }
 
       try (var span =
           Profiler.instance().profile(ProfilerTask.REMOTE_NETWORK, "Remote Asset CAS read")) {
@@ -333,6 +343,18 @@ public class GrpcRemoteDownloader implements AutoCloseable, Downloader {
     }
 
     return requestBuilder.build();
+  }
+
+  /**
+   * Returns false if {@code blobDigest} certainly is not the blob with {@code checksum}. Returns
+   * true if the checksum uses another hash function than the digest, because then only the
+   * downloaded content can be checked.
+   */
+  private boolean matchesChecksum(Digest blobDigest, Checksum checksum) {
+    if (!checksum.getKeyType().name().equals(digestFunction.name())) {
+      return true;
+    }
+    return blobDigest.getHash().equalsIgnoreCase(checksum.getHashCode().toString());
   }
 
   private FetchBlockingStub fetchBlockingStub(
