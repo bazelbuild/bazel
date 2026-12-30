@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.bazel.repository.starlark;
 
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
 import com.google.common.base.Ascii;
@@ -60,6 +61,7 @@ import com.google.devtools.build.lib.rules.repository.RepoRecordedInput.RepoCach
 import com.google.devtools.build.lib.runtime.ProcessWrapper;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor.ExecutionResult;
+import com.google.devtools.build.lib.skyframe.PackageLookupValue;
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.OsUtils;
@@ -165,7 +167,16 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
   protected final StarlarkSemantics starlarkSemantics;
   protected final String identifyingStringForLogging;
   protected final Label.RepoMappingRecorder repoMappingRecorder;
-  private final LinkedHashMap<RepoRecordedInput, String> recordedInputs = new LinkedHashMap<>();
+
+  /** A recorded value and whether the input was requested together with the previous one. */
+  private record RecordedValue(@Nullable String value, boolean requestedWithPrevious) {}
+
+  private final LinkedHashMap<RepoRecordedInput, RecordedValue> recordedInputs =
+      new LinkedHashMap<>();
+
+  /** Whether the next input to be recorded was requested together with the last recorded one. */
+  private boolean requestedWithPrevious = false;
+
   private final RepositoryRemoteExecutor remoteExecutor;
   private final List<AsyncTask> asyncTasks;
   private final boolean allowWatchingPathsOutsideWorkspace;
@@ -257,10 +268,7 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
    * Bazel runs.
    */
   protected void recordInputWithValue(RepoRecordedInput input, @Nullable String value) {
-    // Don't use putIfAbsent as null is a legitimate value.
-    if (!recordedInputs.containsKey(input)) {
-      recordedInputs.put(input, value);
-    }
+    recordedInputs.putIfAbsent(input, new RecordedValue(value, requestedWithPrevious));
   }
 
   @CanIgnoreReturnValue
@@ -318,7 +326,10 @@ public abstract class StarlarkBaseExternalContext implements AutoCloseable, Star
   /** Returns all recorded inputs in the order they were recorded. */
   public ImmutableList<RepoRecordedInput.WithValue> getRecordedInputs() {
     return recordedInputs.entrySet().stream()
-        .map(e -> new RepoRecordedInput.WithValue(e.getKey(), e.getValue()))
+        .map(
+            e ->
+                new RepoRecordedInput.WithValue(
+                    e.getKey(), e.getValue().value(), e.getValue().requestedWithPrevious()))
         .collect(toImmutableList());
   }
 
@@ -2019,7 +2030,9 @@ Strip the given number of leading components from file paths on extraction. Only
           versa; and if the path starts or stops existing. Notably, this does <em>not</em> \
           include changes to any files under the directory if the path is a directory. For \
           that, use <a href="path.html#readdir"><code>path.readdir()</code></a> \
-          instead.<p>Note that attempting to watch paths inside the repo currently being \
+          instead.<p>The external repositories of all labels passed in one call are fetched in \
+          parallel. If a repository rule makes the call, they are also checked in parallel when \
+          Bazel later determines whether its repository is up to date.<p>Note that attempting to watch paths inside the repo currently being \
           fetched, or inside the working directory of the current module extension, will \
           result in an error. A module extension attempting to watch a path outside the \
           current Bazel workspace will also result in an error.
@@ -2040,6 +2053,7 @@ Strip the given number of leading components from file paths on extraction. Only
       maybeWatch(getPath(paths.get(0), thread), ShouldWatch.YES);
       return;
     }
+    requestReposOfLabels(paths);
     var inputs = LinkedHashMap.<RepoRecordedInput.File, SkyKey>newLinkedHashMap(paths.size());
     for (Object path : paths) {
       var input =
@@ -2056,6 +2070,32 @@ Strip the given number of leading components from file paths on extraction. Only
       }
     } catch (IOException e) {
       throw new RepositoryFunctionException(e, Transience.TRANSIENT);
+    }
+  }
+
+  /**
+   * Fetches the repos of all given labels in parallel and records them as requested together, so
+   * that they are also checked in parallel.
+   */
+  private void requestReposOfLabels(Tuple paths) throws EvalException, InterruptedException {
+    var labels = paths.stream().filter(Label.class::isInstance).map(Label.class::cast).toList();
+    var unused =
+        env.getValuesAndExceptions(
+            labels.stream()
+                .<SkyKey>map(label -> PackageLookupValue.key(label.getPackageIdentifier()))
+                .collect(toImmutableSet()));
+    int previouslyRecorded = recordedInputs.size();
+    try {
+      for (var label : labels) {
+        if (RepositoryUtils.getRootedPathFromLabel(label, env) == null) {
+          throw new NeedsSkyframeRestartException();
+        }
+        // The first repo may have been requested because of the value of an earlier input.
+        requestedWithPrevious = recordedInputs.size() > previouslyRecorded;
+        recordRepoDependency(label.getRepository());
+      }
+    } finally {
+      requestedWithPrevious = false;
     }
   }
 

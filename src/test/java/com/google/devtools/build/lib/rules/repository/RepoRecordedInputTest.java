@@ -104,6 +104,10 @@ public class RepoRecordedInputTest extends BuildViewTestCase {
         assertThat(RepoRecordedInput.parse(input.toString())).isEqualTo(input);
         var withValue = new RepoRecordedInput.WithValue(input, "value with\\escapes\n");
         assertThat(parse(withValue.toString())).hasValue(withValue);
+        var requestedWithPrevious =
+            new RepoRecordedInput.WithValue(
+                input, "value with\\escapes\n", /* requestedWithPrevious= */ true);
+        assertThat(parse(requestedWithPrevious.toString())).hasValue(requestedWithPrevious);
       }
     }
   }
@@ -264,5 +268,34 @@ public class RepoRecordedInputTest extends BuildViewTestCase {
         .isEqualTo(
             new RepoRecordedInput.File(
                 RepoCacheFriendlyPath.createOutsideWorkspace(PathFragment.create("/outside.txt"))));
+  }
+
+  @Test
+  public void testSplitIntoBatches_inputsRequestedTogether() {
+    var inputs =
+        ImmutableList.of(
+            parse("FILE:@@//deps.txt 0").orElseThrow(),
+            // Batch 2: Repos requested together are in one batch.
+            parse("REPO:foo ").orElseThrow(),
+            parse("+REPO:bar ").orElseThrow(),
+            parse("FILE:@@foo//deps.txt 1").orElseThrow(),
+            parse("FILE:@@bar//deps.txt 2").orElseThrow(),
+            // Batch 3: The next such repos may depend on the files in the previous batch.
+            parse("REPO:baz ").orElseThrow(),
+            parse("+REPO:quz ").orElseThrow(),
+            parse("FILE:@@qux//deps.txt 3").orElseThrow(),
+            // Batch 5: The first input could be requested earlier, but not the one requested
+            // together with it.
+            parse("REPO:qux ").orElseThrow(),
+            parse("+REPO:quux ").orElseThrow());
+
+    assertThat(splitIntoBatches(inputs))
+        .containsExactly(
+            inputs.subList(0, 1),
+            inputs.subList(1, 5),
+            inputs.subList(5, 7),
+            inputs.subList(7, 8),
+            inputs.subList(8, 10))
+        .inOrder();
   }
 }
