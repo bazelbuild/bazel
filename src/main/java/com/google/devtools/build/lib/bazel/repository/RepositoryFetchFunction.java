@@ -71,6 +71,9 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.WorkerSkyKeyComputeState;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -232,6 +235,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
       return null;
     }
 
+    var fetchReasons = new ArrayList<String>();
     boolean excludeRepoFromVendoring = true;
     if (RepositoryDirectoryValue.VENDOR_DIRECTORY.get(env).isPresent()) { // If vendor mode is on
       VendorFileValue vendorFile = (VendorFileValue) env.getValue(VendorFileValue.KEY);
@@ -242,7 +246,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
       if (!excludeRepoByDefault && !vendorFile.ignoredRepos().contains(repositoryName)) {
         RepositoryDirectoryValue repositoryDirectoryValue =
             tryGettingValueUsingVendoredRepo(
-                env, repoRoot, repositoryName, digestWriter, vendorFile);
+                env, repoRoot, repositoryName, digestWriter, vendorFile, fetchReasons);
         if (env.valuesMissing()) {
           return null;
         }
@@ -256,23 +260,32 @@ public final class RepositoryFetchFunction implements SkyFunction {
               || vendorFile.pinnedRepos().contains(repositoryName);
     }
 
-    if (shouldUseCachedRepoContents(env, repoDefinition)) {
+    Optional<String> ignoreCachedContentsReason =
+        getIgnoreCachedRepoContentsReason(env, repoDefinition);
+    if (ignoreCachedContentsReason.isPresent()) {
+      fetchReasons.add(ignoreCachedContentsReason.get());
+    } else {
       // Make sure marker file is up-to-date; correctly describes the current repository state
-      if (digestWriter.areRepositoryAndMarkerFileConsistent(env).isEmpty()) {
+      Optional<String> outdatedReason = digestWriter.areRepositoryAndMarkerFileConsistent(env);
+      if (outdatedReason.isEmpty()) {
         return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
       }
       if (env.valuesMissing()) {
         return null;
       }
+      fetchReasons.add(outdatedReason.get());
 
       // Then check if the local repo contents cache has this.
       if (repoContentsCache.isEnabled()) {
         ImmutableList<CandidateRepo> candidateRepos =
             repoContentsCache.getCandidateRepos(digestWriter.predeclaredInputHash);
+        // Many candidates can be outdated for the same reason.
+        var missReasons = new LinkedHashSet<String>();
         for (CandidateRepo candidate : candidateRepos) {
-          if (digestWriter
-              .areRepositoryAndMarkerFileConsistent(env, candidate.recordedInputsFile())
-              .isEmpty()) {
+          Optional<String> candidateOutdatedReason =
+              digestWriter.areRepositoryAndMarkerFileConsistent(
+                  env, candidate.recordedInputsFile());
+          if (candidateOutdatedReason.isEmpty()) {
             // The recorded inputs file of an entry can outlive its contents directory, for example
             // if another process deleted it. Treat such an entry as a miss instead of failing.
             Boolean contentsDirExists = isDirectory(env, candidate.contentsDir());
@@ -280,6 +293,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
               return null;
             }
             if (!contentsDirExists) {
+              missReasons.add("the contents of an entry are missing");
               continue;
             }
             if (setupOverride(candidate.contentsDir().asFragment(), env, repoRoot, repositoryName)
@@ -292,14 +306,30 @@ public final class RepositoryFetchFunction implements SkyFunction {
           if (env.valuesMissing()) {
             return null;
           }
+          // The recorded inputs file was listed, so it has only just been deleted if it is missing.
+          missReasons.add(
+              candidateOutdatedReason.get().equals(DigestWriter.NOT_FETCHED_YET)
+                  ? "the recorded inputs of an entry are missing"
+                  : candidateOutdatedReason.get());
         }
+        if (missReasons.isEmpty()) {
+          missReasons.add("no entry for the current " + digestWriter.predeclaredInputs);
+        }
+        // The marker file of a repo in this cache is stored in the cache. Without a marker file in
+        // the output base, only the cache knows whether the repo has been fetched before.
+        fetchReasons.remove(DigestWriter.NOT_FETCHED_YET);
+        fetchReasons.add("local repo contents cache: " + String.join(", ", missReasons));
       }
 
       if (remoteRepoContentsCache != null) {
         try {
           boolean cacheHit =
               remoteRepoContentsCache.lookupCache(
-                  repositoryName, repoRoot, digestWriter.predeclaredInputHash, env);
+                  repositoryName,
+                  repoRoot,
+                  digestWriter.predeclaredInputHash,
+                  digestWriter.predeclaredInputs,
+                  env);
           if (env.valuesMissing()) {
             return null;
           }
@@ -325,6 +355,9 @@ public final class RepositoryFetchFunction implements SkyFunction {
       // repository as valid even though it is in an inconsistent state. Clear the marker file and
       // only recreate it after fetching is done to prevent this scenario.
       DigestWriter.clearMarkerFile(directories, repositoryName);
+      // Fetching replaces the state that explains why it was necessary, so that a later command
+      // can't find out. The profile is written by default and keeps the reason.
+      logFetchEvent("Fetching %s: %s".formatted(repositoryName, String.join("; ", fetchReasons)));
       FetchResult result;
       try (var span =
           Profiler.instance()
@@ -337,7 +370,20 @@ public final class RepositoryFetchFunction implements SkyFunction {
         return null;
       }
       digestWriter.writeMarkerFile(result.recordedInputValues());
-      if (result.reproducible() == Reproducibility.YES && !repoDefinition.repoRule().local()) {
+      boolean uploadEnabled =
+          remoteRepoContentsCache != null && remoteRepoContentsCache.isUploadEnabled(repoRoot);
+      boolean contentsCacheEnabled = repoContentsCache.isEnabled() || uploadEnabled;
+      if (repoDefinition.repoRule().local()) {
+        if (contentsCacheEnabled) {
+          logFetchEvent("Not caching %s: the repo rule is local".formatted(repositoryName));
+        }
+      } else if (result.reproducible() != Reproducibility.YES) {
+        if (contentsCacheEnabled) {
+          logFetchEvent(
+              "Not caching %s: the repo rule didn't return repo_metadata(reproducible = True)"
+                  .formatted(repositoryName));
+        }
+      } else {
         // This repo may be eligible for the local and remote repo contents cache.
         // Replant symlinks before caching to convert absolute symlinks relative if possible, which
         // can make more repos eligible.
@@ -363,13 +409,19 @@ public final class RepositoryFetchFunction implements SkyFunction {
                   e),
               Transience.TRANSIENT);
         }
-        if (remoteRepoContentsCache != null && replantSymlinksResult.safeForRemoteCache()) {
-          remoteRepoContentsCache.addToCache(
-              repositoryName,
-              repoRoot,
-              digestWriter.markerPath,
-              digestWriter.predeclaredInputHash,
-              env.getListener());
+        if (remoteRepoContentsCache != null) {
+          if (replantSymlinksResult.safeForRemoteCache()) {
+            remoteRepoContentsCache.addToCache(
+                repositoryName,
+                repoRoot,
+                digestWriter.markerPath,
+                digestWriter.predeclaredInputHash,
+                env.getListener());
+          } else if (uploadEnabled) {
+            logFetchEvent(
+                "Not caching %s remotely: %s"
+                    .formatted(repositoryName, replantSymlinksResult.remoteCacheObstacle().get()));
+          }
         }
         if (repoContentsCache.isEnabled() && replantSymlinksResult.safeForLocalCache()) {
           CandidateRepo newCacheEntry;
@@ -398,6 +450,10 @@ public final class RepositoryFetchFunction implements SkyFunction {
           if (env.getValue(FileValue.key(cachedRepoDirRootedPath)) == null) {
             return null;
           }
+        } else if (repoContentsCache.isEnabled()) {
+          logFetchEvent(
+              "Not caching %s locally: %s"
+                  .formatted(repositoryName, replantSymlinksResult.localCacheObstacle().get()));
         }
       }
       return new Success(Root.fromPath(repoRoot), excludeRepoFromVendoring);
@@ -443,7 +499,8 @@ public final class RepositoryFetchFunction implements SkyFunction {
       Path repoRoot,
       RepositoryName repositoryName,
       DigestWriter digestWriter,
-      VendorFileValue vendorFile)
+      VendorFileValue vendorFile,
+      List<String> fetchReasons)
       throws RepositoryFunctionException, InterruptedException {
     Path vendorPath = RepositoryDirectoryValue.VENDOR_DIRECTORY.get(env).get();
     Path vendorRepoPath = vendorPath.getRelative(repositoryName.getName());
@@ -508,6 +565,7 @@ public final class RepositoryFetchFunction implements SkyFunction {
                             + " in the vendor directory, run the bazel vendor command",
                         repositoryName.getName(), vendoredRepoOutOfDateReason.get())));
       }
+      fetchReasons.add("vendored repo is out-of-date: " + vendoredRepoOutOfDateReason.get());
     } else if (vendorFile.pinnedRepos().contains(repositoryName)) {
       throw new RepositoryFunctionException(
           new IOException(
@@ -528,32 +586,36 @@ public final class RepositoryFetchFunction implements SkyFunction {
     return null;
   }
 
+  /** Adds an event to the profile that explains a decision about fetching or caching a repo. */
+  private static void logFetchEvent(String description) {
+    Profiler.instance().logEvent(ProfilerTask.REPOSITORY_FETCH, description);
+  }
+
   /**
-   * Determines whether we should use cache repo contents (either the one in {@code
-   * $outputBase/external} or any matching entry in the repo contents cache).
+   * Returns why cached repo contents (either the one in {@code $outputBase/external} or any
+   * matching entry in the repo contents cache) must not be used, or empty if they can be.
    */
-  private boolean shouldUseCachedRepoContents(Environment env, RepoDefinition repoDefinition)
-      throws InterruptedException {
+  private Optional<String> getIgnoreCachedRepoContentsReason(
+      Environment env, RepoDefinition repoDefinition) throws InterruptedException {
     /* If fetching is enabled & this is a local repo: do NOT use cache!
      * Local repository are generally fast and do not rely on non-local data, making caching them
      * across server instances impractical. */
     if (!RepositoryDirectoryValue.FETCH_DISABLED.get(env) && repoDefinition.repoRule().local()) {
-      return false;
+      return Optional.of("the repo rule is local");
     }
-
-    boolean forceFetchEnabled = !RepositoryDirectoryValue.FORCE_FETCH.get(env).isEmpty();
-    boolean forceFetchConfigureEnabled =
-        repoDefinition.repoRule().configure()
-            && !RepositoryDirectoryValue.FORCE_FETCH_CONFIGURE.get(env).isEmpty();
 
     /* For the non-local repositories, do NOT use cache if:
      * 1) Force fetch is enabled (bazel sync, or bazel fetch --force), OR
      * 2) Force fetch configure is enabled (bazel sync --configure) */
-    if (forceFetchEnabled || forceFetchConfigureEnabled) {
-      return false;
+    if (!RepositoryDirectoryValue.FORCE_FETCH.get(env).isEmpty()) {
+      return Optional.of("the command forces a fetch");
+    }
+    if (repoDefinition.repoRule().configure()
+        && !RepositoryDirectoryValue.FORCE_FETCH_CONFIGURE.get(env).isEmpty()) {
+      return Optional.of("the command forces a fetch of configure repos");
     }
 
-    return true;
+    return Optional.empty();
   }
 
   private boolean isRepoExcludedFromVendoringByDefault(RepoDefinition repoDefinition) {

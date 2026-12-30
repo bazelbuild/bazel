@@ -40,6 +40,17 @@ def read(path):
     return f.read()
 
 
+def read_fetch_events(profile):
+  """Reads the events about fetching and caching repos from a JSON profile."""
+  with open(profile, 'rb') as f:
+    trace_events = json.load(f)['traceEvents']
+  return [
+      e['name']
+      for e in trace_events
+      if e.get('cat') == 'Fetching repository' and e['ph'] == 'i'
+  ]
+
+
 def integrity(data):
   """Calculate the integration value of the data with sha256."""
   hash_value = hashlib.sha256(data)

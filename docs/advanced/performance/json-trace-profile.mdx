@@ -76,6 +76,21 @@ $ zcat $(../bazel-6.0.0rc1-linux-x86_64 info output_base)/command.profile.gz | j
 [...]
 ```
 
+### External repositories {#external-repositories}
+
+The profile also explains why Bazel fetched an external repository and why it
+didn't add the fetched repository to the repo contents cache. These explanations
+are events without a duration in the `Fetching repository` category:
+
+```
+$ zcat $(bazel info output_base)/command.profile.gz | jq -r '.traceEvents[] | select(.cat == "Fetching repository" and .ph == "i") | .name'
+Fetching @@+repo+foo: local repo contents cache: environment variable CC changed
+Fetching @@+repo+bar: file info or contents of @@//bar.lock changed; local repo contents cache: no entry for the current Bazel version, flags, host OS and architecture, repo rule definition, repo mapping, attributes
+Not caching @@+repo+bar: the repo rule didn't return repo_metadata(reproducible = True)
+```
+
+The events contain the names of environment variables, but not their values.
+
 ## Profile information {#profile-information}
 
 The profile contains multiple rows. Usually the bulk of rows represent Bazel

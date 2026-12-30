@@ -21,6 +21,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSortedMap;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
@@ -36,6 +37,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkSemantics;
@@ -47,14 +49,28 @@ public class DigestWriter {
   // when we decide to update the format.
   private static final int MARKER_FILE_VERSION = 8;
 
+  /** Returned by {@link #areRepositoryAndMarkerFileConsistent} if there is no marker file. */
+  static final String NOT_FETCHED_YET = "repo hasn't been fetched yet";
+
   private final BlazeDirectories directories;
   final String predeclaredInputHash;
+
+  /**
+   * A description of the inputs covered by {@link #predeclaredInputHash}. Names the environment
+   * variables declared by the repo rule but doesn't contain their values, which can be secret.
+   */
+  final String predeclaredInputs;
+
   final Path markerPath;
 
   private DigestWriter(
-      BlazeDirectories directories, RepositoryName repositoryName, String predeclaredInputHash) {
+      BlazeDirectories directories,
+      RepositoryName repositoryName,
+      String predeclaredInputHash,
+      String predeclaredInputs) {
     this.directories = directories;
     this.predeclaredInputHash = predeclaredInputHash;
+    this.predeclaredInputs = predeclaredInputs;
     this.markerPath = getMarkerPath(directories, repositoryName);
   }
 
@@ -72,7 +88,11 @@ public class DigestWriter {
     if (predeclaredInputHash == null) {
       return null;
     }
-    return new DigestWriter(directories, repositoryName, predeclaredInputHash);
+    return new DigestWriter(
+        directories,
+        repositoryName,
+        predeclaredInputHash,
+        describePredeclaredInputs(repoDefinition.repoRule().environ()));
   }
 
   void writeMarkerFile(List<RepoRecordedInput.WithValue> recordedInputValues)
@@ -108,7 +128,7 @@ public class DigestWriter {
   /**
    * Checks if the state of the repo in the filesystem is consistent with its current definition.
    * Returns {@link Optional#empty()} if they are consistent; otherwise, returns a description of
-   * why they are not.
+   * why they are not, which names changed environment variables but doesn't contain their values.
    *
    * <p>This method treats a missing Skyframe dependency as if the repo is not up to date. The
    * caller is responsible for checking {@code env.valuesMissing()}.
@@ -117,19 +137,20 @@ public class DigestWriter {
       throws RepositoryFunctionException, InterruptedException {
     try {
       if (!markerPath.exists()) {
-        return Optional.of("repo hasn't been fetched yet");
+        return Optional.of(NOT_FETCHED_YET);
       }
       String content = FileSystemUtils.readContent(markerPath, ISO_8859_1);
       Optional<ImmutableList<RepoRecordedInput.WithValue>> recordedInputValues =
           readMarkerFile(content, Preconditions.checkNotNull(predeclaredInputHash));
       if (recordedInputValues.isEmpty()) {
-        return Optional.of("Bazel version, flags, repo rule definition or attributes changed");
+        return Optional.of(describeUnusableMarkerFile(content));
       }
       // Check inputs in batches to prevent Skyframe cycles caused by outdated dependencies.
       for (ImmutableList<RepoRecordedInput.WithValue> batch :
           RepoRecordedInput.WithValue.splitIntoBatches(recordedInputValues.get())) {
         Optional<String> outdatedReason =
-            RepoRecordedInput.isAnyValueOutdated(env, directories, batch);
+            RepoRecordedInput.isAnyValueOutdated(
+                env, directories, batch, /* includeEnvValues= */ false);
         if (outdatedReason.isPresent()) {
           return outdatedReason;
         }
@@ -177,6 +198,32 @@ public class DigestWriter {
     return Optional.of(recordedInputValues.build());
   }
 
+  /** Describes why {@link #readMarkerFile} returned nothing for the given content. */
+  private String describeUnusableMarkerFile(String content) {
+    String hash = Iterables.getFirst(Splitter.on('\n').omitEmptyStrings().split(content), "");
+    if (hash.equals(predeclaredInputHash)) {
+      return "malformed marker file entry encountered";
+    }
+    // The hash is the SHA-256 returned by Fingerprint.
+    if (hash.matches("[0-9a-f]{64}")) {
+      return "one of these changed: " + predeclaredInputs;
+    }
+    // CRLF line endings are not accepted on purpose: with core.autocrlf, Git converts not only the
+    // marker file of a vendored repo but also its text files, which then differ from the fetched
+    // ones.
+    return "malformed marker file, for example empty or with CRLF line endings";
+  }
+
+  private static String describePredeclaredInputs(Set<String> environ) {
+    String inputs =
+        "Bazel version, flags, host OS and architecture, repo rule definition, repo mapping,"
+            + " attributes";
+    return environ.isEmpty()
+        ? inputs
+        : inputs + ", environment variables " + String.join(", ", environ);
+  }
+
+  // Keep describePredeclaredInputs in sync with the inputs of this hash.
   @Nullable
   static String computePredeclaredInputHash(
       Environment env, RepoDefinition repoDefinition, StarlarkSemantics starlarkSemantics)

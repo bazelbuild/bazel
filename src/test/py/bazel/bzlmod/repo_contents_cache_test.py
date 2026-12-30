@@ -28,6 +28,13 @@ from src.test.py.bazel import test_base
 from src.test.py.bazel.bzlmod.test_utils import BazelRegistry
 from src.test.py.bazel.bzlmod.test_utils import integrity
 from src.test.py.bazel.bzlmod.test_utils import read
+from src.test.py.bazel.bzlmod.test_utils import read_fetch_events
+
+# The inputs that Bazel can't tell apart if one of them changed.
+PREDECLARED_INPUTS = (
+    'Bazel version, flags, host OS and architecture, repo rule'
+    ' definition, repo mapping, attributes'
+)
 
 
 class RepoContentsCacheTest(test_base.TestBase):
@@ -400,6 +407,308 @@ class RepoContentsCacheTest(test_base.TestBase):
         ['build', '@my_repo//:haha'], env_add={'LOLOL': 'lol'}
     )
     self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+  def testProfileExplainsFetch(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile('data.txt', ['one'])
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  rctx.getenv("LOLOL")',
+            '  rctx.watch(Label("@//:data.txt"))',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl, environ=["DECLARED"],'
+            ' attrs={"value": attr.string()})',
+        ],
+    )
+    profile = self.Path('profile.json')
+
+    def build_and_get_events(value, *args, declared='secret_a'):
+      _, _, stderr = self.RunBazel(
+          ['build', '@my_repo//:haha', '--profile=' + profile, *args],
+          env_add={'LOLOL': value, 'DECLARED': declared},
+      )
+      # The reasons are only in the profile, and values of environment variables
+      # aren't even there since they can be secret.
+      self.assertNotIn('repo contents cache', '\n'.join(stderr))
+      self.assertNotIn(b'secret_', read(profile))
+      return [e for e in read_fetch_events(profile) if '@@+repo+my_repo' in e]
+
+    prefix = 'Fetching @@+repo+my_repo: '
+    cache_prefix = prefix + 'local repo contents cache: '
+    predeclared_inputs = (
+        PREDECLARED_INPUTS + ', environment variables DECLARED'
+    )
+    self.assertEqual(
+        build_and_get_events('secret_one'),
+        [cache_prefix + 'no entry for the current ' + predeclared_inputs],
+    )
+    self.assertEqual(
+        build_and_get_events('secret_two'),
+        [cache_prefix + 'environment variable LOLOL changed'],
+    )
+    # Both entries are outdated for the same reason.
+    self.assertEqual(
+        build_and_get_events('secret_three'),
+        [cache_prefix + 'environment variable LOLOL changed'],
+    )
+    # Neither a cache hit nor an up-to-date repo is fetched.
+    self.assertEqual(build_and_get_events('secret_one'), [])
+    self.assertEqual(build_and_get_events('secret_one'), [])
+
+    no_cache = '--repo_contents_cache='
+    self.RunBazel(['clean', '--expunge'])
+    self.assertEqual(
+        build_and_get_events('secret_one', no_cache),
+        [prefix + "repo hasn't been fetched yet"],
+    )
+    self.assertEqual(
+        build_and_get_events('secret_two', no_cache),
+        [prefix + 'environment variable LOLOL changed'],
+    )
+    self.ScratchFile('data.txt', ['two'])
+    self.assertEqual(
+        build_and_get_events('secret_two', no_cache),
+        [prefix + 'file info or contents of @@//data.txt changed'],
+    )
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo", value = "new")',
+        ],
+    )
+    self.assertEqual(
+        build_and_get_events('secret_two', no_cache),
+        [prefix + 'one of these changed: ' + predeclared_inputs],
+    )
+    self.assertEqual(
+        build_and_get_events('secret_two', no_cache, declared='secret_b'),
+        [prefix + 'one of these changed: ' + predeclared_inputs],
+    )
+
+    # The inputs are the same, but the marker file is damaged.
+    _, stdout, _ = self.RunBazel(['info', 'output_base'])
+    self.RunBazel(['shutdown'])
+    marker = stdout[0].strip() + '/external/@+repo+my_repo.marker'
+    with open(marker, 'a') as f:
+      f.write('damaged\n')
+    self.assertEqual(
+        build_and_get_events('secret_two', no_cache, declared='secret_b'),
+        [prefix + 'malformed marker file entry encountered'],
+    )
+    self.RunBazel(['shutdown'])
+    with open(marker, 'w'):
+      pass
+    self.assertEqual(
+        build_and_get_events('secret_two', no_cache, declared='secret_b'),
+        [
+            prefix
+            + 'malformed marker file, for example empty or with CRLF line'
+            ' endings'
+        ],
+    )
+
+  def testProfileExplainsFetchAfterRepoMappingChange(self):
+    for module in ('foo', 'bar'):
+      self.ScratchFile(
+          module + '/MODULE.bazel', ['module(name = "%s")' % module]
+      )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'DATA = Label("@data")',
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    profile = self.Path('profile.json')
+
+    def build_and_get_events(foo_repo_name, bar_repo_name):
+      self.ScratchFile(
+          'MODULE.bazel',
+          [
+              'repo = use_repo_rule("//:repo.bzl", "repo")',
+              'repo(name = "my_repo")',
+              'bazel_dep(name = "foo", repo_name = "%s")' % foo_repo_name,
+              'local_path_override(module_name = "foo", path = "foo")',
+              'bazel_dep(name = "bar", repo_name = "%s")' % bar_repo_name,
+              'local_path_override(module_name = "bar", path = "bar")',
+          ],
+      )
+      self.RunBazel([
+          'build',
+          '@my_repo//:haha',
+          '--profile=' + profile,
+          '--repo_contents_cache=',
+      ])
+      return [e for e in read_fetch_events(profile) if '@@+repo+my_repo' in e]
+
+    prefix = 'Fetching @@+repo+my_repo: '
+    self.assertEqual(
+        build_and_get_events('data', 'bar'),
+        [prefix + "repo hasn't been fetched yet"],
+    )
+    # Only the repo that @data refers to changes.
+    self.assertEqual(
+        build_and_get_events('foo', 'data'),
+        [prefix + 'one of these changed: ' + PREDECLARED_INPUTS],
+    )
+
+  def testProfileExplainsForcedFetch(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.RunBazel(['build', '@my_repo//:haha'])
+
+    profile = self.Path('profile.json')
+    self.RunBazel(
+        ['fetch', '--force', '--repo=@my_repo', '--profile=' + profile]
+    )
+    self.assertIn(
+        'Fetching @@+repo+my_repo: the command forces a fetch',
+        read_fetch_events(profile),
+    )
+
+  def testProfileExplainsFetchAfterRecordedInputsDisappeared(self):
+    if self.IsWindows():
+      self.skipTest('Requires creating symlinks')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.RunBazel(['build', '@my_repo//:haha'])
+    recorded_inputs = os.readlink(self.repoDir('my_repo')) + '.recorded_inputs'
+    self.RunBazel(['clean', '--expunge'])
+
+    # Like a file that is deleted after Bazel listed the cache, a dangling
+    # symlink is listed but doesn't exist.
+    os.remove(recorded_inputs)
+    os.symlink('missing', recorded_inputs)
+
+    profile = self.Path('profile.json')
+    self.RunBazel(['build', '@my_repo//:haha', '--profile=' + profile])
+    self.assertEqual(
+        [e for e in read_fetch_events(profile) if '@@+repo+my_repo' in e],
+        [
+            'Fetching @@+repo+my_repo: local repo contents cache: the recorded'
+            ' inputs of an entry are missing'
+        ],
+    )
+
+  def testProfileExplainsWhyRepoIsNotCached(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'cached = use_repo_rule("//:repo.bzl", "cached")',
+            'cached(name = "cached")',
+            'not_reproducible = use_repo_rule("//:repo.bzl",'
+            ' "not_reproducible")',
+            'not_reproducible(name = "not_reproducible")',
+            'local = use_repo_rule("//:repo.bzl", "local")',
+            'local(name = "local")',
+            'linking = use_repo_rule("//:repo.bzl", "linking")',
+            'linking(name = "linking")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _cached_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'cached = repository_rule(_cached_impl)',
+            'local = repository_rule(_cached_impl, local = True)',
+            '',
+            'def _not_reproducible_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            'not_reproducible = repository_rule(_not_reproducible_impl)',
+            '',
+            'def _linking_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  cached = rctx.path(Label("@cached//:BUILD")).dirname',
+            '  rctx.symlink(cached, "link_a")',
+            '  rctx.symlink(cached, "link_b")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'linking = repository_rule(_linking_impl)',
+        ],
+    )
+    repos = ['cached', 'linking', 'local', 'not_reproducible']
+
+    def build_and_get_events(*args):
+      profile = self.Path('profile.json')
+      self.RunBazel(
+          ['build', '--profile=' + profile, *args]
+          + ['@%s//:haha' % repo for repo in repos]
+      )
+      return sorted(
+          e
+          for e in read_fetch_events(profile)
+          if e.startswith('Not caching ')
+          and any('@@+%s+%s' % (repo, repo) in e for repo in repos)
+      )
+
+    linking, local, not_reproducible = build_and_get_events()
+    # Without support for symlinks, the target stays absolute on Windows.
+    target = '.+' if self.IsWindows() else r'\.\./\+cached\+cached'
+    self.assertRegex(
+        linking,
+        r'^Not caching @@\+linking\+linking locally: symlink link_a -> '
+        + target
+        + r" isn't portable \(and 1 more\)$",
+    )
+    self.assertEqual(
+        local, 'Not caching @@+local+local: the repo rule is local'
+    )
+    self.assertEqual(
+        not_reproducible,
+        "Not caching @@+not_reproducible+not_reproducible: the repo rule didn't"
+        ' return repo_metadata(reproducible = True)',
+    )
+
+    # Nothing to explain if there is no cache.
+    self.RunBazel(['clean', '--expunge'])
+    self.assertEmpty(build_and_get_events('--repo_contents_cache='))
 
   def testNoThrashingBetweenWorkspaces(self):
     module_bazel_lines = [
