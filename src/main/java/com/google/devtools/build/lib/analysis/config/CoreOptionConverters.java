@@ -35,7 +35,6 @@ import com.google.common.collect.Maps;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.LabelSyntaxException;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
-import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.packages.Type;
 import com.google.devtools.common.options.Converter;
 import com.google.devtools.common.options.Converters.BooleanConverter;
@@ -381,9 +380,11 @@ public class CoreOptionConverters {
           conversionContext instanceof RepositoryMapping,
           "bad conversion context type: %s",
           conversionContext.getClass().getName());
-      // This can happen in the second round of option parsing.
+      // This can happen in the second round of option parsing, where the mapping is that of the main
+      // repo, or when parsing the flags of a platform, which may be defined in any repo.
+      RepositoryMapping repoMapping = (RepositoryMapping) conversionContext;
       return Label.parseWithRepoContext(
-          input, Label.RepoContext.of(RepositoryName.MAIN, (RepositoryMapping) conversionContext));
+          input, Label.RepoContext.of(repoMapping.contextRepo(), repoMapping));
     } catch (LabelSyntaxException e) {
       throw new OptionsParsingException(e.getMessage());
     }
