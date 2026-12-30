@@ -73,6 +73,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.SortedMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -211,9 +212,19 @@ final class WorkerSpawnRunner implements SpawnRunner {
       SandboxInputs inputFiles;
       try (SilentCloseable c1 =
           Profiler.instance().profile(ProfilerTask.WORKER_SETUP, "Setting up inputs")) {
+        SortedMap<PathFragment, ActionInput> inputMapping =
+            context.getInputMapping(/* willAccessRepeatedly= */ true);
+        // The metadata lets a sandboxed worker keep unchanged copies of inputs that it may still
+        // hold open on Windows; see SandboxHelpers.cleanExisting.
         inputFiles =
-            SandboxHelpers.processInputFiles(
-                context.getInputMapping(/* willAccessRepeatedly= */ true), execRoot);
+            SandboxHelpers.processInputFiles(inputMapping, execRoot)
+                .withInputMetadata(
+                    path -> {
+                      ActionInput input = inputMapping.get(path);
+                      return input == null || input instanceof VirtualActionInput
+                          ? null
+                          : inputFileCache.getInputMetadata(input);
+                    });
       }
       SandboxOutputs outputs = SandboxHelpers.getOutputs(spawn);
 

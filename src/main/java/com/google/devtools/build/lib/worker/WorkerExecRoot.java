@@ -36,6 +36,7 @@ final class WorkerExecRoot {
   private final List<PathFragment> extraDirs;
 
   private final boolean useInMemoryTracking;
+  private boolean cleared = false;
   @Nullable private SandboxContents sandboxContents;
   private long sandboxContentsTimestamp;
 
@@ -61,6 +62,13 @@ final class WorkerExecRoot {
       SandboxOutputs outputs,
       TreeDeleter treeDeleter)
       throws IOException, InterruptedException {
+    if (!cleared) {
+      // A directory left by an earlier worker with the same ID (e.g. of a killed server, or one
+      // whose workDir could not be deleted) must not be reused: cleanExisting would keep its
+      // copies of inputs if they look unchanged, but they may belong to a different worker.
+      workDir.getParentDirectory().deleteTree();
+      cleared = true;
+    }
     workDir.createDirectoryAndParents();
 
     // First compute all the inputs and directories that we need. This is based only on
@@ -95,7 +103,8 @@ final class WorkerExecRoot {
         workDir,
         treeDeleter,
         execRoot,
-        sandboxContents);
+        sandboxContents,
+        workerFiles);
 
     // Finally, create anything that is still missing. This is non-strict only for historical
     // reasons, we haven't seen what would break if we make it strict.
