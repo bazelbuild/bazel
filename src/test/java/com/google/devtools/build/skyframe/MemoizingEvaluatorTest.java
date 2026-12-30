@@ -602,6 +602,49 @@ public abstract class MemoizingEvaluatorTest {
   }
 
   @Test
+  public void deleteDirtyPreservesPendingDeletionsAndStillTracksSurvivors() throws Exception {
+    SkyKey source = nonHermeticKey("source");
+    SkyKey stable = skyKey("stable");
+    SkyKey survivor = skyKey("survivor");
+    SkyKey pending = skyKey("pending");
+    StringValue fixed = new StringValue("fixed");
+    tester.set(source, new StringValue("before"));
+    tester
+        .getOrCreate(stable)
+        .setBuilder((key, env) -> env.getValue(source) == null ? null : fixed);
+    tester.getOrCreate(pending).addDependency(stable).setComputedValue(COPY);
+    tester.eval(/* keepGoing= */ false, pending);
+
+    // Six rejected keys make transferring the set cheaper even with two prunable keys and one
+    // pending deletion.
+    SkyKey[] newer = new SkyKey[7];
+    newer[0] = survivor;
+    tester.getOrCreate(survivor).addDependency(stable).setComputedValue(COPY);
+    for (int i = 1; i < newer.length; i++) {
+      newer[i] = skyKey("rejected" + i);
+      tester.getOrCreate(newer[i]).addDependency(source).setComputedValue(COPY);
+    }
+    tester.eval(/* keepGoing= */ false, newer);
+
+    tester.set(source, new StringValue("after"));
+    tester.invalidate();
+    tester.eval(/* keepGoing= */ false, stable);
+
+    // Only pending is two versions old. Pruning would keep it, so merging pending deletions
+    // must take precedence.
+    tester.evaluator.deleteDirty(2, /* keepChangePrunableNodes= */ false);
+    tester.evaluator.deleteDirty(0, /* keepChangePrunableNodes= */ true);
+    tester.eval(/* keepGoing= */ false, new String[0]);
+    assertThat(tester.evaluator.getValues().keySet())
+        .containsExactly(source, stable, survivor, ErrorTransienceValue.KEY);
+
+    // The next collection must still see the dirty node that pruning spared.
+    tester.evaluator.deleteDirty(0, /* keepChangePrunableNodes= */ false);
+    tester.eval(/* keepGoing= */ false, new String[0]);
+    assertThat(tester.evaluator.getValues()).doesNotContainKey(survivor);
+  }
+
+  @Test
   public void deleteDirtyKeepsChangePrunableChain() throws Exception {
     // d -> bPrime -> b -> a, and c -> b. Changing a so that b change-prunes and evaluating only c
     // leaves bPrime and d as unenqueued dirty orphans. bPrime is verifiable-clean because its dep b

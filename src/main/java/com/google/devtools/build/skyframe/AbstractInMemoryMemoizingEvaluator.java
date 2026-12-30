@@ -238,11 +238,7 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
     // An unenqueued dirty node was last changed in an earlier evaluation or in
     // the current graph version. With a zero window they are all eligible.
     if (versionAgeLimit == 0 && !keepChangePrunableNodes) {
-      Set<SkyKey> dirtyKeys = progressReceiver.getAndClearUnenqueuedDirtyKeys();
-      if (!dirtyKeys.isEmpty()) {
-        dirtyKeys.addAll(valuesToDelete);
-        valuesToDelete = dirtyKeys;
-      }
+      scheduleAllDirtyKeysExcept(ImmutableSet.of());
       return;
     }
 
@@ -263,6 +259,17 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
       toKeep = ImmutableSet.of();
     }
 
+    int rejected = dirtyKeys.size() - toKeep.size();
+    if (rejected == 0) {
+      return;
+    }
+    // With a zero window all rejected keys are old enough. Reusing the tracker's set costs a
+    // removal and an insertion per survivor, plus an insertion per pending deletion.
+    if (versionAgeLimit == 0 && 2L * toKeep.size() + valuesToDelete.size() < rejected) {
+      scheduleAllDirtyKeysExcept(toKeep);
+      return;
+    }
+
     valuesToDelete.addAll(
         Sets.filter(
             dirtyKeys,
@@ -274,6 +281,14 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
               checkState(entry.isDirty(), skyKey);
               return entry.getVersion().atMost(threshold);
             }));
+  }
+
+  private void scheduleAllDirtyKeysExcept(ImmutableSet<SkyKey> toKeep) {
+    Set<SkyKey> dirtyKeys = progressReceiver.takeDirtyKeysForDeletion(toKeep);
+    if (!dirtyKeys.isEmpty()) {
+      dirtyKeys.addAll(valuesToDelete);
+      valuesToDelete = dirtyKeys;
+    }
   }
 
   @Override
