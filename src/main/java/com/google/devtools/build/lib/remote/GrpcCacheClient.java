@@ -77,7 +77,9 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
@@ -86,6 +88,8 @@ import javax.annotation.Nullable;
 @ThreadSafe
 public class GrpcCacheClient extends RemoteCacheClient implements MissingDigestsFinder {
   private static final GoogleLogger logger = GoogleLogger.forEnclosingClass();
+
+  private static final int MAX_WRITE_BUFFER_SIZE = 64 * 1024;
 
   private static final class SizeLimitingOutputStream extends OutputStream {
     private final CountingOutputStream out;
@@ -131,6 +135,10 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
   private final RemoteRetrier retrier;
   private final ByteStreamUploader uploader;
   private final int maxMissingBlobsDigestsPerMessage;
+
+  // Bound idle scratch space independently of the number of RPCs in flight.
+  private final Queue<byte[]> writeBuffers =
+      new ArrayBlockingQueue<>(Runtime.getRuntime().availableProcessors());
 
   private final AtomicBoolean closed = new AtomicBoolean();
 
@@ -574,7 +582,11 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
               public void onNext(ReadResponse readResponse) {
                 ByteString data = readResponse.getData();
                 try {
-                  data.writeTo(out);
+                  if (compressed || data.isEmpty()) {
+                    data.writeTo(out);
+                  } else {
+                    writeUncompressed(data, sizeLimitedOut);
+                  }
                 } catch (IOException e) {
                   // The output stream either refused to accept more bytes than expected for the
                   // digest or was closed due to cancellation (e.g. dynamic execution choosing the
@@ -644,6 +656,28 @@ public class GrpcCacheClient extends RemoteCacheClient implements MissingDigests
               }
             });
     return future;
+  }
+
+  private void writeUncompressed(ByteString data, SizeLimitingOutputStream out) throws IOException {
+    // Reject an oversized response before writing any part of it.
+    out.checkSize(data.size());
+
+    // ByteString.writeTo allocates a defensive copy on every response. Borrow a buffer
+    // only for the synchronous write so a stalled RPC doesn't retain it.
+    int size = Math.min(data.size(), MAX_WRITE_BUFFER_SIZE);
+    byte[] buffer = writeBuffers.poll();
+    if (buffer == null || buffer.length < size) {
+      buffer = new byte[size];
+    }
+    try {
+      var input = data.newInput();
+      int n;
+      while ((n = input.read(buffer)) != -1) {
+        out.write(buffer, 0, n);
+      }
+    } finally {
+      writeBuffers.offer(buffer);
+    }
   }
 
   @Override
