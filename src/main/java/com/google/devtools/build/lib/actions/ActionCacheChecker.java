@@ -417,6 +417,12 @@ public class ActionCacheChecker {
         TreeArtifactValue.Builder merged = TreeArtifactValue.newBuilder(parent);
         childValues.forEach(merged::putChild);
         archivedRepresentation.ifPresent(merged::setArchivedRepresentation);
+        // A real directory in the place of a symlink has to be used as is: planting the symlink
+        // would require deleting its contents.
+        if (filesystemTreeMetadata == null
+            || filesystemTreeMetadata.getResolvedPath().isPresent()) {
+          cachedTreeMetadata.resolvedPath().ifPresent(merged::setResolvedPath);
+        }
 
         mergedTreeMetadata.put(parent, merged.build());
       } else {

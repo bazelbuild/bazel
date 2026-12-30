@@ -902,75 +902,109 @@ public final class SkyframeActionExecutor {
               actionExecutionSalt,
               outputChecker,
               useArchivedTreeArtifacts(action));
-
-      if (token == null) {
-        boolean eventPosted = false;
-
-        if (action instanceof NotifyOnActionCacheHit notify) {
-          ExtendedEventHandler contextEventHandler = selectEventHandler(action);
-          ActionCachedContext context =
-              new ActionCachedContext() {
-                @Override
-                public ExtendedEventHandler getEventHandler() {
-                  return contextEventHandler;
-                }
-
-                @Override
-                public Path getExecRoot() {
-                  return executorEngine.getExecRoot();
-                }
-
-                @Override
-                public ArtifactPathResolver getPathResolver() {
-                  return artifactPathResolver;
-                }
-
-                @Override
-                public <T extends ActionContext> T getContext(Class<? extends T> type) {
-                  return executorEngine.getContext(type);
-                }
-              };
-          boolean recordActionCacheHit = notify.actionCacheHit(context);
-          if (!recordActionCacheHit) {
-            token =
-                actionCacheChecker.getTokenUnconditionallyAfterFailureToRecordActionCacheHit(
-                    action,
-                    resolvedCacheArtifacts,
-                    clientEnv,
-                    getOutputPermissions(),
-                    handler,
-                    inputMetadataProvider,
-                    outputMetadataStore,
-                    actionExecutionSalt,
-                    outputChecker,
-                    useArchivedTreeArtifacts(action));
-          }
-        }
-
-        // We still need to check the outputs so that output file data is available to the value.
-        // Filesets cannot be cached in the action cache, so it is fine to pass null here.
-        var unused =
-            checkOutputs(
-                action,
-                outputMetadataStore,
-                /* actionExecutionContext= */ null,
-                /* isActionCacheHitForMetrics= */ true,
-                // A shared action can repopulate the cache after rewind eviction. Only check
-                // accepted hits, not hits rejected by NotifyOnActionCacheHit above.
-                token == null ? previousOutputs : null,
-                /* fileOutErr= */ null);
-        if (!eventPosted) {
-          eventHandler.post(
-              new CachedActionEvent(
-                  action, inputMetadataProvider, actionStartTime, BlazeClock.nanoTime()));
-        }
-      }
     } finally {
       if (cacheHitSemaphore != null) {
         cacheHitSemaphore.release();
       }
     }
+
+    // Not guarded by the semaphore since this may wait for downloads.
+    if (token == null && !finalizeActionCacheHit(action, outputMetadataStore)) {
+      token =
+          actionCacheChecker.getTokenUnconditionallyAfterFailureToRecordActionCacheHit(
+              action,
+              resolvedCacheArtifacts,
+              clientEnv,
+              getOutputPermissions(),
+              handler,
+              inputMetadataProvider,
+              outputMetadataStore,
+              actionExecutionSalt,
+              outputChecker,
+              useArchivedTreeArtifacts(action));
+    }
+
+    if (token == null) {
+      boolean eventPosted = false;
+
+      if (action instanceof NotifyOnActionCacheHit notify) {
+        ExtendedEventHandler contextEventHandler = selectEventHandler(action);
+        ActionCachedContext context =
+            new ActionCachedContext() {
+              @Override
+              public ExtendedEventHandler getEventHandler() {
+                return contextEventHandler;
+              }
+
+              @Override
+              public Path getExecRoot() {
+                return executorEngine.getExecRoot();
+              }
+
+              @Override
+              public ArtifactPathResolver getPathResolver() {
+                return artifactPathResolver;
+              }
+
+              @Override
+              public <T extends ActionContext> T getContext(Class<? extends T> type) {
+                return executorEngine.getContext(type);
+              }
+            };
+        boolean recordActionCacheHit = notify.actionCacheHit(context);
+        if (!recordActionCacheHit) {
+          token =
+              actionCacheChecker.getTokenUnconditionallyAfterFailureToRecordActionCacheHit(
+                  action,
+                  resolvedCacheArtifacts,
+                  clientEnv,
+                  getOutputPermissions(),
+                  handler,
+                  inputMetadataProvider,
+                  outputMetadataStore,
+                  actionExecutionSalt,
+                  outputChecker,
+                  useArchivedTreeArtifacts(action));
+        }
+      }
+
+      // We still need to check the outputs so that output file data is available to the value.
+      // Filesets cannot be cached in the action cache, so it is fine to pass null here.
+      var unused =
+          checkOutputs(
+              action,
+              outputMetadataStore,
+              /* actionExecutionContext= */ null,
+              /* isActionCacheHitForMetrics= */ true,
+              // A shared action can repopulate the cache after rewind eviction. Only check
+              // accepted hits, not hits rejected by NotifyOnActionCacheHit above.
+              token == null ? previousOutputs : null,
+              /* fileOutErr= */ null);
+      if (!eventPosted) {
+        eventHandler.post(
+            new CachedActionEvent(
+                action, inputMetadataProvider, actionStartTime, BlazeClock.nanoTime()));
+      }
+    }
     return token;
+  }
+
+  /**
+   * Makes the requested outputs of an action available locally after an action cache hit.
+   *
+   * @return false if this isn't possible, in which case the action has to be executed
+   */
+  private boolean finalizeActionCacheHit(Action action, OutputMetadataStore outputMetadataStore)
+      throws InterruptedException {
+    try (SilentCloseable c =
+        Profiler.instance().profile(ProfilerTask.INFO, "outputService.finalizeActionCacheHit")) {
+      outputService.finalizeActionCacheHit(action, outputMetadataStore);
+      return true;
+    } catch (ExecException | IOException e) {
+      logger.atWarning().withCause(e).log(
+          "unable to obtain cached outputs, executing action: '%s'", action);
+      return false;
+    }
   }
 
   void updateActionCache(

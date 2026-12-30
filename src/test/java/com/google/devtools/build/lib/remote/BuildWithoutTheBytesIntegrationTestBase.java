@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.RunningActionEvent;
 import com.google.devtools.build.lib.analysis.TargetCompleteEvent;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.exec.TestPolicy;
 import com.google.devtools.build.lib.runtime.commands.InfoCommand;
 import com.google.devtools.build.lib.runtime.commands.RunCommand;
@@ -481,8 +482,8 @@ public abstract class BuildWithoutTheBytesIntegrationTestBase extends BuildInteg
     buildTarget("//:foobar");
     waitDownloads();
 
-    // Assert: out/foobar.txt is downloaded
-    assertThat(actionEventCollector.getActionExecutedEvents()).hasSize(1);
+    // Assert: out/foobar.txt is downloaded without executing its generating action again
+    assertThat(actionEventCollector.getActionExecutedEvents()).isEmpty();
     assertValidOutputFile("out/foobar.txt", "foo\nbar\n");
   }
 
@@ -2455,6 +2456,188 @@ public abstract class BuildWithoutTheBytesIntegrationTestBase extends BuildInteg
         "//:consume_outputs", "combined_output.txt", "shared contentshared content");
     assertOnlyOutputRemoteContent("//:gen1", "shared.txt", "shared content");
     assertOnlyOutputRemoteContent("//:gen2", "shared.txt", "shared content");
+  }
+
+  @Test
+  public void sharedActionCacheHit_missingOutputDownloaded_otherOutputInUse() throws Exception {
+    // Disable on Windows since mkfifo doesn't work there.
+    assumeFalse(OS.getCurrent() == OS.WINDOWS);
+    Path readerStarted = getWorkspace().getRelative("reader_started");
+    Path readerMayFinish = getWorkspace().getRelative("reader_may_finish");
+    write(
+        "shared_dirs.bzl",
+        """
+        def _shared_dirs_impl(ctx):
+            used = ctx.actions.declare_directory("used")
+            requested = ctx.actions.declare_directory("requested")
+            ctx.actions.run_shell(
+                outputs = [used, requested],
+                command = "echo used > %s/file; echo requested > %s/file" % (
+                    used.path,
+                    requested.path,
+                ),
+            )
+            return [
+                DefaultInfo(files = depset([used])),
+                OutputGroupInfo(requested = depset([requested])),
+            ]
+
+        shared_dirs = rule(_shared_dirs_impl)
+        """);
+    write(
+        "BUILD",
+        String.format(
+            """
+            load(":shared_dirs.bzl", "shared_dirs")
+            shared_dirs(name = "shared1")
+            shared_dirs(name = "shared2")
+            # Enters the directory before the other shared action is evaluated and reads from it
+            # afterwards.
+            genrule(
+                name = "reader",
+                srcs = [":shared1"],
+                outs = ["reader.txt"],
+                cmd = "out=$$PWD/$@; cd $< && echo > %s && read < %s && cat file > $$out",
+                local = True,
+            )
+            filegroup(name = "requested", srcs = [":shared2"], output_group = "requested")
+            filegroup(name = "top", srcs = [":requested", "//slow"])
+            """,
+            readerStarted.getPathString(), readerMayFinish.getPathString()));
+    getWorkspace().getRelative("slow").createDirectoryAndParents();
+    var unused =
+        new CommandBuilder(System.getenv())
+            .addArgs("mkfifo", "slow/BUILD", "reader_started", "reader_may_finish")
+            .setWorkingDir(getWorkspace())
+            .build()
+            .execute();
+
+    // Store the remote metadata of the outputs in the action cache.
+    buildTarget("//:shared1");
+    restartServer();
+
+    var executedActions = new ActionEventCollector();
+    getRuntimeWrapper().registerSubscriber(executedActions);
+    getRuntimeWrapper()
+        .registerSubscriber(
+            new Object() {
+              @Subscribe
+              @AllowConcurrentEvents
+              public void onActionExecuted(ActionExecutedEvent event) throws IOException {
+                maybeFinishReader(event.getAction().getOwner().getLabel());
+              }
+
+              @Subscribe
+              @AllowConcurrentEvents
+              public void onCachedAction(CachedActionEvent event) throws IOException {
+                maybeFinishReader(event.getAction().getOwner().getLabel());
+              }
+
+              private void maybeFinishReader(Label label) throws IOException {
+                if (label.toString().equals("//:shared2")) {
+                  writeContent(readerMayFinish, UTF_8, "\n");
+                }
+              }
+            });
+    // Only let the analysis of //:top complete, which requests the second directory, when the
+    // reader is using the first one.
+    new Thread(
+            () -> {
+              try {
+                var unusedContent = readContent(readerStarted);
+                write(
+                    "slow/BUILD",
+                    "filegroup(name = 'slow', visibility = ['//visibility:public'])");
+              } catch (IOException e) {
+                throw new IllegalStateException(e);
+              }
+            })
+        .start();
+    setDownloadToplevel();
+    buildTarget("//:top", "//:reader");
+    waitDownloads();
+
+    assertValidOutputFile("reader.txt", "used\n");
+    assertValidOutputFile("requested/file", "requested\n");
+    assertThat(
+            executedActions.getActionExecutedEvents().stream()
+                .map(event -> event.getAction().getOwner().getLabel().toString()))
+        .containsExactly("//:reader");
+  }
+
+  @Test
+  public void actionCacheHit_partiallyMaterializedDirectory_downloadsMissingFiles()
+      throws Exception {
+    writeOutputDirRule();
+    write(
+        "BUILD",
+        """
+        load(':output_dir.bzl', 'output_dir')
+        output_dir(
+          name = "dir",
+          content_map = {'file-1': '1', 'file-2': '2', 'file-3': '3'}
+        )
+        genrule(name = "proxy", srcs = [":dir"], outs = ["proxy_file"], cmd = "cp $</file-1 $@")
+        """);
+    buildTarget("//:proxy");
+    assertOutputDoesNotExist("dir/file-1");
+    getOutputPath("dir").createDirectoryAndParents();
+    getOutputPath("dir").setWritable(true);
+    writeContent(getOutputPath("dir/file-2"), UTF_8, "2");
+    getOutputPath("dir/file-2").chmod(0555);
+    restartServer();
+
+    var actionEvents = new ActionEventCollector();
+    getRuntimeWrapper().registerSubscriber(actionEvents);
+    addOptions("--remote_download_regex=.*/dir$");
+    buildTarget("//:proxy");
+    waitDownloads();
+
+    assertValidOutputFile("dir/file-1", "1");
+    assertValidOutputFile("dir/file-2", "2");
+    assertValidOutputFile("dir/file-3", "3");
+    assertThat(actionEvents.getActionExecutedEvents()).isEmpty();
+  }
+
+  @Test
+  public void actionCacheHit_symlinkedDirectoryReplacedByRealDirectory_usedByLocalAction(
+      @TestParameter boolean allFilesPresent) throws Exception {
+    writeSymlinkRule();
+    writeOutputDirRule();
+    write(
+        "BUILD",
+        """
+        load(':output_dir.bzl', 'output_dir')
+        load(':symlink.bzl', 'symlink')
+        output_dir(
+          name = "dir",
+          content_map = {'file-1': '1', 'file-2': '2'}
+        )
+        symlink(
+          name = "dir-link",
+          target_artifact = ":dir",
+        )
+        genrule(
+          name = "local",
+          srcs = [":dir-link"],
+          outs = ["local_file"],
+          cmd = "cat $</file-1 $</file-2 > $@",
+          local = True,
+        )
+        """);
+    buildTarget("//:dir-link");
+    Path link = getOutputPath("dir-link");
+    link.delete();
+    link.createDirectoryAndParents();
+    writeContent(link.getRelative("file-1"), UTF_8, "1");
+    if (allFilesPresent) {
+      writeContent(link.getRelative("file-2"), UTF_8, "2");
+    }
+    restartServer();
+
+    buildTarget("//:local");
+
+    assertValidOutputFile("local_file", "12");
   }
 
   @Test

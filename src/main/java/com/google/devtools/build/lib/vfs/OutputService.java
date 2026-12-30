@@ -163,6 +163,15 @@ public interface OutputService {
   void finalizeAction(Action action, OutputMetadataStore outputMetadataStore)
       throws IOException, ExecException, InterruptedException;
 
+  /**
+   * Makes the outputs of an action available locally after an action cache hit, to the extent that
+   * the build requests it.
+   *
+   * <p>If this fails, the action is executed.
+   */
+  default void finalizeActionCacheHit(Action action, OutputMetadataStore outputMetadataStore)
+      throws IOException, ExecException, InterruptedException {}
+
   @Nullable
   BatchStat getBatchStatter();
 
