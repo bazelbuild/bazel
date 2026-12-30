@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.actions.FileStateType;
 import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.actions.FileStateValue.RegularFileStateValueWithContentsProxy;
 import com.google.devtools.build.lib.actions.FileStateValue.RegularFileStateValueWithDigest;
+import com.google.devtools.build.lib.actions.FileStateValue.RegularFileStateValueWithMetadata;
 import com.google.devtools.build.lib.actions.FileValue;
 import com.google.devtools.build.lib.actions.HasDigest;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
@@ -459,7 +460,8 @@ public final class RecursiveFilesystemTraversalFunction implements SkyFunction {
   /**
    * Transform the HasDigest to the appropriate type based on the current state of the digest. If
    * fsVal is type RegularFileStateValue or FileArtifactValue and has a valid digest value, then we
-   * want to convert it to a new FileArtifactValue type. Otherwise if they are of the two
+   * want to convert it to a new FileArtifactValue type. A file whose metadata the file system keeps
+   * in memory already has a FileArtifactValue, which is returned. Otherwise if they are of the two
    * forementioned types but do not have a digest, then we will create a FileArtifactValue using its
    * {@link Path}. Otherwise we will fingerprint the digest and return it as a new {@link
    * HasDigest.ByteStringDigest} object.
@@ -477,6 +479,8 @@ public final class RecursiveFilesystemTraversalFunction implements SkyFunction {
       } else if (fsv instanceof RegularFileStateValueWithContentsProxy rfsv) {
         return FileArtifactValue.createForNormalFileUsingPath(
             path, rfsv.getSize(), rfsv.getContentsProxy(), syscallCache);
+      } else if (fsv instanceof RegularFileStateValueWithMetadata rfsv) {
+        return rfsv.getMetadata();
       }
 
       return new HasDigest.ByteStringDigest(fsv.getValueFingerprint());

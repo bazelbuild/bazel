@@ -23,11 +23,14 @@ import com.github.luben.zstd.ZstdOutputStreamNoFinalizer;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import com.google.common.flogger.GoogleLogger;
+import com.google.common.hash.HashCode;
 import com.google.devtools.build.lib.actions.AbstractAction;
 import com.google.devtools.build.lib.actions.ActionInput;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.Artifact.SourceArtifact;
 import com.google.devtools.build.lib.actions.ExecException;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
+import com.google.devtools.build.lib.actions.FileArtifactValue.DirectoryContents;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.ParamFileActionInput;
 import com.google.devtools.build.lib.actions.RunfilesTree;
@@ -660,7 +663,37 @@ public class CompactSpawnLogContext extends SpawnLogContext {
         return expandTreeArtifact(treeMetadata, root, inputMetadataProvider);
       }
     }
+    if (inputMetadataProvider != null && input instanceof SourceArtifact) {
+      FileArtifactValue metadata = inputMetadataProvider.getInputMetadata(input);
+      DirectoryContents contents = metadata != null ? metadata.getDirectoryContents() : null;
+      if (contents != null) {
+        return expandSourceDirectory(contents);
+      }
+    }
     return expandDirectoryFromFileSystem(root, inputMetadataProvider);
+  }
+
+  /**
+   * Expands a source directory into the files its digest was computed from.
+   *
+   * <p>A source directory can have tens of thousands of files and be an input of many actions.
+   * Reading it here would delay the action being logged and every other action that has the same
+   * directory as an input.
+   */
+  private static List<ExecLogEntry.File> expandSourceDirectory(DirectoryContents contents) {
+    var files = new ArrayList<ExecLogEntry.File>();
+    contents.forEachFile(
+        (path, metadata) ->
+            files.add(
+                ExecLogEntry.File.newBuilder()
+                    .setPath(internalToUnicode(path.getPathString()))
+                    .setDigest(
+                        Digest.newBuilder()
+                            .setHash(HashCode.fromBytes(metadata.getDigest()).toString())
+                            .setSizeBytes(metadata.getSize()))
+                    .build()));
+    files.sort(EXEC_LOG_ENTRY_FILE_COMPARATOR);
+    return files;
   }
 
   /** Expands a tree artifact into its contents as recorded in its metadata. */
