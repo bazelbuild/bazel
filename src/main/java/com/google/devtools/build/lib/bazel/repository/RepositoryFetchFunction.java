@@ -240,7 +240,8 @@ public final class RepositoryFetchFunction implements SkyFunction {
       @Nullable RepositoryDirectoryValue value,
       RepositoryName repositoryName,
       Path repoRoot,
-      ExtendedEventHandler listener) {
+      ExtendedEventHandler listener)
+      throws InterruptedException {
     if (!(value instanceof Success)) {
       return value;
     }
@@ -384,6 +385,9 @@ public final class RepositoryFetchFunction implements SkyFunction {
       DigestWriter.clearMarkerFile(directories, repositoryName);
       // The fetch replaces what the repo links to, also if it fails.
       repoContentsCache.forgetLinkOnDisk(repositoryName.getName());
+      // Downloads check this too, but a repo rule can also write much without one, for example by
+      // cloning a Git repository.
+      repoContentsCache.freeSpaceDuringCommand();
       FetchResult result;
       try (var span =
           Profiler.instance()

@@ -112,6 +112,29 @@ public abstract class RepositoryOptions extends OptionsBase {
   public abstract long getRepoContentsCacheGcMaxSize();
 
   @Option(
+      name = "repo_contents_cache_gc_min_free_space",
+      defaultValue = "0",
+      documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,
+      effectTags = {OptionEffectTag.BAZEL_INTERNAL_CONFIGURATION},
+      converter = ByteSizeConverter.class,
+      help =
+          """
+          Specifies how much disk space garbage collection of the repo contents cache keeps free. If
+          the disk that holds the cache has less free space, the least recently used entries are
+          garbage collected right away until that much is free, no matter how small the cache is.
+          The free space is checked before a repo is fetched, before and after each file that a
+          fetch downloads, when a repo is added to the cache, and when a command ends. Fetches that
+          run in parallel wait while space is being freed. What a fetch writes between two checks
+          can still use up the space, so leave enough for the largest files. The check at the end of
+          a command doesn't wait for `--repo_contents_cache_gc_idle_delay`, but a new command
+          interrupts it. With --batch, there is no such check. Entries that repos in this output
+          base link, and those that a running command or a program started by `bazel run` uses, are
+          kept, so less space can stay free. So are entries of Bazel versions that use the previous
+          layout of the cache. If set to zero, the free space is not checked.
+          """)
+  public abstract long getRepoContentsCacheGcMinFreeSpace();
+
+  @Option(
       name = "repo_contents_cache_gc_idle_delay",
       defaultValue = "5m",
       documentationCategory = OptionDocumentationCategory.BAZEL_CLIENT_OPTIONS,

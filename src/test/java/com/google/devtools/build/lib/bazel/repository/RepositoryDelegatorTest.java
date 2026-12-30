@@ -79,8 +79,12 @@ import com.google.devtools.build.lib.skyframe.SkyFunctions;
 import com.google.devtools.build.lib.skyframe.StarlarkBuiltinsFunction;
 import com.google.devtools.build.lib.testutil.FoundationTestCase;
 import com.google.devtools.build.lib.testutil.TestConstants;
+import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.io.TimestampGranularityMonitor;
+import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileStateKey;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
+import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.SyscallCache;
@@ -95,6 +99,7 @@ import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import net.starlark.java.eval.StarlarkSemantics;
 import org.junit.Before;
@@ -110,6 +115,7 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
   private RecordingDifferencer differencer;
   private Path rootPath;
   private FakeRegistry.Factory registryFactory;
+  private LocalRepoContentsCache repoContentsCache;
 
   @Before
   public void setupDelegator() throws Exception {
@@ -123,9 +129,10 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
             new ServerDirectories(rootPath, rootPath, rootPath),
             rootPath,
             TestConstants.PRODUCT_NAME);
+    repoContentsCache = new LocalRepoContentsCache();
     RepositoryFetchFunction delegatorFunction =
         new RepositoryFetchFunction(
-            ImmutableMap::of, ImmutableMap::of, directories, new LocalRepoContentsCache());
+            ImmutableMap::of, ImmutableMap::of, directories, repoContentsCache);
     AtomicReference<PathPackageLocator> pkgLocator =
         new AtomicReference<>(
             new PathPackageLocator(
@@ -352,6 +359,54 @@ public class RepositoryDelegatorTest extends FoundationTestCase {
         .isInstanceOf(AlreadyReportedRepositoryAccessException.class);
     assertThat(eventHandler.hasErrors()).isTrue();
     assertThat(eventHandler.getEvents()).hasSize(1);
+  }
+
+  @Test
+  public void fetch_freesSpaceInTheRepoContentsCache() throws Exception {
+    // File locks and the free disk space need a real file system.
+    Path cachePath =
+        TestUtils.createUniqueTmpDir(new JavaIoFileSystem(DigestHashFunction.SHA256));
+    Path entryDir =
+        cachePath.getRelative(LocalRepoContentsCache.LAYOUT_DIR).getChild("a".repeat(64));
+    String entryName = UUID.randomUUID().toString();
+    Path entry = entryDir.getChild(entryName);
+    entry.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(entry.getChild("data"), "data");
+    FileSystemUtils.writeContentAsLatin1(
+        entryDir.getChild(entryName + LocalRepoContentsCache.RECORDED_INPUTS_SUFFIX), "inputs");
+    // An earlier server set up the repo with other contents.
+    Path repo = rootPath.getRelative("external/+repo+foo");
+    repo.getParentDirectory().createDirectoryAndParents();
+    repo.createSymbolicLink(entry.asFragment());
+    repoContentsCache.setPath(cachePath);
+    repoContentsCache.setExternalRepoDir(repo.getParentDirectory());
+    repoContentsCache.setMinFreeSpace(Long.MAX_VALUE);
+    // Neither downloads anything nor is added to the cache, which would check the free space too.
+    scratch.file(rootPath.getRelative("BUILD").getPathString());
+    scratch.file(
+        rootPath.getRelative("repo_rule.bzl").getPathString(),
+        "def _impl(repo_ctx):",
+        "    repo_ctx.file('BUILD')",
+        "repo = repository_rule(implementation = _impl)");
+    scratch.overwriteFile(
+        rootPath.getRelative("MODULE.bazel").getPathString(),
+        "repo = use_repo_rule('//:repo_rule.bzl', 'repo')",
+        "repo(name = 'foo')");
+
+    SkyKey key = RepositoryDirectoryValue.key(RepositoryName.createUnvalidated("+repo+foo"));
+    repoContentsCache.startCommand();
+    EvaluationResult<SkyValue> result =
+        evaluator.evaluate(
+            ImmutableList.of(key),
+            EvaluationContext.newBuilder()
+                .setKeepGoing(false)
+                .setParallelism(8)
+                .setEventHandler(new StoredEventHandler())
+                .build());
+    repoContentsCache.endCommand();
+
+    assertThat(result.hasError()).isFalse();
+    assertThat(entry.exists()).isFalse();
   }
 
   @Test

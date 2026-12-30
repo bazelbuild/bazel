@@ -896,6 +896,22 @@ class RepoContentsCacheTest(test_base.TestBase):
 
     self.assertWorkerUsesNewRepo(args)
 
+  def testWorkerRestartedAfterTheDiskWasLow(self):
+    args, old_entry = self.startWorkerThatUsesRepo()
+
+    # No disk has this much free space, so another server deletes all it can.
+    # On Windows, the JDK that the idle workers run from can't be moved.
+    other_dir = self.ScratchDir('other')
+    self.ScratchFile('other/MODULE.bazel')
+    self.CopyFile(self.Path('.bazelrc'), 'other/.bazelrc')
+    self.RunBazel(
+        ['help', '--repo_contents_cache_gc_min_free_space=1000000T'],
+        cwd=other_dir,
+    )
+    self.waitUntil(lambda: not os.path.exists(old_entry))
+
+    self.assertWorkerUsesNewRepo(args)
+
   def testGcOfLinkedDuplicateRollsOverToRemainingEntry(self):
     self.setUpRepoUsedByAction()
     self.RunBazel(['build', '//:gen'])
@@ -980,6 +996,7 @@ class RepoContentsCacheTest(test_base.TestBase):
             'repo = repository_rule(_repo_impl)',
             'def _ext_impl(mctx):',
             '  repo(name = "bar")',
+            '  repo(name = "baz")',
             '  for tag in mctx.modules[0].tags.foo:',
             '    repo(name = "foo-" + tag.version)',
             'ext = module_extension(',
@@ -1000,7 +1017,7 @@ class RepoContentsCacheTest(test_base.TestBase):
             'local_path_override(module_name = "repos", path = "repos")',
             'ext = use_extension("@repos//:repo.bzl", "ext")',
             'ext.foo(version = "%s")' % version,
-            'use_repo(ext, "bar", foo = "foo-%s")' % version,
+            'use_repo(ext, "bar", "baz", foo = "foo-%s")' % version,
         ],
     )
 
@@ -1130,6 +1147,158 @@ class RepoContentsCacheTest(test_base.TestBase):
   def otherOutputBase(self):
     """Returns the startup option for a new output base, which links no entry."""
     return '--output_base=' + tempfile.mkdtemp(dir=self._tests_root)
+
+  def testGc_minFreeSpace(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  print("JUST FETCHED")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+
+    # No disk has this much free space. The check doesn't wait for the default
+    # idle delay.
+    args = [
+        'build',
+        '--repo_contents_cache_gc_min_free_space=1000000T',
+        '@my_repo//:haha',
+    ]
+    _, _, stderr = self.RunBazel(args)
+    stderr = '\n'.join(stderr)
+    self.assertIn('JUST FETCHED', stderr)
+
+    # A server of another output base deletes it: not cached, but also no crash
+    entry = os.readlink(self.repoDir('my_repo'))
+    self.RunBazel(['shutdown'])
+    self.RunBazel([self.otherOutputBase()] + args[:-1])
+    self.waitUntil(lambda: not os.path.exists(entry))
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'])
+    stderr = '\n'.join(stderr)
+    self.assertIn('JUST FETCHED', stderr)
+    self.assertNoUnexpectedWarning(stderr)
+
+  def testGc_minFreeSpace_newServerKeepsLinkedEntries(self):
+    self.setUpVersionedRepo()
+    self.useVersion('1.0')
+    self.RunBazel(['build', '@foo//:haha', '@bar//:haha'])
+    foo = os.readlink(self.repoDir('foo'))
+    bar = os.readlink(self.repoDir('bar'))
+    self.RunBazel(['shutdown'])
+
+    unused = self.addUnusedEntry()
+    # With --batch, only the checks during the command can delete entries, such
+    # as the one before @baz is fetched.
+    _, _, stderr = self.RunBazel([
+        '--batch',
+        'build',
+        '--repo_contents_cache_gc_min_free_space=1000000T',
+        '@baz//:haha',
+    ])
+
+    self.assertIn('JUST FETCHED baz', '\n'.join(stderr))
+    self.assertFalse(os.path.exists(unused))
+    self.assertTrue(os.path.exists(foo))
+    self.assertTrue(os.path.exists(bar))
+    _, _, stderr = self.RunBazel(['build', '@foo//:haha', '@bar//:haha'])
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+  def testGc_minFreeSpace_duringCommand(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "cached_repo", reproducible = True)',
+            'repo(name = "other_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("marker")',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  return rctx.repo_metadata(reproducible=rctx.attr.reproducible)',
+            'repo = repository_rule(',
+            '  _repo_impl,',
+            '  attrs = {"reproducible": attr.bool()},',
+            ')',
+        ],
+    )
+
+    # With --batch, nothing checks the free space after the command.
+    self.RunBazel(['--batch', 'build', '@cached_repo//:haha'])
+    contents_dirs = [
+        f.removesuffix('.recorded_inputs') for f in self.recordedInputsFiles()
+    ]
+    cached_repo = [
+        d for d in contents_dirs if os.path.exists(os.path.join(d, 'marker'))
+    ]
+    self.assertLen(cached_repo, 1)
+
+    # In this output base, @cached_repo would be kept.
+    self.RunBazel([
+        self.otherOutputBase(),
+        '--batch',
+        'build',
+        '--repo_contents_cache_gc_min_free_space=1000000T',
+        '@other_repo//:haha',
+    ])
+    # The command may add entries of other repos that it needs itself.
+    self.assertFalse(os.path.exists(cached_repo[0]))
+
+  def testGc_minFreeSpace_afterOptionParsingFailed(self):
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'repo = use_repo_rule("//:repo.bzl", "repo")',
+            'repo(name = "my_repo")',
+        ],
+    )
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _repo_impl(rctx):',
+            '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'repo = repository_rule(_repo_impl)',
+        ],
+    )
+    self.RunBazel(['build', '@my_repo//:haha'])
+    entry = os.readlink(self.repoDir('my_repo'))
+    self.assertTrue(os.path.exists(entry))
+    # A server of this output base would keep the entry.
+    self.RunBazel(['shutdown'])
+
+    # This fails before a repo is fetched, which would check the space too.
+    exit_code, _, stderr = self.RunBazel(
+        [
+            self.otherOutputBase(),
+            'build',
+            '--repo_contents_cache_gc_min_free_space=1000000T',
+            '--//:undefined=1',
+            '@my_repo//:haha',
+        ],
+        allow_failure=True,
+    )
+    self.assertNotEqual(exit_code, 0)
+    self.assertIn('Error loading option //:undefined', '\n'.join(stderr))
+    # Other entries can stay: on Windows, the tests set --python_path, an alias
+    # of a flag in rules_python, so this server links the entry of that repo.
+    self.waitUntil(lambda: not os.path.exists(entry))
 
   def testGc_multipleServers(self):
     module_bazel_lines = [

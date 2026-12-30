@@ -19,6 +19,7 @@ java_library(
         "DownloadCache.java",
         "LocalRepoContentsCache.java",
         "RepositoryCache.java",
+        "UnreportedFreeSpace.java",
     ],
     deps = [
         "//src/main/java/com/google/devtools/build/lib/server:exec_lock",

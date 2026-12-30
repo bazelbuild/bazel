@@ -72,10 +72,17 @@ public class DownloadManager {
   private int retries = 0;
   @Nullable private Credentials netrcCreds;
   private CredentialFactory credentialFactory = StaticCredentials::new;
+  private FreeSpaceCheck freeSpaceCheck = () -> {};
 
   /** Creates {@code Credentials} from a map of per-{@code URI} authentication headers. */
   public interface CredentialFactory {
     Credentials create(Map<URI, Map<String, List<String>>> authHeaders);
+  }
+
+  /** Makes sure that enough disk space is free, if it can. */
+  @FunctionalInterface
+  public interface FreeSpaceCheck {
+    void run() throws InterruptedException;
   }
 
   /**
@@ -122,6 +129,11 @@ public class DownloadManager {
     this.credentialFactory = credentialFactory;
   }
 
+  /** Sets what runs before each download of a file, and again before the caller extracts it. */
+  public void setFreeSpaceCheck(FreeSpaceCheck freeSpaceCheck) {
+    this.freeSpaceCheck = freeSpaceCheck;
+  }
+
   public Future<Path> startDownload(
       ExecutorService executorService,
       List<URI> originalUrls,
@@ -137,17 +149,20 @@ public class DownloadManager {
     return executorService.submit(
         () -> {
           try (SilentCloseable c = Profiler.instance().profile("fetching: " + context)) {
-            return downloadInExecutor(
-                originalUrls,
-                headers,
-                authHeaders,
-                checksum,
-                canonicalId,
-                type,
-                output,
-                clientEnv,
-                context,
-                mayHardlink);
+            Path downloaded =
+                downloadInExecutor(
+                    originalUrls,
+                    headers,
+                    authHeaders,
+                    checksum,
+                    canonicalId,
+                    type,
+                    output,
+                    clientEnv,
+                    context,
+                    mayHardlink);
+            freeSpaceCheck.run();
+            return downloaded;
           }
         });
   }
@@ -329,6 +344,7 @@ public class DownloadManager {
       throw new IOException(getRewriterBlockedAllUrlsMessage(originalUrls));
     }
 
+    freeSpaceCheck.run();
     for (int attempt = 0; ; ++attempt) {
       try {
         downloader.download(

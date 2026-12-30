@@ -430,6 +430,35 @@ public class BazelRepositoryModule extends BlazeModule {
                     .formatted(repoContentsCachePath, env.getWorkspace()),
                 Code.BAD_REPO_CONTENTS_CACHE));
       }
+      long minFreeSpace = repoOptions.getRepoContentsCacheGcMinFreeSpace();
+      repositoryCache.getRepoContentsCache().setMinFreeSpace(minFreeSpace);
+      downloadManager.setFreeSpaceCheck(
+          repositoryCache.getRepoContentsCache()::freeSpaceDuringCommand);
+      if (repositoryCache.getRepoContentsCache().isEnabled()) {
+        long maxSize = repoOptions.getRepoContentsCacheGcMaxSize();
+        repositoryCache
+            .getRepoContentsCache()
+            .setMeasureNewEntries(maxSize > 0 || minFreeSpace > 0);
+        // Before startCommand, which fails on a full disk: these tasks are what frees space then.
+        if (minFreeSpace > 0) {
+          env.addIdleTask(
+              repositoryCache.getRepoContentsCache().createFreeSpaceIdleTask(minFreeSpace));
+        }
+        if (maxSize > 0) {
+          String warning = repositoryCache.getRepoContentsCache().sizeLimitWarning(maxSize);
+          if (warning != null) {
+            env.getReporter().handle(Event.warn(warning));
+          }
+          env.addIdleTask(repositoryCache.getRepoContentsCache().createSizeLimitIdleTask(maxSize));
+        }
+        env.addIdleTask(
+            repositoryCache
+                .getRepoContentsCache()
+                .createGcIdleTask(
+                    repoOptions.getRepoContentsCacheGcMaxAge(),
+                    maxSize,
+                    repoOptions.getRepoContentsCacheGcIdleDelay()));
+      }
       try (SilentCloseable c =
           Profiler.instance()
               .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
@@ -448,24 +477,6 @@ public class BazelRepositoryModule extends BlazeModule {
       } catch (InterruptedException e) {
         throw InterruptedFailureDetails.abruptExitException(
             "interrupted while waiting for the lock on the repo contents cache", e);
-      }
-      if (repositoryCache.getRepoContentsCache().isEnabled()) {
-        long maxSize = repoOptions.getRepoContentsCacheGcMaxSize();
-        repositoryCache.getRepoContentsCache().setMeasureNewEntries(maxSize > 0);
-        if (maxSize > 0) {
-          String warning = repositoryCache.getRepoContentsCache().sizeLimitWarning(maxSize);
-          if (warning != null) {
-            env.getReporter().handle(Event.warn(warning));
-          }
-          env.addIdleTask(repositoryCache.getRepoContentsCache().createSizeLimitIdleTask(maxSize));
-        }
-        env.addIdleTask(
-            repositoryCache
-                .getRepoContentsCache()
-                .createGcIdleTask(
-                    repoOptions.getRepoContentsCacheGcMaxAge(),
-                    maxSize,
-                    repoOptions.getRepoContentsCacheGcIdleDelay()));
       }
 
       try {
