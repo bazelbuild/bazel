@@ -372,8 +372,9 @@ public abstract class CommonCommandOptions extends OptionsBase {
       documentationCategory = OptionDocumentationCategory.LOGGING,
       effectTags = {OptionEffectTag.BAZEL_MONITORING},
       help =
-          "Includes the extra \"out\" attribute in action and critical-path events that contains"
-              + " the exec path to the action's primary output.")
+          "Includes the action's primary output exec path in the \"out\" attribute of action,"
+              + " critical-path and remote spawn execution events when available. Remote spawn"
+              + " execution events also include the remote action digest hash in args.action_id.")
   public abstract boolean getIncludePrimaryOutput();
 
   @Option(

@@ -100,7 +100,8 @@ class TaskData implements TraceData {
         actionTaskData != null
             && (actionTaskData.targetLabel != null
                 || actionTaskData.mnemonic != null
-                || actionTaskData.configuration != null);
+                || actionTaskData.configuration != null
+                || actionTaskData.remoteActionId != null);
 
     // Chrome Trace Format allows only a single "args" object per trace event.
     // Critical path events record their original execution thread ID in "args.tid",
@@ -122,6 +123,9 @@ class TaskData implements TraceData {
         if (actionTaskData.configuration != null) {
           jsonWriter.name("configuration").value(actionTaskData.configuration);
         }
+        if (actionTaskData.remoteActionId != null) {
+          jsonWriter.name("action_id").value(actionTaskData.remoteActionId);
+        }
       }
       jsonWriter.endObject();
     }
@@ -137,13 +141,14 @@ class TaskData implements TraceData {
   /**
    * Similar to TaskData, specific for profiled actions. Depending on options, adds additional
    * action specific information such as primary output path and target label. This is meant to be
-   * used for ProfilerTask.ACTION and ProfilerTask.CRITICAL_PATH_COMPONENT.
+   * used for action, critical path and remote execution events.
    */
   static final class ActionTaskData extends TaskData {
     @Nullable final String primaryOutputPath;
     @Nullable final String targetLabel;
     @Nullable final String mnemonic;
     @Nullable final String configuration;
+    @Nullable final String remoteActionId;
 
     ActionTaskData(
         long threadId,
@@ -154,12 +159,14 @@ class TaskData implements TraceData {
         String description,
         @Nullable String primaryOutputPath,
         @Nullable String targetLabel,
-        @Nullable String configuration) {
+        @Nullable String configuration,
+        @Nullable String remoteActionId) {
       super(threadId, startTimeNanos, durationNanos, eventType, description);
       this.primaryOutputPath = primaryOutputPath;
       this.targetLabel = targetLabel;
       this.mnemonic = mnemonic;
       this.configuration = configuration;
+      this.remoteActionId = remoteActionId;
     }
   }
 }

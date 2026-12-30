@@ -17,7 +17,6 @@ package com.google.devtools.build.lib.remote;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.devtools.build.lib.profiler.ProfilerTask.FETCH;
 import static com.google.devtools.build.lib.profiler.ProfilerTask.REMOTE_DOWNLOAD;
-import static com.google.devtools.build.lib.profiler.ProfilerTask.REMOTE_EXECUTION;
 import static com.google.devtools.build.lib.profiler.ProfilerTask.REMOTE_PROCESS_TIME;
 import static com.google.devtools.build.lib.profiler.ProfilerTask.REMOTE_QUEUE;
 import static com.google.devtools.build.lib.profiler.ProfilerTask.REMOTE_SETUP;
@@ -313,7 +312,16 @@ public class RemoteSpawnRunner implements SpawnRunner {
         ExecutingStatusReporter reporter = new ExecutingStatusReporter(context);
         long clampTimeNanos; // See comment in logProfileTask.
         RemoteActionResult result;
-        try (SilentCloseable c = prof.profile(REMOTE_EXECUTION, "execute remotely")) {
+        try (SilentCloseable c =
+            prof.profileRemoteExecution(
+                "execute remotely",
+                spawn.getMnemonic(),
+                () -> {
+                  // Some synthetic spawns (e.g. include scanning) have no primary output.
+                  var output = spawn.getResourceOwner().getPrimaryOutput();
+                  return output == null ? null : output.getExecPathString();
+                },
+                action.getActionId())) {
           clampTimeNanos = Profiler.instance().nanoTimeMaybe();
           result = remoteExecutionService.executeRemotely(action, useCachedResult.get(), reporter);
         } catch (IOException | RuntimeException e) {

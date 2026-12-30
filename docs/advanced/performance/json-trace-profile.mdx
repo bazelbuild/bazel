@@ -155,5 +155,23 @@ each other; pass
 [`--noslim_profile`](/reference/command-line-reference#flag--slim_profile)
 if you would like to prevent event merging.
 
+To link a build action to its remote executions, use
+`--experimental_profile_include_primary_output --slim_profile=false`.
+Look for `execute remotely` events with `args.action_id` and the same `out`
+as the `action processing` event. The profile's `otherData.build_id` and the
+event's `args.action_id` match `tool_invocation_id` and `action_id` in Remote
+Execution API request metadata. The action ID is the remote action digest
+hash, not a unique attempt ID.
+
+One action can run multiple spawns. For example, a test and its XML generator
+share an `out` ending in `test.log` even though the test spawn doesn't declare
+that file. Use `args.mnemonic` to distinguish `TestRunner` from
+`TestXmlGeneration` with the default settings. The request metadata can name
+the owning action (`TestRunner`) for both spawns, so match by action ID,
+not mnemonic.
+
+A cache hit that avoids sending an `Execute` request has no such event.
+A cache hit returned by `Execute` still has one.
+
 See also the
 [Chrome Trace Event Format Specification](https://docs.google.com/document/d/1CvAClvFfyA5R-PhYUmn5OOQtYMH4h6I0nSsKchNAySU/preview).

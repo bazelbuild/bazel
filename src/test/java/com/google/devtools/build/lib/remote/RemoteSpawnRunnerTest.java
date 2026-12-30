@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.remote;
 
+import static com.google.common.collect.MoreCollectors.onlyElement;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.extensions.proto.ProtoTruth.assertThat;
 import static org.junit.Assert.assertThrows;
@@ -89,6 +90,10 @@ import com.google.devtools.build.lib.exec.SpawnRunner.SpawnExecutionContext;
 import com.google.devtools.build.lib.exec.SpawnSchedulingEvent;
 import com.google.devtools.build.lib.exec.SpawnUploadingEvent;
 import com.google.devtools.build.lib.exec.util.FakeOwner;
+import com.google.devtools.build.lib.exec.util.SpawnBuilder;
+import com.google.devtools.build.lib.profiler.JsonProfile;
+import com.google.devtools.build.lib.profiler.Profiler;
+import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.remote.CombinedCache.CachedActionResult;
 import com.google.devtools.build.lib.remote.RemoteExecutionService.RemoteActionResult;
 import com.google.devtools.build.lib.remote.common.ActionKey;
@@ -124,12 +129,15 @@ import com.google.protobuf.util.Timestamps;
 import com.google.rpc.Code;
 import com.google.rpc.PreconditionFailure;
 import com.google.rpc.PreconditionFailure.Violation;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -1693,6 +1701,65 @@ public class RemoteSpawnRunnerTest {
 
     assertThat(res.getDigest())
         .isEqualTo(digestUtil.asSpawnLogProto(requestCaptor.getValue().getActionKey()));
+  }
+
+  @Test
+  public void remoteExecutionProfileLinksOwnerOutputToExecuteRequest() throws Exception {
+    // TestRunner captures stdout in test.log, which isn't one of the spawn's declared outputs.
+    var testLog =
+        ActionsTestUtil.createArtifactWithExecPath(
+            artifactRoot, PathFragment.create("outputs/run_1_of_2/test.log"));
+    Spawn spawn =
+        new SpawnBuilder("test")
+            .withMnemonic("TestRunner")
+            .withOwnerPrimaryOutput(testLog)
+            .withOutput("outputs/run_1_of_2/test.xml")
+            .withMandatoryOutputs(ImmutableSet.of())
+            .build();
+    when(executor.executeRemotely(any(), any(), any()))
+        .thenReturn(
+            ExecuteResponse.newBuilder().setResult(ActionResult.getDefaultInstance()).build());
+
+    var buffer = new ByteArrayOutputStream();
+    var clock = new JavaClock();
+    var profiler = Profiler.instance();
+    profiler.start(
+        ImmutableSet.of(ProfilerTask.REMOTE_EXECUTION),
+        buffer,
+        Profiler.Format.JSON_TRACE_FILE_FORMAT,
+        "output_base",
+        UUID.randomUUID(),
+        /* recordAllDurations= */ true,
+        clock,
+        clock.nanoTime(),
+        /* slimProfile= */ false,
+        /* slimProfileSizeLimit= */ -1,
+        /* includePrimaryOutput= */ true,
+        /* includeTargetLabel= */ false,
+        /* includeConfiguration= */ false,
+        /* collectTaskHistograms= */ false);
+    try {
+      assertThat(newSpawnRunner().exec(spawn, getSpawnContext(spawn)).status())
+          .isEqualTo(Status.SUCCESS);
+    } finally {
+      profiler.stop();
+      profiler.clear();
+    }
+
+    var context = ArgumentCaptor.forClass(RemoteActionExecutionContext.class);
+    var request = ArgumentCaptor.forClass(ExecuteRequest.class);
+    verify(executor).executeRemotely(context.capture(), request.capture(), any());
+    String actionId = context.getValue().getRequestMetadata().getActionId();
+    assertThat(actionId).isEqualTo(request.getValue().getActionDigest().getHash());
+
+    var profile = new JsonProfile(new ByteArrayInputStream(buffer.toByteArray()));
+    var event =
+        profile.getTraceEvents().stream()
+            .filter(e -> e.name().equals("execute remotely"))
+            .collect(onlyElement());
+    assertThat(event.primaryOutputPath()).isEqualTo(testLog.getExecPathString());
+    assertThat(event.mnemonic()).isEqualTo("TestRunner");
+    assertThat(event.args()).containsEntry("action_id", actionId);
   }
 
   @Test
