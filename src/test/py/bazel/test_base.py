@@ -142,6 +142,20 @@ class TestBase(absltest.TestCase):
     )
     os.chdir(self._test_cwd)
 
+  def UsePrivateRepoContentsCache(self):
+    """Shares fetched repos between the methods of this test, but no others.
+
+    Each method has its own output base. Without a repo contents cache, each one
+    that builds Java code extracts the JDKs and Java tools again, which are
+    thousands of files. Don't use this for tests that check whether a repo is
+    fetched.
+    """
+    with open(self._test_bazelrc, 'at') as f:
+      f.write(
+          'common --repo_contents_cache=%s\n'
+          % os.path.join(self._temp, 'repo_contents_cache').replace('\\', '/')
+      )
+
   def GetModuleVersionFromDefaultLockFile(self, module):
     """Extracts the version of a module from the default MODULE.bazel.lock file.
 
