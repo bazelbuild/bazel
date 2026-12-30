@@ -437,6 +437,47 @@ EOF
   expect_bes_file_uploaded command.profile.gz
 }
 
+function test_upload_minimal_upload_testlogs_of_remote_test() {
+  add_rules_shell "MODULE.bazel"
+  mkdir -p a
+  cat > a/BUILD <<EOF
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+sh_test(
+  name = 'test',
+  srcs = ['test.sh'],
+)
+EOF
+  cat > a/test.sh <<EOF
+echo 'it works!'
+EOF
+  chmod +x a/test.sh
+
+  bazel test \
+      --remote_executor=grpc://localhost:${worker_port} \
+      --remote_download_minimal \
+      --remote_build_event_upload=minimal \
+      --build_event_json_file=$BEP_JSON \
+      //a:test >& $TEST_log || fail "Failed to test"
+
+  # Bazel writes test.xml itself, so only the uploader puts it in the remote cache.
+  expect_log "1 remote"
+  expect_bes_file_uploaded test.log
+  expect_bes_file_uploaded test.xml
+
+  # The remote cache has the result of the test now, but not its test.xml as an output.
+  bazel clean >& $TEST_log || fail "Failed to clean"
+  bazel test \
+      --remote_executor=grpc://localhost:${worker_port} \
+      --remote_download_minimal \
+      --remote_build_event_upload=minimal \
+      --build_event_json_file=$BEP_JSON \
+      //a:test >& $TEST_log || fail "Failed to test with a warm cache"
+
+  expect_log "1 remote cache hit"
+  expect_bes_file_uploaded test.log
+  expect_bes_file_uploaded test.xml
+}
+
 function test_upload_all_upload_testlogs() {
   add_rules_shell "MODULE.bazel"
   mkdir -p a

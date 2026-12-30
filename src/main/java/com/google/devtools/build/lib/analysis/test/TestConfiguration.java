@@ -363,8 +363,8 @@ public class TestConfiguration extends Fragment {
         effectTags = {OptionEffectTag.EXECUTION},
         metadataTags = {OptionMetadataTag.INCOMPATIBLE_CHANGE},
         help =
-            "If true, Bazel gives test.xml generation and coverage postprocessing spawns "
-                + "mnemonics distinct from TestRunner. Use "
+            "If true, Bazel gives coverage postprocessing spawns a mnemonic distinct from "
+                + "TestRunner. Use "
                 + "--noincompatible_separate_test_spawn_mnemonics to retain the legacy mnemonic.")
     public abstract boolean getIncompatibleSeparateTestSpawnMnemonics();
 
