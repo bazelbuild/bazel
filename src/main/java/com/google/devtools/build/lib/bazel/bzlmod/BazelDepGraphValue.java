@@ -134,6 +134,20 @@ public abstract class BazelDepGraphValue implements SkyValue {
    */
   public abstract ImmutableTable<ModuleExtensionId, String, RepositoryName> getRepoOverrides();
 
+  /**
+   * Returns the canonical name of the repo that the given extension refers to as {@code
+   * internalName}, taking {@code override_repo} and {@code inject_repo} into account.
+   */
+  public final RepositoryName getCanonicalRepoName(
+      ModuleExtensionId extensionId, String internalName) {
+    return getRepoOverrides()
+        .row(extensionId)
+        .getOrDefault(
+            internalName,
+            SingleExtensionValue.repositoryName(
+                getExtensionUniqueNames().get(extensionId), internalName));
+  }
+
   /** The keys of the modules added with {@code --inject_module}. */
   public abstract ImmutableSet<ModuleKey> getInjectedModules();
 

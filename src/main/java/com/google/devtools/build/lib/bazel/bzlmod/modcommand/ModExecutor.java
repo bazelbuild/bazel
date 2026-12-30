@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.bazel.bzlmod.modcommand;
 
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
+import static com.google.common.collect.ImmutableSetMultimap.toImmutableSetMultimap;
 import static com.google.common.collect.ImmutableSortedMap.toImmutableSortedMap;
 import static com.google.common.collect.ImmutableSortedSet.toImmutableSortedSet;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
@@ -40,7 +41,9 @@ import com.google.devtools.build.lib.bazel.bzlmod.Version;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModExecutor.ResultNode.IsExpanded;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModExecutor.ResultNode.IsIndirect;
 import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModExecutor.ResultNode.NodeMetadata;
+import com.google.devtools.build.lib.bazel.bzlmod.modcommand.ModOptions.OutputFormat;
 import com.google.devtools.build.lib.bazel.repository.RepoDefinitionValue;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.util.MaybeCompleteSet;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -58,6 +61,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Predicate;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkSemantics;
@@ -71,6 +75,9 @@ public class ModExecutor {
 
   private final ImmutableMap<ModuleKey, AugmentedModule> depGraph;
   private final ImmutableTable<ModuleExtensionId, ModuleKey, ModuleExtensionUsage> extensionUsages;
+  private final BiFunction<ModuleExtensionId, String, RepositoryName> canonicalRepoNames;
+  // The repo names in this map and in extensionRepoImports are only used for display and have been
+  // passed through toDisplayName.
   private final ImmutableSetMultimap<ModuleExtensionId, String> extensionRepos;
   private final Optional<MaybeCompleteSet<ModuleExtensionId>> extensionFilter;
   private final ModOptions options;
@@ -87,6 +94,7 @@ public class ModExecutor {
         depGraph,
         ImmutableTable.of(),
         ImmutableSetMultimap.of(),
+        /* canonicalRepoNames= */ (extension, internalName) -> null,
         Optional.of(MaybeCompleteSet.completeSet()),
         options,
         outputStream);
@@ -96,14 +104,20 @@ public class ModExecutor {
       ImmutableMap<ModuleKey, AugmentedModule> depGraph,
       ImmutableTable<ModuleExtensionId, ModuleKey, ModuleExtensionUsage> extensionUsages,
       ImmutableSetMultimap<ModuleExtensionId, String> extensionRepos,
+      BiFunction<ModuleExtensionId, String, RepositoryName> canonicalRepoNames,
       Optional<MaybeCompleteSet<ModuleExtensionId>> extensionFilter,
       ModOptions options,
       OutputStream outputStream) {
     this.depGraph = depGraph;
     this.extensionUsages = extensionUsages;
-    this.extensionRepos = extensionRepos;
+    this.canonicalRepoNames = canonicalRepoNames;
     this.extensionFilter = extensionFilter;
     this.options = options;
+    this.extensionRepos =
+        extensionRepos.entries().stream()
+            .collect(
+                toImmutableSetMultimap(
+                    Entry::getKey, e -> toDisplayName(e.getKey(), e.getValue())));
     this.outputStream = outputStream;
     this.printer = new PrintWriter(new OutputStreamWriter(outputStream, ISO_8859_1));
     // Easier lookup table for repo imports by module.
@@ -119,8 +133,7 @@ public class ModExecutor {
     } else {
       result = expandPathsToTargets(from, targets, false);
     }
-    OutputFormatters.getFormatter(options.getOutputFormat())
-        .output(result, depGraph, extensionRepos, extensionRepoImports, printer, options);
+    outputGraph(result);
   }
 
   public void path(ImmutableSet<ModuleKey> from, ImmutableSet<ModuleKey> to) {
@@ -142,8 +155,7 @@ public class ModExecutor {
       printer.flush();
       return;
     }
-    OutputFormatters.getFormatter(options.getOutputFormat())
-        .output(result, depGraph, extensionRepos, extensionRepoImports, printer, options);
+    outputGraph(result);
   }
 
   public void allPaths(ImmutableSet<ModuleKey> from, ImmutableSet<ModuleKey> to) {
@@ -165,7 +177,11 @@ public class ModExecutor {
       printer.flush();
       return;
     }
-    OutputFormatters.getFormatter(options.getOutputFormat())
+    outputGraph(result);
+  }
+
+  private void outputGraph(ImmutableMap<ModuleKey, ResultNode> result) {
+    OutputFormatters.getFormatter(options.getOutputFormat(), canonicalRepoNames)
         .output(result, depGraph, extensionRepos, extensionRepoImports, printer, options);
   }
 
@@ -577,12 +593,21 @@ public class ModExecutor {
           continue;
         }
         for (ModuleExtensionUsage.Proxy proxy : usage.getValue().getProxies()) {
-          modulesToImportsBuilder.putAll(usage.getKey(), proxy.getImports().values());
+          for (String internalName : proxy.getImports().values()) {
+            modulesToImportsBuilder.put(usage.getKey(), toDisplayName(extension, internalName));
+          }
         }
       }
       resultBuilder.put(extension, modulesToImportsBuilder.build().inverse());
     }
     return resultBuilder.buildOrThrow();
+  }
+
+  private String toDisplayName(ModuleExtensionId extension, String internalName) {
+    // The JSON output always contains both names.
+    return options.getEmitConsistentLabels() && options.getOutputFormat() != OutputFormat.JSON
+        ? canonicalRepoNames.apply(extension, internalName).getNameWithAt()
+        : internalName;
   }
 
   private boolean filterUnused(ModuleKey key) {

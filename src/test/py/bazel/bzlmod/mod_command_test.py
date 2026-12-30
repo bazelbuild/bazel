@@ -248,6 +248,96 @@ class ModCommandTest(test_base.TestBase):
         'wrong output in graph query with extension filter specified',
     )
 
+  def testCanonicalRepoNames(self):
+    with open(self.Path('MODULE.bazel'), 'a+') as f:
+      f.write('override_repo(ext, repo3 = "ext2")\n')
+
+    _, stdout, _ = self.RunBazel(
+        [
+            'mod',
+            'graph',
+            '--extension_info=all',
+            '--extension_filter=@ext//:ext.bzl%ext',
+            '--consistent_labels',
+        ],
+        rstrip=True,
+    )
+    self.assertListEqual(
+        stdout,
+        [
+            '<root> (my_project@1.0)',
+            '|___$@@ext+//:ext.bzl%ext',
+            '|   |___@@ext++ext+repo1',
+            '|   |...@@ext++ext+repo2',
+            '|   |...@@ext++ext+repo5',
+            '|___foo@1.0 #',
+            '|   |___$@@ext+//:ext.bzl%ext ...',
+            '|   |   |___@@ext++ext+repo1',
+            '|   |___bar@2.0 #',
+            '|       |___$@@ext+//:ext.bzl%ext ...',
+            '|           |___@@ext2+',
+            '|___foo@2.0 #',
+            '    |___$@@ext+//:ext.bzl%ext ...',
+            '    |   |___@@ext++ext+repo4',
+            '    |   |___@@ext2+',
+            '    |___bar@2.0 #',
+            '        |___$@@ext+//:ext.bzl%ext ...',
+            '            |___@@ext2+',
+            '',
+        ],
+        'wrong output in graph query with canonical repo names',
+    )
+
+    # The names are accepted by show_repo, even for repos that aren't imported.
+    _, stdout, _ = self.RunBazel(
+        ['mod', 'show_repo', '@@ext++ext+repo1', '@@ext++ext+repo2', '@@ext2+'],
+        rstrip=True,
+    )
+    self.assertIn('## @@ext++ext+repo1:', stdout)
+    self.assertIn('## @@ext++ext+repo2:', stdout)
+    self.assertIn('## @@ext2+:', stdout)
+
+    _, stdout, _ = self.RunBazel(
+        [
+            'mod',
+            'show_extension',
+            '@ext//:ext.bzl%ext',
+            '--extension_usages=foo@1.0',
+            '--consistent_labels',
+        ],
+        rstrip=True,
+    )
+    self.assertIn('  - @@ext++ext+repo1 (imported by <root>, foo@1.0)', stdout)
+    self.assertIn('  - @@ext2+ (imported by bar@2.0, foo@2.0)', stdout)
+    self.assertIn('  - @@ext++ext+repo2', stdout)
+    # The usage is reproduced as written in the module file.
+    self.assertIn('  my_repo1="repo1",', stdout)
+
+  def testCanonicalRepoNamesJson(self):
+    with open(self.Path('MODULE.bazel'), 'a+') as f:
+      f.write('override_repo(ext, repo3 = "ext2")\n')
+      f.write('use_repo(ext, "repo3")\n')
+
+    args = [
+        'mod',
+        'graph',
+        '--extension_info=repos',
+        '--extension_filter=@ext//:ext.bzl%ext',
+        '--output=json',
+    ]
+    _, stdout, _ = self.RunBazel(args)
+    graph = json.loads(''.join(stdout))
+    [usage] = graph['extensionUsages']
+    self.assertEqual(usage['used_repos'], ['repo1', 'repo3'])
+    self.assertNotIn('unused_repos', usage)
+    self.assertEqual(
+        usage['canonical_repo_names'],
+        {'repo1': 'ext++ext+repo1', 'repo3': 'ext2+'},
+    )
+
+    _, stdout, _ = self.RunBazel(args + ['--consistent_labels'])
+    self.assertEqual(json.loads(''.join(stdout)), graph)
+
   def testGraphWithFailingExtensions(self):
     # Force ext2 to fail.
     with open(self.Path('MODULE.bazel'), 'a+') as f:
