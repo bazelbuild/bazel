@@ -91,6 +91,7 @@ import com.google.devtools.build.lib.packages.StarlarkAspectClass;
 import com.google.devtools.build.lib.packages.StarlarkDefinedAspect;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.profiler.memory.CurrentRuleTracker;
+import com.google.devtools.build.lib.server.FailureDetails.Analysis.Code;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.skyframe.SkyframeExecutor.BuildViewProvider;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
@@ -606,6 +607,8 @@ final class AspectFunction implements SkyFunction {
     } catch (ConfiguredValueCreationException e) {
       throw new AspectFunctionException(e);
     } catch (ToolchainException | InvalidExecGroupException e) {
+      // Skyframe doesn't replay the events of the targets that toolchain resolution looked up.
+      MissingTargetEvent.maybePost(env.getListener(), e);
       throw new AspectFunctionException(
           new AspectCreationException(
               e.getMessage(), new LabelCause(key.getLabel(), e.getDetailedExitCode())));
@@ -1128,8 +1131,16 @@ final class AspectFunction implements SkyFunction {
               .formatted(
                   associatedTarget.getLabel(),
                   configuration != null ? configuration.getOptions().shortId() : "none");
+      NestedSet<Cause> rootCauses =
+          DependencyResolver.postErrors(
+              env.getListener(),
+              events,
+              associatedTarget,
+              configuration,
+              Code.ASPECT_CREATION_FAILED);
       throw new AspectFunctionException(
-          new AspectCreationException(msg, key.getLabel(), configuration));
+          new AspectCreationException(
+              msg, rootCauses, getPrioritizedDetailedExitCode(rootCauses)));
     }
     Preconditions.checkState(
         !analysisEnvironment.hasErrors(), "Analysis environment hasError() but no errors reported");

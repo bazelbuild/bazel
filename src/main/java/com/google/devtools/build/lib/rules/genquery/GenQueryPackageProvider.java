@@ -26,6 +26,7 @@ import com.google.devtools.build.lib.packages.NoSuchPackageException;
 import com.google.devtools.build.lib.packages.NoSuchTargetException;
 import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.packages.Target;
+import com.google.devtools.build.lib.packages.TargetNotInScopeException;
 import com.google.devtools.build.lib.pkgcache.PackageProvider;
 import com.google.devtools.build.lib.vfs.Path;
 import javax.annotation.Nullable;
@@ -74,7 +75,7 @@ final class GenQueryPackageProvider implements PackageProvider, CachingPackageLo
     // Prefer to throw a checked exception on error; malformed genquery should not crash.
     // Because it'd be more valuable, see if NoSuchPackageException should be thrown:
     Package unused = getPackage(eventHandler, label.getPackageIdentifier());
-    throw new NoSuchTargetException(label, "is not within the scope of the query");
+    throw new TargetNotInScopeException(label, "is not within the scope of the query");
   }
 
   @Override

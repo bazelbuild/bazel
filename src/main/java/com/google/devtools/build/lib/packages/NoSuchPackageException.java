@@ -74,9 +74,9 @@ public class NoSuchPackageException extends NoSuchThingException {
   @Override
   public DetailedExitCode getDetailedExitCode() {
     DetailedExitCode uncheckedDetailedExitCode = getUncheckedDetailedExitCode();
-    return uncheckedDetailedExitCode != null
-        ? uncheckedDetailedExitCode
-        : defaultDetailedExitCode();
+    DetailedExitCode detailedExitCode =
+        uncheckedDetailedExitCode != null ? uncheckedDetailedExitCode : defaultDetailedExitCode();
+    return detailedExitCode.withSubjectIfAbsent(packageId.toString());
   }
 
   private DetailedExitCode defaultDetailedExitCode() {

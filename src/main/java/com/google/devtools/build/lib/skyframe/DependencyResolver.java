@@ -17,6 +17,9 @@ import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.configurationId;
 import static com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.configurationIdMessage;
 import static com.google.devtools.build.lib.analysis.producers.TargetAndConfigurationProducer.createDetailedExitCode;
+import static java.util.Comparator.comparing;
+import static java.util.Comparator.naturalOrder;
+import static java.util.Comparator.nullsFirst;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
@@ -68,6 +71,7 @@ import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.events.Event;
+import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.events.StoredEventHandler;
 import com.google.devtools.build.lib.packages.Aspect;
@@ -77,6 +81,10 @@ import com.google.devtools.build.lib.packages.RuleClassProvider;
 import com.google.devtools.build.lib.packages.StarlarkAspectClass;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.semantics.BuildLanguageOptions;
+import com.google.devtools.build.lib.server.FailureDetails.Analysis;
+import com.google.devtools.build.lib.server.FailureDetails.Analysis.Code;
+import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
+import com.google.devtools.build.lib.server.FailureDetails.SourceLocation;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptions.ReportedException;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptions.UnreportedException;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
@@ -89,9 +97,12 @@ import com.google.devtools.build.lib.util.OrderedSetMultimap;
 import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
 import com.google.devtools.build.skyframe.SkyFunction.LookupEnvironment;
 import com.google.devtools.build.skyframe.state.Driver;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import javax.annotation.Nullable;
 import net.starlark.java.syntax.Location;
 
@@ -602,6 +613,8 @@ public final class DependencyResolver {
                 e.getDetailedExitCode()));
       }
       case ToolchainException e -> {
+        // Skyframe doesn't replay the events of the targets that toolchain resolution looked up.
+        MissingTargetEvent.maybePost(listener, e);
         ConfiguredValueCreationException cvce =
             e.asConfiguredValueCreationException(targetAndConfiguration);
         listener.handle(Event.error(target.getLocation(), cvce.getMessage()));
@@ -885,12 +898,14 @@ public final class DependencyResolver {
       ExtendedEventHandler listener) {
     BuildConfigurationValue configuration = targetAndConfiguration.getConfiguration();
     Label label = targetAndConfiguration.getLabel();
-    listener.post(AnalysisRootCauseEvent.withConfigurationValue(configuration, label, message));
     Cause cause =
         new AnalysisFailedCause(
             targetAndConfiguration.getLabel(),
             configurationIdMessage(targetAndConfiguration.getConfiguration()),
-            createDetailedExitCode(message));
+            createDetailedExitCode(message).withLocationIfAbsent(location));
+    listener.post(
+        AnalysisRootCauseEvent.withConfigurationValue(
+            configuration, label, message, cause.getDetailedExitCode().getFailureDetail()));
     return new DependencyEvaluationException(
         new ConfiguredValueCreationException(
             location,
@@ -904,9 +919,54 @@ public final class DependencyResolver {
         /* depReportedOwnError= */ false);
   }
 
+  /** Posts one event for all errors of {@code target}, since they share an id. */
+  static NestedSet<Cause> postErrors(
+      ExtendedEventHandler listener,
+      StoredEventHandler events,
+      Target target,
+      @Nullable BuildConfigurationValue configuration,
+      Code code) {
+    NestedSetBuilder<Cause> causesBuilder = NestedSetBuilder.stableOrder();
+    Set<String> messages = new LinkedHashSet<>();
+    for (Event event : events.getEvents()) {
+      if (event.getKind() == EventKind.ERROR) {
+        messages.add(event.getMessage());
+        causesBuilder.add(
+            new AnalysisFailedCause(
+                target.getLabel(),
+                configurationIdMessage(configuration),
+                DetailedExitCode.of(
+                        FailureDetail.newBuilder()
+                            .setMessage(event.getMessage())
+                            .setAnalysis(Analysis.newBuilder().setCode(code))
+                            .build())
+                    .withLocationIfAbsent(target.getLocation())));
+      }
+    }
+    NestedSet<Cause> causes = causesBuilder.build();
+    listener.post(
+        AnalysisRootCauseEvent.withConfigurationValue(
+            configuration,
+            target.getLabel(),
+            String.join("\n", messages),
+            getPrioritizedDetailedExitCode(causes).getFailureDetail()));
+    return causes;
+  }
+
+  // Skyframe can finish dependencies in any order.
+  private static final Comparator<Cause> CAUSE_ORDER =
+      comparing(Cause::getLabel, nullsFirst(naturalOrder()))
+          .thenComparing(
+              cause -> cause.getIdProto().getConfiguredLabel().getConfiguration().getId())
+          .thenComparing(
+              cause -> cause.getDetailedExitCode().getFailureDetail().getLocation(),
+              comparing(SourceLocation::getFile)
+                  .thenComparingInt(SourceLocation::getLine)
+                  .thenComparingInt(SourceLocation::getColumn));
+
   static DetailedExitCode getPrioritizedDetailedExitCode(NestedSet<Cause> causes) {
     DetailedExitCode prioritizedDetailedExitCode = null;
-    for (Cause c : causes.toList()) {
+    for (Cause c : ImmutableList.sortedCopyOf(CAUSE_ORDER, causes.toList())) {
       prioritizedDetailedExitCode =
           DetailedExitCodeComparator.chooseMoreImportantWithFirstIfTie(
               prioritizedDetailedExitCode, c.getDetailedExitCode());

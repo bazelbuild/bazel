@@ -17,10 +17,11 @@ package com.google.devtools.build.lib.query2.query;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.concurrent.ThreadSafety;
 import com.google.devtools.build.lib.events.Event;
-import com.google.devtools.build.lib.events.EventHandler;
+import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.packages.NoSuchThingException;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.TargetUtils;
+import com.google.devtools.build.lib.skyframe.MissingTargetEvent;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 
 /**
@@ -34,10 +35,10 @@ import com.google.devtools.build.lib.util.DetailedExitCode;
 // once the visitation is complete.
 class ErrorPrintingTargetEdgeErrorObserver extends TargetEdgeErrorObserver {
 
-  private final EventHandler eventHandler;
+  private final ExtendedEventHandler eventHandler;
 
   /** @param eventHandler eventHandler to route exceptions to as errors. */
-  public ErrorPrintingTargetEdgeErrorObserver(EventHandler eventHandler) {
+  public ErrorPrintingTargetEdgeErrorObserver(ExtendedEventHandler eventHandler) {
     this.eventHandler = eventHandler;
   }
 
@@ -50,6 +51,7 @@ class ErrorPrintingTargetEdgeErrorObserver extends TargetEdgeErrorObserver {
                 TargetUtils.getLocationMaybe(target),
                 TargetUtils.formatMissingEdge(target, label, e))
             .withProperty(DetailedExitCode.class, detailedExitCode));
+    MissingTargetEvent.maybePost(eventHandler, e);
     super.missingEdge(target, label, e);
   }
 }

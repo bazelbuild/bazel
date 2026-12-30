@@ -13,8 +13,6 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe;
 
-import static com.google.common.collect.ImmutableList.toImmutableList;
-import static com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.configurationIdMessage;
 import static com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil.configurationIdMessage;
 import static com.google.devtools.build.lib.skyframe.SkyValueRetrieverUtils.retrieveRemoteSkyValue;
 
@@ -52,22 +50,16 @@ import com.google.devtools.build.lib.analysis.producers.TargetAndConfigurationPr
 import com.google.devtools.build.lib.analysis.producers.TargetAndConfigurationProducer.TargetAndConfigurationError;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider;
 import com.google.devtools.build.lib.analysis.test.AnalysisFailurePropagationException;
-import com.google.devtools.build.lib.causes.AnalysisFailedCause;
 import com.google.devtools.build.lib.causes.Cause;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
-import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
-import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.events.Event;
-import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.StoredEventHandler;
 import com.google.devtools.build.lib.packages.Package;
 import com.google.devtools.build.lib.packages.RuleClassProvider;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.rules.AliasConfiguredTarget;
-import com.google.devtools.build.lib.server.FailureDetails.Analysis;
 import com.google.devtools.build.lib.server.FailureDetails.Analysis.Code;
-import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptions.DependencyException;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptions.ReportedException;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetEvaluationExceptions.UnreportedException;
@@ -78,7 +70,6 @@ import com.google.devtools.build.lib.skyframe.serialization.analysis.RemoteAnaly
 import com.google.devtools.build.lib.skyframe.serialization.analysis.SkycacheReaderDepsProvider;
 import com.google.devtools.build.lib.skyframe.toolchains.ToolchainException;
 import com.google.devtools.build.lib.skyframe.toolchains.UnloadedToolchainContext;
-import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.OrderedSetMultimap;
 import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.SkyFunction.Environment.SkyKeyComputeState;
@@ -628,17 +619,12 @@ public final class ConfiguredTargetFunction implements SkyFunction {
     if (events.hasErrors()) {
       analysisEnvironment.disable(target);
       NestedSet<Cause> rootCauses =
-          NestedSetBuilder.wrap(
-              Order.STABLE_ORDER,
-              events.getEvents().stream()
-                  .filter((event) -> event.getKind() == EventKind.ERROR)
-                  .map(
-                      (event) ->
-                          new AnalysisFailedCause(
-                              target.getLabel(),
-                              configurationIdMessage(configuration),
-                              createDetailedExitCode(event.getMessage())))
-                  .collect(toImmutableList()));
+          DependencyResolver.postErrors(
+              env.getListener(),
+              events,
+              target,
+              configuration,
+              Code.CONFIGURED_VALUE_CREATION_FAILED);
       throw new ConfiguredValueCreationException(
           ctgValue.getTarget(),
           null,
@@ -647,7 +633,7 @@ public final class ConfiguredTargetFunction implements SkyFunction {
                   target.getLabel(),
                   configuration != null ? configuration.getOptions().shortId() : "none"),
           rootCauses,
-          null);
+          DependencyResolver.getPrioritizedDetailedExitCode(rootCauses));
     }
     Preconditions.checkState(
         !analysisEnvironment.hasErrors(), "Analysis environment hasError() but no errors reported");
@@ -727,7 +713,8 @@ public final class ConfiguredTargetFunction implements SkyFunction {
                   AnalysisRootCauseEvent.withUnavailableConfiguration(
                       configurationIdMessage(configuredTargetKey.getConfigurationKey()),
                       configuredTargetKey.getLabel(),
-                      e.getMessage()));
+                      e.getMessage(),
+                      e.getDetailedExitCode().getFailureDetail()));
               storedEvents.handle(Event.error(e.getLocation(), e.getMessage()));
             }
             throw new ReportedException(e);
@@ -749,13 +736,5 @@ public final class ConfiguredTargetFunction implements SkyFunction {
       // 2. the result is a `TargetAndConfiguration` value and
       //    `DependencyResolver.computeDependencies` takes ownership of stored events.
     }
-  }
-
-  private static DetailedExitCode createDetailedExitCode(String message) {
-    return DetailedExitCode.of(
-        FailureDetail.newBuilder()
-            .setMessage(message)
-            .setAnalysis(Analysis.newBuilder().setCode(Code.CONFIGURED_VALUE_CREATION_FAILED))
-            .build());
   }
 }

@@ -42,6 +42,7 @@ import com.google.devtools.build.lib.packages.RuleClass;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.Type.LabelClass;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
+import com.google.devtools.build.lib.skyframe.MissingTargetEvent;
 import com.google.devtools.build.lib.util.OrderedSetMultimap;
 import com.google.devtools.build.skyframe.state.StateMachine;
 import java.util.ArrayList;
@@ -322,6 +323,7 @@ public final class DependencyMapProducer implements StateMachine, DependencyProd
 
     @Override
     public void acceptTargetError(NoSuchTargetException error, Location location) {
+      MissingTargetEvent.maybePost(parameters.eventHandler(), error);
       DependencyMapProducer.this.acceptDependencyError(new MissingEdgeError(kind, label, error));
     }
   }
