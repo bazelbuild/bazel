@@ -21,6 +21,7 @@ import com.google.auth.Credentials;
 import com.google.common.base.Joiner;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
+import com.google.devtools.build.lib.remote.common.CorruptDownloadException;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
@@ -41,6 +42,7 @@ import io.netty.handler.timeout.ReadTimeoutException;
 import io.netty.util.AsciiString;
 import io.netty.util.internal.StringUtil;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Map.Entry;
@@ -184,6 +186,11 @@ final class HttpDownloadHandler extends AbstractHttpHandler<HttpObject> {
     } else {
       super.exceptionCaught(ctx, t);
     }
+  }
+
+  @Override
+  protected IOException invalidResponseException(String message, Throwable cause) {
+    return new CorruptDownloadException(message, cause);
   }
 
   private HttpRequest buildRequest(String path, String host) {

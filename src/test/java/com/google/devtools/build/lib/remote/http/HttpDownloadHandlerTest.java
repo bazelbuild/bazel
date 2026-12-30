@@ -20,6 +20,7 @@ import static org.mockito.Mockito.verify;
 import build.bazel.remote.execution.v2.Digest;
 import com.google.common.collect.ImmutableList;
 import com.google.common.net.HttpHeaders;
+import com.google.devtools.build.lib.remote.common.CorruptDownloadException;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.SyscallCache;
@@ -231,7 +232,7 @@ public class HttpDownloadHandlerTest extends AbstractHttpHandlerTest {
     ch.pipeline().fireExceptionCaught(new TooLongFrameException("too long"));
 
     assertThat(writePromise.isDone()).isTrue();
-    assertThat(writePromise.cause()).isInstanceOf(IOException.class);
+    assertThat(writePromise.cause()).isInstanceOf(CorruptDownloadException.class);
     assertThat(writePromise.cause()).hasMessageThat().isEqualTo("HTTP response too large");
     assertThat(writePromise.cause()).hasCauseThat().isInstanceOf(TooLongFrameException.class);
   }
@@ -262,7 +263,7 @@ public class HttpDownloadHandlerTest extends AbstractHttpHandlerTest {
                     .replace("\n", "\r\n")));
 
     assertThat(writePromise.isDone()).isTrue();
-    assertThat(writePromise.cause()).isInstanceOf(IOException.class);
+    assertThat(writePromise.cause()).isInstanceOf(CorruptDownloadException.class);
     assertThat(writePromise.cause())
         .hasMessageThat()
         .isEqualTo("Failed to decode the HTTP response.");

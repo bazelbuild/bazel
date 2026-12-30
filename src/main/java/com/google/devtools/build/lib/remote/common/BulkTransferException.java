@@ -35,6 +35,9 @@ import java.util.function.Function;
  * with all constituent exceptions available for observation.
  */
 public class BulkTransferException extends IOException {
+  // A download of many files can fail with a different message for each of them.
+  private static final int MAX_REPORTED_MESSAGES = 10;
+
   // No empty BulkTransferException is ever thrown.
   private boolean allCacheNotFoundException = true;
 
@@ -134,8 +137,12 @@ public class BulkTransferException extends IOException {
     return switch (uniqueSortedMessages.size()) {
       case 0 -> "Unknown error during bulk transfer";
       case 1 -> Iterables.getOnlyElement(uniqueSortedMessages);
-      default ->
-          "Multiple errors during bulk transfer:\n" + Joiner.on("\n").join(uniqueSortedMessages);
+      default -> {
+        int unreported = Math.max(0, uniqueSortedMessages.size() - MAX_REPORTED_MESSAGES);
+        yield "Multiple errors during bulk transfer:\n"
+            + Joiner.on("\n").join(Iterables.limit(uniqueSortedMessages, MAX_REPORTED_MESSAGES))
+            + (unreported > 0 ? "\n... and %d more".formatted(unreported) : "");
+      }
     };
   }
 }

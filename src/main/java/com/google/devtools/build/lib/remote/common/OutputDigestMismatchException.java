@@ -15,11 +15,10 @@ package com.google.devtools.build.lib.remote.common;
 
 import build.bazel.remote.execution.v2.Digest;
 import com.google.devtools.build.lib.vfs.Path;
-import java.io.IOException;
 import javax.annotation.Nullable;
 
 /** An exception to indicate the digest of downloaded output does not match the expected value. */
-public class OutputDigestMismatchException extends IOException {
+public class OutputDigestMismatchException extends CorruptDownloadException {
   private final Digest expected;
   @Nullable private final Digest actual;
   private final long receivedSizeBytes;

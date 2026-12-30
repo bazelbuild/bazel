@@ -44,6 +44,7 @@ import com.google.devtools.build.lib.remote.RemoteRetrier;
 import com.google.devtools.build.lib.remote.Retrier;
 import com.google.devtools.build.lib.remote.Retrier.ResultClassifier.Result;
 import com.google.devtools.build.lib.remote.common.ActionKey;
+import com.google.devtools.build.lib.remote.common.CorruptDownloadException;
 import com.google.devtools.build.lib.remote.common.RemoteActionExecutionContext;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import com.google.devtools.build.lib.remote.util.DigestUtil;
@@ -799,6 +800,48 @@ public class HttpCacheClientTest {
         assertThat(e).hasMessageThat().contains(fooDigest.getHash());
         assertThat(e).hasMessageThat().contains(DIGEST_UTIL.computeAsUtf8("bar").getHash());
       }
+    } finally {
+      testServer.stop(server);
+    }
+  }
+
+  @Test
+  public void downloadWithWrongContentEncoding_isCorrupt() throws Exception {
+    ServerChannel server = null;
+    try {
+      server =
+          testServer.start(
+              new SimpleChannelInboundHandler<FullHttpRequest>() {
+                @Override
+                protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest request) {
+                  ByteBuf data = ctx.alloc().buffer();
+                  ByteBufUtil.writeUtf8(data, "this is not compressed");
+                  DefaultFullHttpResponse response =
+                      new DefaultFullHttpResponse(
+                          HttpVersion.HTTP_1_1, HttpResponseStatus.OK, data);
+                  HttpUtil.setContentLength(response, data.readableBytes());
+                  response.headers().set("Content-Encoding", "gzip");
+                  ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
+                }
+              });
+      HttpCacheClient blobStore =
+          createHttpBlobStore(
+              server,
+              /* timeoutSeconds= */ 1,
+              /* remoteVerifyDownloads= */ true,
+              newCredentials(),
+              Options.getDefaults(AuthAndTLSOptions.class),
+              Optional.empty());
+      Digest digest = DIGEST_UTIL.computeAsUtf8("this is not compressed");
+
+      CorruptDownloadException e =
+          assertThrows(
+              CorruptDownloadException.class,
+              () ->
+                  getFromFuture(
+                      blobStore.downloadBlob(
+                          remoteActionExecutionContext, digest, new ByteArrayOutputStream())));
+      assertThat(e).hasMessageThat().isEqualTo("Failed to decode the HTTP response.");
     } finally {
       testServer.stop(server);
     }

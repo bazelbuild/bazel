@@ -40,9 +40,9 @@ import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
 /**
- * Integration tests for the remote failure circuit breaker's opt-in half-open recovery, run under
- * {@code --remote_download_minimal} so that tripping the breaker happens while prefetching a
- * remote-only input.
+ * Integration tests for remote cache outages while prefetching a remote-only input under {@code
+ * --remote_download_minimal}, with and without the remote failure circuit breaker and its opt-in
+ * half-open recovery.
  *
  * <p>Kept separate from {@link BuildWithoutTheBytesIntegrationTest} because these tests need a
  * dedicated remote worker that injects transient read failures, whereas every other
@@ -77,8 +77,8 @@ public class RemoteCircuitBreakerRecoveryIntegrationTest extends BuildIntegratio
     addOptions(
         "--remote_executor=grpc://localhost:" + worker.getPort(),
         "--remote_download_minimal",
-        // Both tests recover a lost input via action rewinding: a failed prefetch (with
-        // --remote_retries=0) is treated as a lost input, and rewinding re-runs the action.
+        // An input that can't be downloaded because the cache is unavailable, even after the
+        // retries allowed by --remote_retries, is treated as lost. Rewinding re-runs the action.
         "--rewind_lost_inputs",
         // Disable build-level invocation retries (default 5) so recovery is exercised via action
         // rewinding within one build, not by retrying the whole build with a fresh breaker.
@@ -199,6 +199,40 @@ public class RemoteCircuitBreakerRecoveryIntegrationTest extends BuildIntegratio
     // recovery, the build still succeeded with the correct output.
     assertReadFailureInjectedSince(stderrLenBefore);
     assertValidOutputFile("a/bar.out", "foo\nupdated bar\n");
+  }
+
+  @Test
+  public void transientFailure_withRetries_downloadsInput() throws Exception {
+    setupRemoteOnlyFooOut();
+
+    addOptions("--remote_retries=1");
+    write("a/bar.in", "updated bar");
+    int stderrLenBefore = worker.getStderr().length();
+    worker.armReadFailures();
+
+    buildTarget("//a:bar");
+
+    // The retry of the download succeeds, so that only bar has to run.
+    assertReadFailureInjectedSince(stderrLenBefore);
+    assertValidOutputFile("a/bar.out", "foo\nupdated bar\n");
+    events.assertDoesNotContainEvent("recreated instead");
+  }
+
+  @Test
+  public void unavailableCache_recreatesInputAndReportsCause() throws Exception {
+    setupRemoteOnlyFooOut();
+
+    // Without retries, a single failure is an outage that lasts longer than all retries.
+    addOptions("--remote_retries=0");
+    write("a/bar.in", "updated bar");
+    int stderrLenBefore = worker.getStderr().length();
+    worker.armReadFailures();
+
+    buildTarget("//a:bar");
+
+    assertReadFailureInjectedSince(stderrLenBefore);
+    assertValidOutputFile("a/bar.out", "foo\nupdated bar\n");
+    events.assertContainsWarning("Remote Cache: UNAVAILABLE: injected test failure");
   }
 
   @Test
