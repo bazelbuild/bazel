@@ -20,6 +20,8 @@ import build.bazel.remote.execution.v2.ToolDetails;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
+import com.google.devtools.build.lib.actions.ActionOwner;
+import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.analysis.BlazeVersionInfo;
 import com.google.devtools.build.lib.remote.options.RemoteOptions;
 import io.grpc.ClientInterceptor;
@@ -50,7 +52,13 @@ public class TracingMetadataUtils {
 
   public static RequestMetadata buildMetadata(
       String buildRequestId, String commandId, String actionId) {
-    return buildMetadata(buildRequestId, commandId, actionId, /* actionMetadata= */ null);
+    return buildMetadata(
+        buildRequestId,
+        commandId,
+        actionId,
+        /* mnemonic= */ null,
+        /* label= */ null,
+        /* configurationId= */ null);
   }
 
   public static RequestMetadata buildMetadata(
@@ -58,15 +66,48 @@ public class TracingMetadataUtils {
       String commandId,
       String actionId,
       @Nullable ActionExecutionMetadata actionMetadata) {
+    if (actionMetadata == null) {
+      return buildMetadata(buildRequestId, commandId, actionId);
+    }
     return buildMetadata(
         buildRequestId,
         commandId,
         actionId,
-        actionMetadata != null ? actionMetadata.getMnemonic() : null,
-        actionMetadata != null && actionMetadata.getOwner().getLabel() != null
-            ? actionMetadata.getOwner().getLabel().getCanonicalForm()
-            : null,
-        actionMetadata != null ? actionMetadata.getOwner().getConfigurationChecksum() : null);
+        actionMetadata.getMnemonic(),
+        actionMetadata.getOwner());
+  }
+
+  /**
+   * Builds the {@link RequestMetadata} for a {@link Spawn}.
+   *
+   * <p>The action mnemonic is the spawn's own, which can differ from that of the action that owns
+   * it (for example, a test's XML generation spawn under {@code
+   * --incompatible_separate_test_spawn_mnemonics}). The target and configuration are those of the
+   * owning action.
+   */
+  public static RequestMetadata buildMetadata(
+      String buildRequestId, String commandId, String actionId, Spawn spawn) {
+    return buildMetadata(
+        buildRequestId,
+        commandId,
+        actionId,
+        spawn.getMnemonic(),
+        spawn.getResourceOwner().getOwner());
+  }
+
+  private static RequestMetadata buildMetadata(
+      String buildRequestId,
+      String commandId,
+      String actionId,
+      String mnemonic,
+      ActionOwner owner) {
+    return buildMetadata(
+        buildRequestId,
+        commandId,
+        actionId,
+        mnemonic,
+        owner.getLabel() != null ? owner.getLabel().getCanonicalForm() : null,
+        owner.getConfigurationChecksum());
   }
 
   public static RequestMetadata buildMetadata(

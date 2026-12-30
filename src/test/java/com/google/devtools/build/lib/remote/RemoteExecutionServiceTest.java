@@ -500,6 +500,48 @@ public class RemoteExecutionServiceTest {
   }
 
   @Test
+  public void buildRemoteAction_requestMetadataNamesOwnerMnemonic() throws Exception {
+    Spawn spawn = new SpawnBuilder("dummy").withMnemonic("Javac").build();
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteExecutionService service = newRemoteExecutionService();
+
+    RemoteAction remoteAction = service.buildRemoteAction(spawn, context);
+
+    RequestMetadata metadata = remoteAction.getRemoteActionExecutionContext().getRequestMetadata();
+    assertThat(metadata.getActionMnemonic()).isEqualTo("Javac");
+    assertThat(metadata.getTargetId()).isEqualTo("//dummy:label");
+    assertThat(metadata.getActionId()).isEqualTo(remoteAction.getActionId());
+  }
+
+  @Test
+  public void buildRemoteAction_requestMetadataNamesSpawnMnemonicWhenItDiffersFromOwner()
+      throws Exception {
+    Spawn spawn =
+        new SimpleSpawn(
+            new FakeOwner("TestRunner", "bar", "//dummy:label"),
+            /* arguments= */ ImmutableList.of("dummy"),
+            /* environment= */ ImmutableMap.of(),
+            /* executionInfo= */ ImmutableMap.of(),
+            SpawnInputs.empty(),
+            /* tools= */ NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+            /* outputs= */ ImmutableSet.of(),
+            /* mandatoryOutputs= */ null,
+            ResourceSet.ZERO,
+            "TestXmlGeneration");
+    FakeSpawnExecutionContext context = newSpawnExecutionContext(spawn);
+    RemoteExecutionService service = newRemoteExecutionService();
+
+    RemoteAction remoteAction = service.buildRemoteAction(spawn, context);
+
+    RequestMetadata metadata = remoteAction.getRemoteActionExecutionContext().getRequestMetadata();
+    assertThat(metadata.getActionMnemonic()).isEqualTo("TestXmlGeneration");
+    // The target and configuration are still the owning action's.
+    assertThat(metadata.getTargetId()).isEqualTo("//dummy:label");
+    assertThat(metadata.getConfigurationId()).isEqualTo("configurationChecksum");
+    assertThat(metadata.getActionId()).isEqualTo(remoteAction.getActionId());
+  }
+
+  @Test
   public void buildRemoteAction_goldenTest(@TestParameter({"1", "2", "3"}) int seed)
       throws Exception {
     var inputs = new ArrayList<Artifact>();
