@@ -839,7 +839,9 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
   @Override
   public void handle(Event event) {
     if (event.getKind() == EventKind.WARNING) {
-      event = event.withTag(getTagFromKey());
+      if (event.getTag() == null) {
+        event = event.withTag(getTagFromKey());
+      }
       if (!evaluatorContext.getEmittedEventState().addWarning(event)) {
         return; // Duplicate warning.
       }

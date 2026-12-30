@@ -842,7 +842,13 @@ public final class RequiredConfigFragmentsTest extends BuildViewTestCase {
   }
 
   @Test
-  public void toolchainTargetSettingsFlagsAreRequired(@TestParameter({"on", "off"}) String flag)
+  public void toolchainTargetSettingsFlagsAreRequired(
+      @TestParameter({"on", "off"}) String flag,
+      @TestParameter({
+            "[':flag_on']",
+            "select({':flag_on': [], '//conditions:default': [':never']})"
+          })
+          String targetSettings)
       throws Exception {
     scratch.file(
         "a/defs.bzl",
@@ -883,6 +889,11 @@ public final class RequiredConfigFragmentsTest extends BuildViewTestCase {
             flag_values = {":flag": "on"},
         )
 
+        config_setting(
+            name = "never",
+            values = {"define": "never=true"},
+        )
+
         toolchain_type(name = "toolchain_type")
 
         my_toolchain(name = "flagged_impl")
@@ -891,7 +902,7 @@ public final class RequiredConfigFragmentsTest extends BuildViewTestCase {
 
         toolchain(
             name = "flagged",
-            target_settings = [":flag_on"],
+            target_settings = %s,
             toolchain = ":flagged_impl",
             toolchain_type = ":toolchain_type",
         )
@@ -903,7 +914,8 @@ public final class RequiredConfigFragmentsTest extends BuildViewTestCase {
         )
 
         my_rule(name = "consumer")
-        """);
+        """
+            .formatted(targetSettings));
 
     useConfiguration(
         "--extra_toolchains=//a:flagged,//a:default",

@@ -86,7 +86,8 @@ public interface SkyFunction {
    *
    * <p>The tag is used for filtering out non-error event messages that do not match --output_filter
    * flag. If a SkyFunction returns {@code null} in this method it means that all the info/warning
-   * messages associated with this value will be shown, no matter what --output_filter says.
+   * messages associated with this value will be shown, no matter what --output_filter says. A
+   * warning that already has a tag keeps it.
    */
   @Nullable
   default String extractTag(SkyKey skyKey) {
