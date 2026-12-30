@@ -19,6 +19,8 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -34,6 +36,7 @@ import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import com.google.devtools.common.options.Options;
+import java.io.IOException;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -267,6 +270,50 @@ public class WorkerPoolTest {
         assertThrows(AssertionError.class, () -> blockedBorrowThread.joinAndAssertState(1000));
     assertThat(e).hasCauseThat().hasMessageThat().contains("is still alive");
     assertThat(workerPool.getNumActive(workerKey)).isEqualTo(1);
+  }
+
+  @Test
+  public void testBorrow_failedCreationKeepsNoQuota() throws Exception {
+    WorkerKey workerKey = createWorkerKey(fileSystem, "mnem", false);
+    IOException failure = new IOException("disk full");
+    doThrow(failure).doThrow(failure).doCallRealMethod().when(factoryMock).create(any());
+
+    // As many as the pool has places.
+    assertThrows(IOException.class, () -> workerPool.borrowWorker(workerKey));
+    assertThrows(IOException.class, () -> workerPool.borrowWorker(workerKey));
+
+    assertThat(workerPool.getNumActive(workerKey)).isEqualTo(0);
+    assertThat(workerPool.hasAvailableQuota(workerKey)).isTrue();
+    assertThat(workerPool.borrowWorker(workerKey)).isNotNull();
+  }
+
+  @Test
+  public void testBorrow_failedCreationGivesQuotaToBlockedThread() throws Exception {
+    WorkerKey workerKey = createWorkerKey(fileSystem, "mnem", false);
+    Worker worker1 = workerPool.borrowWorker(workerKey);
+    Worker unused2 = workerPool.borrowWorker(workerKey);
+    TestThread failing =
+        new TestThread(
+            () -> assertThrows(IOException.class, () -> workerPool.borrowWorker(workerKey)));
+    failing.start();
+    waitUntilBlocked(failing);
+    TestThread blocked =
+        new TestThread(() -> assertThat(workerPool.borrowWorker(workerKey)).isNotNull());
+    blocked.start();
+    waitUntilBlocked(blocked);
+    doThrow(new IOException("disk full")).doCallRealMethod().when(factoryMock).create(any());
+
+    workerPool.invalidateWorker(worker1);
+
+    failing.joinAndAssertState(10000);
+    blocked.joinAndAssertState(10000);
+    assertThat(workerPool.getNumActive(workerKey)).isEqualTo(2);
+  }
+
+  private static void waitUntilBlocked(Thread thread) {
+    while (thread.getState() != Thread.State.WAITING) {
+      Thread.yield();
+    }
   }
 
   @Test
