@@ -20,6 +20,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -58,19 +59,19 @@ class RepoContentsCacheTest(test_base.TestBase):
     with open(self._test_bazelrc, 'at') as f:
       f.write('common --repo_contents_cache=%s\n' % self.repo_contents_cache)
 
-  def hasCacheEntry(self):
+  def recordedInputsFiles(self):
+    files = []
     for l1 in os.listdir(self.repo_contents_cache):
       l1_path = os.path.join(self.repo_contents_cache, l1)
       if l1 != '_trash' and os.path.isdir(l1_path):
         for l2 in os.listdir(l1_path):
           if l2.endswith('.recorded_inputs'):
-            # we still have some cache entries!
-            return True
-    return False
+            files.append(os.path.join(l1_path, l2))
+    return files
 
   def sleepUntilCacheEmpty(self):
     for _ in range(10):
-      if not self.hasCacheEntry():
+      if not self.recordedInputsFiles():
         return
       time.sleep(0.5)
     self.fail('repo contents cache still not empty after 5 seconds')
@@ -444,6 +445,84 @@ class RepoContentsCacheTest(test_base.TestBase):
 
     # Building A again even after expunging: cached
     self.RunBazel(['clean', '--expunge'], cwd=dir_a)
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'], cwd=dir_a)
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+  def testConcurrentFetchesInTwoServersAddOneEntry(self):
+    dir_a = self.ScratchDir('a')
+    dir_b = self.ScratchDir('b')
+    log = os.path.join(self._temp, 'b.log')
+    # While A fetches the repo, fetch it in B. Neither the script nor what it
+    # does is an input of the repo.
+    during_fetch = self.ScratchFile(
+        'during_fetch.py',
+        [
+            'import os',
+            'import subprocess',
+            'import sys',
+            'if not os.path.exists(%r):' % log,
+            '  with open(%r, "wb") as log:' % log,
+            '    sys.exit(subprocess.call(',
+            '        [',
+            '            %r,' % self.Rlocation('io_bazel/src/bazel'),
+            '            %r,' % ('--bazelrc=' + self._test_bazelrc),
+            '            "build",',
+            '            "@my_repo//:haha",',
+            '        ],',
+            '        cwd=%r,' % dir_b,
+            '        stdin=subprocess.DEVNULL,',
+            '        stdout=log,',
+            '        stderr=log,',
+            '    ))',
+        ],
+    )
+    for d in ['a', 'b']:
+      self.ScratchFile(
+          d + '/MODULE.bazel',
+          [
+              'repo = use_repo_rule("//:repo.bzl", "repo")',
+              'repo(name = "my_repo")',
+          ],
+      )
+      self.ScratchFile(d + '/BUILD.bazel')
+      self.ScratchFile(
+          d + '/repo.bzl',
+          [
+              'def _repo_impl(rctx):',
+              '  result = rctx.execute([%s, %s])'
+              % (json.dumps(sys.executable), json.dumps(during_fetch)),
+              '  if result.return_code:',
+              '    fail(result.stderr)',
+              '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
+              '  print("JUST FETCHED")',
+              '  return rctx.repo_metadata(reproducible=True)',
+              'repo = repository_rule(_repo_impl)',
+          ],
+      )
+
+    _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'], cwd=dir_a)
+
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+    with open(log, 'rt') as f:
+      self.assertIn('JUST FETCHED', f.read())
+    repo_dir_a = self.repoDir('my_repo', cwd=dir_a)
+    self.assertRepoCached(repo_dir_a)
+    # The cache also has entries of other repos, such as platforms.
+    entries_of_my_repo = [
+        f
+        for f in self.recordedInputsFiles()
+        if os.path.basename(os.path.dirname(f))
+        == os.path.basename(os.path.dirname(os.path.realpath(repo_dir_a)))
+    ]
+    self.assertLen(entries_of_my_repo, 1)
+    self.assertTrue(os.path.exists(os.path.join(repo_dir_a, 'BUILD')))
+    self.assertEqual(
+        os.path.realpath(repo_dir_a),
+        os.path.realpath(self.repoDir('my_repo', cwd=dir_b)),
+    )
+
+    # A new server doesn't fetch the repo again.
+    self.RunBazel(['shutdown'], cwd=dir_a)
     _, _, stderr = self.RunBazel(['build', '@my_repo//:haha'], cwd=dir_a)
     self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
 
