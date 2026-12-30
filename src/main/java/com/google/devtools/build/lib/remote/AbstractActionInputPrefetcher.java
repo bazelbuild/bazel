@@ -64,6 +64,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import io.reactivex.rxjava3.core.Completable;
 import java.io.IOException;
 import java.util.ArrayDeque;
@@ -909,10 +910,19 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
                 // exist yet.
                 checkNotNull(linkPath.getParentDirectory()).createDirectoryAndParents();
               }
-              // Delete the link path if it already exists. This is the case for tree artifacts,
-              // whose root directory is created before the action runs.
-              linkPath.delete();
-              linkPath.createSymbolicLink(symlink.targetPath());
+              PathFragment target = symlink.targetPath();
+              var stat = linkPath.statIfFound(Symlinks.NOFOLLOW);
+              if (stat != null) {
+                // After rewinding, another action may already be reading through this link.
+                // Deleting and recreating a matching link would make it briefly disappear.
+                if (stat.isSymbolicLink()
+                    && linkPath.readSymbolicLinkRaw().equals(target.getPathString())) {
+                  return Completable.complete();
+                }
+                // This may also be a tree artifact root created before the action ran.
+                linkPath.delete();
+              }
+              linkPath.createSymbolicLink(target);
               return Completable.complete();
             }),
         forceRefetch(linkPath));
