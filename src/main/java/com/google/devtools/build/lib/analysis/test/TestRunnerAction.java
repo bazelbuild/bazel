@@ -553,6 +553,9 @@ public class TestRunnerAction extends AbstractAction
     fp.addInt(runNumber);
     fp.addInt(executionSettings.getTotalRuns());
     fp.addBoolean(configuration.isCodeCoverageEnabled());
+    // Whether coverage.dat is written by the test spawn or by a separate one, which don't always
+    // write the same contents.
+    fp.addBoolean(isCoverageMode() && splitCoveragePostProcessing);
     fp.addBoolean(testConfiguration.getZipUndeclaredTestOutputs());
     fp.addStringMap(getExecutionInfo());
     fp.addNullableString(unrunnableReason);
