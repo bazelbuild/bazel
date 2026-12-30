@@ -29,6 +29,7 @@ import com.google.devtools.build.lib.analysis.ConfiguredTarget;
 import com.google.devtools.build.lib.analysis.PlatformOptions;
 import com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
+import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.transitions.ConfigurationTransition;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions;
@@ -2722,6 +2723,96 @@ public final class StarlarkRuleTransitionProviderTest extends BuildViewTestCase 
     useConfiguration("--//test:flag=value");
 
     assertThat(getConfiguredTarget("//test:parent")).isNotNull();
+  }
+
+  @Test
+  public void targetsWithDictsInDifferentOrder_eachGetTheirOwnOrder() throws Exception {
+    scratch.file(
+        "rules/defs.bzl",
+        """
+        def _impl(settings, attr):
+            return {
+                "//command_line_option:copt": ["-D%s=%s" % item for item in attr.defines.items()],
+            }
+
+        sets_copts = rule(
+            implementation = lambda ctx: [],
+            attrs = {"defines": attr.string_dict()},
+            cfg = transition(
+                implementation = _impl,
+                inputs = [],
+                outputs = ["//command_line_option:copt"],
+            ),
+        )
+        """);
+    scratch.file("rules/BUILD");
+    // The dicts are the only difference that the transition can see.
+    scratch.file(
+        "a/BUILD",
+        """
+        load("//rules:defs.bzl", "sets_copts")
+
+        sets_copts(name = "x", defines = {"A": "1", "B": "2"})
+        """);
+    scratch.file(
+        "b/BUILD",
+        """
+        load("//rules:defs.bzl", "sets_copts")
+
+        sets_copts(name = "x", defines = {"B": "2", "A": "1"})
+        """);
+
+    assertThat(getOptions("//a:x").get(CppOptions.class).getCoptList())
+        .containsExactly("-DA=1", "-DB=2")
+        .inOrder();
+    assertThat(getOptions("//b:x").get(CppOptions.class).getCoptList())
+        .containsExactly("-DB=2", "-DA=1")
+        .inOrder();
+  }
+
+  @Test
+  public void packagesSharingTransitionFunction_eachSetTheirOwnLabel() throws Exception {
+    scratch.file(
+        "shared/defs.bzl",
+        """
+        def set_platform(settings, attr):
+            return {"//command_line_option:platforms": ":platform"}
+        """);
+    scratch.file("shared/BUILD");
+    for (String pkg : ImmutableList.of("a", "b")) {
+      scratch.file(
+          pkg + "/defs.bzl",
+          """
+          load("//shared:defs.bzl", "set_platform")
+
+          my_rule = rule(
+              implementation = lambda ctx: [],
+              cfg = transition(
+                  implementation = set_platform,
+                  inputs = [],
+                  outputs = ["//command_line_option:platforms"],
+              ),
+          )
+          """);
+      scratch.file(
+          pkg + "/BUILD",
+          """
+          load(":defs.bzl", "my_rule")
+
+          my_rule(name = "x")
+
+          platform(name = "platform")
+          """);
+    }
+
+    assertThat(getOptions("//a:x").get(PlatformOptions.class).getPlatforms())
+        .containsExactly(Label.parseCanonical("//a:platform"));
+    assertThat(getOptions("//b:x").get(PlatformOptions.class).getPlatforms())
+        .containsExactly(Label.parseCanonical("//b:platform"));
+  }
+
+  private BuildOptions getOptions(String target) throws Exception {
+    return getConfiguration(getConfiguredTarget(target)).getOptions();
   }
 
   private static class AnalysisRootCauseCollector {

@@ -29,12 +29,11 @@ import com.google.devtools.build.lib.packages.Attribute;
 import com.google.devtools.build.lib.packages.AttributeMap;
 import com.google.devtools.build.lib.packages.AttributeTransitionData;
 import com.google.devtools.build.lib.packages.ConfiguredAttributeMapper;
-import com.google.devtools.build.lib.packages.StructImpl;
+import com.google.devtools.build.lib.packages.StarlarkInfo;
 import com.google.devtools.build.lib.packages.StructProvider;
 import com.google.devtools.build.lib.starlarkbuildapi.SplitTransitionProviderApi;
 import com.google.devtools.build.lib.util.HashCodes;
 import java.util.LinkedHashMap;
-import java.util.Objects;
 import net.starlark.java.eval.Printer;
 import net.starlark.java.eval.Starlark.InvalidStarlarkValueException;
 import net.starlark.java.eval.StarlarkSemantics;
@@ -126,7 +125,7 @@ public class StarlarkAttributeTransitionProvider
   }
 
   final class FunctionSplitTransition extends StarlarkTransition implements SplitTransition {
-    private final StructImpl attrObject;
+    private final StarlarkInfo attrObject;
     private final StarlarkBuildSettingsDetailsValue scopeDetails;
     private final int hashCode;
 
@@ -217,8 +216,8 @@ public class StarlarkAttributeTransitionProvider
         return false;
       }
       return scopeDetails == other.scopeDetails
-          && Objects.equals(attrObject, other.attrObject)
-          && super.equals(other);
+          && super.equals(other)
+          && lookTheSame(attrObject, other.attrObject);
     }
 
     @Override
