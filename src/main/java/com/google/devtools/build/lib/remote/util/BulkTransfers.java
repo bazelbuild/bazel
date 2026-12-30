@@ -72,47 +72,47 @@ public final class BulkTransfers {
 
   public static ListenableFuture<Void> mergeBulkTransfer(
       Iterable<ListenableFuture<Void>> transfers) {
-    return Futures.whenAllComplete(transfers)
-        .callAsync(
-            () -> {
-              BulkTransferException bulkTransferException = null;
+    return Futures.transformAsync(
+        Futures.successfulAsList(transfers),
+        unused -> {
+          BulkTransferException bulkTransferException = null;
 
-              for (var transfer : transfers) {
-                IOException error = null;
-                try {
-                  transfer.get();
-                } catch (CancellationException e) {
-                  return immediateFailedFuture(new InterruptedException());
-                } catch (InterruptedException e) {
-                  return immediateFailedFuture(e);
-                } catch (ExecutionException e) {
-                  var cause = e.getCause();
-                  if (cause instanceof InterruptedException) {
-                    return immediateFailedFuture(cause);
-                  } else if (cause instanceof IOException ioException) {
-                    error = ioException;
-                  } else {
-                    error = new IOException(cause);
-                  }
-                }
-
-                if (error == null) {
-                  continue;
-                }
-
-                if (bulkTransferException == null) {
-                  bulkTransferException = new BulkTransferException();
-                }
-                bulkTransferException.add(error);
+          for (var transfer : transfers) {
+            IOException error = null;
+            try {
+              // All transfers are done. The thread running this listener can have an unrelated
+              // interrupt, which must not become a failure of the transfer.
+              Futures.getDone(transfer);
+            } catch (CancellationException e) {
+              return immediateFailedFuture(new InterruptedException());
+            } catch (ExecutionException e) {
+              var cause = e.getCause();
+              if (cause instanceof InterruptedException) {
+                return immediateFailedFuture(cause);
+              } else if (cause instanceof IOException ioException) {
+                error = ioException;
+              } else {
+                error = new IOException(cause);
               }
+            }
 
-              if (bulkTransferException != null) {
-                return immediateFailedFuture(bulkTransferException);
-              }
+            if (error == null) {
+              continue;
+            }
 
-              return immediateVoidFuture();
-            },
-            directExecutor());
+            if (bulkTransferException == null) {
+              bulkTransferException = new BulkTransferException();
+            }
+            bulkTransferException.add(error);
+          }
+
+          if (bulkTransferException != null) {
+            return immediateFailedFuture(bulkTransferException);
+          }
+
+          return immediateVoidFuture();
+        },
+        directExecutor());
   }
 
   private BulkTransfers() {}
