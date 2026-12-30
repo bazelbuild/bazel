@@ -19,11 +19,13 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.configurationIdMessage;
 
 import com.google.common.collect.HashMultimap;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Multimap;
 import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.util.AnalysisTestCase;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Aborted;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId.ConfigurationId;
 import com.google.devtools.build.lib.causes.AnalysisFailedCause;
 import com.google.devtools.build.lib.causes.Cause;
@@ -37,7 +39,9 @@ import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import net.starlark.java.syntax.Location;
 import org.junit.Before;
 import org.junit.Test;
@@ -120,6 +124,10 @@ public class AnalysisFailureReportingTest extends AnalysisTestCase {
                     .withSubjectIfAbsent("bar")
                     .withLocationIfAbsent(
                         Location.fromFileLineColumn("/workspace/foo/BUILD", 1, 8))));
+    FailureDetail failureDetail = getOnlyElement(collector.failureDetails.get(topLevel));
+    assertThat(failureDetail.getPackageLoading().getCode()).isEqualTo(Code.BUILD_FILE_MISSING);
+    assertThat(failureDetail.getSubject()).isEqualTo("bar");
+    assertThat(failureDetail.getLocation().getFile()).isEqualTo("/workspace/foo/BUILD");
   }
 
   @Test
@@ -147,6 +155,157 @@ public class AnalysisFailureReportingTest extends AnalysisTestCase {
                     "in cmd attribute of genrule rule //test:bad: variable '$<' : no input file")
                     .withLocationIfAbsent(
                         Location.fromFileLineColumn("/workspace/test/BUILD", 1, 8))));
+  }
+
+  @Test
+  public void testSeveralFailedDependencies_reportsFirstByLabel() throws Exception {
+    scratch.file(
+        "test/BUILD",
+        """
+        [genrule(
+            name = name,
+            outs = [name + ".out"],
+            cmd = "cp $< $@",  # Error to use $< with no srcs
+        ) for name in ["c", "a", "b"]]
+
+        filegroup(
+            name = "top",
+            srcs = [":c", ":a", ":b"],
+        )
+        """);
+    AnalysisResult result = update(eventBus, defaultFlags().with(Flag.KEEP_GOING), "//test:top");
+    assertThat(result.hasError()).isTrue();
+    Label topLevel = Label.parseCanonicalUnchecked("//test:top");
+    assertThat(collector.events.get(topLevel)).hasSize(3);
+    FailureDetail failureDetail = getOnlyElement(collector.failureDetails.get(topLevel));
+    assertThat(failureDetail.getSubject()).isEqualTo("//test:a");
+    assertThat(failureDetail.getMessage())
+        .isEqualTo("in cmd attribute of genrule rule //test:a: variable '$<' : no input file");
+  }
+
+  @Test
+  public void testSeveralReferencesToMissingTarget_reportsFirstByLocation() throws Exception {
+    scratch.file("pkg/BUILD");
+    scratch.file(
+        "test/BUILD",
+        """
+        filegroup(name = "c", srcs = ["//pkg:nope"])
+        filegroup(name = "a", srcs = ["//pkg:nope"])
+        filegroup(name = "b", srcs = ["//pkg:nope"])
+        filegroup(name = "top", srcs = [":b", ":a", ":c"])
+        """);
+    AnalysisResult result = update(eventBus, defaultFlags().with(Flag.KEEP_GOING), "//test:top");
+    assertThat(result.hasError()).isTrue();
+    Label topLevel = Label.parseCanonicalUnchecked("//test:top");
+    assertThat(collector.events.get(topLevel)).hasSize(3);
+    FailureDetail failureDetail = getOnlyElement(collector.failureDetails.get(topLevel));
+    assertThat(failureDetail.getSubject()).isEqualTo("//pkg:nope");
+    assertThat(failureDetail.getLocation().getLine()).isEqualTo(1);
+  }
+
+  @Test
+  public void testFailedAspect() throws Exception {
+    scratch.file(
+        "test/defs.bzl",
+        """
+        def _impl(target, ctx):
+            fail("not today")
+
+        failing_aspect = aspect(implementation = _impl)
+        """);
+    scratch.file("test/BUILD", "filegroup(name = 'lib')");
+    AnalysisResult result =
+        update(
+            eventBus,
+            defaultFlags().with(Flag.KEEP_GOING),
+            ImmutableList.of("//test:defs.bzl%failing_aspect"),
+            "//test:lib");
+    assertThat(result.hasError()).isTrue();
+    Label topLevel = Label.parseCanonicalUnchecked("//test:lib");
+    FailureDetail failureDetail = getOnlyElement(collector.failureDetails.get(topLevel));
+    assertThat(failureDetail.getAnalysis().getCode())
+        .isEqualTo(Analysis.Code.ASPECT_CREATION_FAILED);
+    assertThat(failureDetail.getMessage()).contains("not today");
+    assertThat(failureDetail.getSubject()).isEqualTo("//test:lib");
+    assertThat(failureDetail.getLocation().getFile()).isEqualTo("/workspace/test/BUILD");
+    assertThat(getOnlyElement(collector.rootCauses).getFailureDetail()).isEqualTo(failureDetail);
+  }
+
+  @Test
+  public void testRuleWithSeveralErrors_postsOneEventWithAllMessages() throws Exception {
+    scratch.file(
+        "test/defs.bzl",
+        """
+        MissingInfo = provider()
+
+        def _impl(ctx):
+            pass
+
+        needs_info = rule(
+            implementation = _impl,
+            attrs = {"deps": attr.label_list(providers = [MissingInfo])},
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load(":defs.bzl", "needs_info")
+
+        filegroup(name = "one")
+
+        filegroup(name = "two")
+
+        needs_info(
+            name = "bad",
+            deps = [":one", ":two"],
+        )
+        """);
+    AnalysisResult result = update(eventBus, defaultFlags().with(Flag.KEEP_GOING), "//test:bad");
+    assertThat(result.hasError()).isTrue();
+    AnalysisRootCauseEvent rootCause = getOnlyElement(collector.rootCauses);
+    Aborted aborted = rootCause.asStreamProto(null).getAborted();
+    assertThat(aborted.getDescription()).contains("//test:one");
+    assertThat(aborted.getDescription()).contains("//test:two");
+    assertThat(rootCause.getFailureDetail())
+        .isEqualTo(
+            getOnlyElement(
+                collector.failureDetails.get(Label.parseCanonicalUnchecked("//test:bad"))));
+  }
+
+  @Test
+  public void testMissingExecGroup_isErrorOfTargetWithAttribute() throws Exception {
+    scratch.file(
+        "test/defs.bzl",
+        """
+        def _impl(ctx):
+            pass
+
+        bad_rule = rule(
+            implementation = _impl,
+            attrs = {"dep": attr.label(cfg = config.exec("missing"))},
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load(":defs.bzl", "bad_rule")
+
+        filegroup(name = "ok")
+
+        bad_rule(
+            name = "bad",
+            dep = ":ok",
+        )
+        """);
+    AnalysisResult result = update(eventBus, defaultFlags().with(Flag.KEEP_GOING), "//test:bad");
+    assertThat(result.hasError()).isTrue();
+    Label topLevel = Label.parseCanonicalUnchecked("//test:bad");
+    Cause cause = getOnlyElement(collector.events.get(topLevel));
+    AnalysisRootCauseEvent rootCauseEvent = getOnlyElement(collector.rootCauses);
+    assertThat(rootCauseEvent.getLabel()).isEqualTo(topLevel);
+    assertThat(rootCauseEvent.getEventId()).isEqualTo(cause.getIdProto());
+    assertThat(rootCauseEvent.getFailureDetail().getMessage())
+        .isEqualTo(cause.getDetailedExitCode().getFailureDetail().getMessage());
   }
 
   /**
@@ -322,11 +481,19 @@ public class AnalysisFailureReportingTest extends AnalysisTestCase {
   /** Class to collect analysis failures. */
   public static class AnalysisFailureEventCollector {
     private final Multimap<Label, Cause> events = HashMultimap.create();
+    private final Multimap<Label, FailureDetail> failureDetails = HashMultimap.create();
+    private final List<AnalysisRootCauseEvent> rootCauses = new ArrayList<>();
 
     @Subscribe
     public void failureEvent(AnalysisFailureEvent event) {
       ConfiguredTargetKey failedTarget = event.getFailedTarget();
       events.putAll(failedTarget.getLabel(), event.getRootCauses().toList());
+      failureDetails.put(failedTarget.getLabel(), event.getFailureDetail());
+    }
+
+    @Subscribe
+    public void rootCauseEvent(AnalysisRootCauseEvent event) {
+      rootCauses.add(event);
     }
 
     private ConfigurationId getOnlyConfigurationId() {

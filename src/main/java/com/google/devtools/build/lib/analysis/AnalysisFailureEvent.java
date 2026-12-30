@@ -13,26 +13,36 @@
 // limitations under the License.
 package com.google.devtools.build.lib.analysis;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil.configurationId;
+import static java.util.stream.Collectors.groupingBy;
+import static java.util.stream.Collectors.joining;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
-import com.google.common.collect.Iterables;
+import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.SetMultimap;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
+import com.google.devtools.build.lib.buildeventstream.AbortedEvent;
 import com.google.devtools.build.lib.buildeventstream.BuildEvent;
 import com.google.devtools.build.lib.buildeventstream.BuildEventContext;
 import com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Aborted.AbortReason;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId;
 import com.google.devtools.build.lib.buildeventstream.GenericBuildEvent;
 import com.google.devtools.build.lib.causes.Cause;
+import com.google.devtools.build.lib.causes.LoadingFailedCause;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
+import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.Set;
 import javax.annotation.Nullable;
 
 /**
@@ -53,14 +63,22 @@ public class AnalysisFailureEvent implements BuildEvent {
 
   private final NestedSet<Cause> rootCauses;
 
+  @Nullable private final FailureDetail failureDetail;
+
   public static AnalysisFailureEvent whileAnalyzingTarget(
-      ConfiguredTargetKey failedTarget, NestedSet<Cause> rootCauses) {
+      ConfiguredTargetKey failedTarget,
+      NestedSet<Cause> rootCauses,
+      @Nullable FailureDetail failureDetail) {
     return new AnalysisFailureEvent(
-        failedTarget, /* failedAspect= */ null, /* isConfigured= */ false, rootCauses);
+        failedTarget,
+        /* failedAspect= */ null,
+        /* isConfigured= */ false,
+        rootCauses,
+        failureDetail);
   }
 
   public static AnalysisFailureEvent actionConflict(
-      ActionLookupKey failedTarget, NestedSet<Cause> rootCauses) {
+      ActionLookupKey failedTarget, NestedSet<Cause> rootCauses, FailureDetail failureDetail) {
     Preconditions.checkArgument(
         failedTarget instanceof ConfiguredTargetKey || failedTarget instanceof AspectKey);
     if (failedTarget instanceof ConfiguredTargetKey) {
@@ -68,25 +86,29 @@ public class AnalysisFailureEvent implements BuildEvent {
           (ConfiguredTargetKey) failedTarget,
           /* failedAspect= */ null,
           /* isConfigured= */ true,
-          rootCauses);
+          rootCauses,
+          failureDetail);
     }
     AspectKey failedAspect = (AspectKey) failedTarget;
     return new AnalysisFailureEvent(
         failedAspect.getBaseConfiguredTargetKey(),
         failedAspect,
         /* isConfigured= */ true,
-        rootCauses);
+        rootCauses,
+        failureDetail);
   }
 
   private AnalysisFailureEvent(
       ConfiguredTargetKey failedTarget,
       @Nullable AspectKey failedAspect,
       boolean isConfigured,
-      NestedSet<Cause> rootCauses) {
+      NestedSet<Cause> rootCauses,
+      @Nullable FailureDetail failureDetail) {
     this.failedTarget = failedTarget;
     this.failedAspect = failedAspect;
     this.isConfigured = isConfigured;
     this.rootCauses = rootCauses;
+    this.failureDetail = failureDetail;
   }
 
   @Override
@@ -117,6 +139,69 @@ public class AnalysisFailureEvent implements BuildEvent {
     return rootCauses;
   }
 
+  /** Returns one event for each root cause id that isn't in {@code postedEvents}. */
+  public ImmutableList<AbortedEvent> getMissingRootCauseEvents(Set<BuildEventId> postedEvents) {
+    return rootCauses.toList().stream()
+        .filter(cause -> !postedEvents.contains(cause.getIdProto()))
+        .collect(groupingBy(Cause::getIdProto, LinkedHashMap::new, toImmutableList()))
+        .values()
+        .stream()
+        .map(this::createRootCauseEvent)
+        .collect(toImmutableList());
+  }
+
+  private AbortedEvent createRootCauseEvent(ImmutableList<Cause> causesWithSameId) {
+    ImmutableList<FailureDetail> details =
+        causesWithSameId.stream()
+            .map(cause -> cause.getDetailedExitCode().getFailureDetail())
+            .collect(toImmutableList());
+    Cause firstCause = causesWithSameId.getFirst();
+    return new AbortedEvent(
+        firstCause.getIdProto(),
+        firstCause instanceof LoadingFailedCause
+            ? AbortReason.LOADING_FAILURE
+            : AbortReason.ANALYSIS_FAILURE,
+        details.stream().map(FailureDetail::getMessage).distinct().collect(joining("\n")),
+        details.contains(failureDetail) ? failureDetail : details.getFirst());
+  }
+
+  /**
+   * Leaves out the message if the event of a dependency has it, since many targets can fail with
+   * the same error. It stays if the other fields don't tell which event has it.
+   */
+  public AnalysisFailureEvent withoutMessageOfDependency(
+      SetMultimap<BuildEventId, String> rootCauseMessages) {
+    if (failureDetail == null) {
+      return this;
+    }
+    String message = failureDetail.getMessage();
+    boolean dependencyHasMessage = false;
+    for (Cause cause : rootCauses.toList()) {
+      FailureDetail causeDetail = cause.getDetailedExitCode().getFailureDetail();
+      if (!failedTarget.getLabel().equals(cause.getLabel())
+          && rootCauseMessages.get(cause.getIdProto()).equals(ImmutableSet.of(message))) {
+        dependencyHasMessage = true;
+      } else if (!causeDetail.getMessage().equals(message)
+          && causeDetail.toBuilder().setMessage(message).build().equals(failureDetail)) {
+        return this;
+      }
+    }
+    if (!dependencyHasMessage) {
+      return this;
+    }
+    return new AnalysisFailureEvent(
+        failedTarget,
+        failedAspect,
+        isConfigured,
+        rootCauses,
+        failureDetail.toBuilder().clearMessage().build());
+  }
+
+  @Nullable
+  public FailureDetail getFailureDetail() {
+    return failureDetail;
+  }
+
   @Override
   public BuildEventId getEventId() {
     Label label = failedTarget.getLabel();
@@ -133,17 +218,20 @@ public class AnalysisFailureEvent implements BuildEvent {
 
   @Override
   public Collection<BuildEventId> getChildrenEvents() {
-    return ImmutableList.copyOf(
-        Iterables.transform(rootCauses.toList(), cause -> cause.getIdProto()));
+    // Several root causes can have the same id.
+    return rootCauses.toList().stream()
+        .map(Cause::getIdProto)
+        .distinct()
+        .collect(toImmutableList());
   }
 
   @Override
   public BuildEventStreamProtos.BuildEvent asStreamProto(BuildEventContext converters) {
-    return GenericBuildEvent.protoChaining(this)
-        .setAborted(
-            BuildEventStreamProtos.Aborted.newBuilder()
-                .setReason(BuildEventStreamProtos.Aborted.AbortReason.ANALYSIS_FAILURE)
-                .build())
-        .build();
+    BuildEventStreamProtos.Aborted.Builder aborted =
+        BuildEventStreamProtos.Aborted.newBuilder().setReason(AbortReason.ANALYSIS_FAILURE);
+    if (failureDetail != null) {
+      aborted.setFailureDetail(failureDetail);
+    }
+    return GenericBuildEvent.protoChaining(this).setAborted(aborted).build();
   }
 }

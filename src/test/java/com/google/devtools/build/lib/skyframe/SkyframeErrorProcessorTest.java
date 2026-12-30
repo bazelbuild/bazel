@@ -268,7 +268,9 @@ public class SkyframeErrorProcessorTest {
 
     assertThat(result.hasAnalysisError()).isTrue();
     assertThat(result.executionDetailedExitCode()).isNull();
-    assertThat(onlyAnalysisFailureEvent().getRootCauses().toList()).isEmpty();
+    AnalysisFailureEvent event = onlyAnalysisFailureEvent();
+    assertThat(event.getRootCauses().toList()).isEmpty();
+    assertThat(event.getFailureDetail()).isEqualTo(analysisFailureDetail("incompatible target"));
   }
 
   @Test
@@ -455,6 +457,13 @@ public class SkyframeErrorProcessorTest {
                         .setMessage("Dependency cycle")
                         .setAnalysis(Analysis.newBuilder().setCode(Analysis.Code.CYCLE))
                         .build())));
+    assertThat(event.getFailureDetail())
+        .isEqualTo(
+            FailureDetail.newBuilder()
+                .setMessage("Dependency cycle")
+                .setSubject("//cycle:culprit")
+                .setAnalysis(Analysis.newBuilder().setCode(Analysis.Code.CYCLE))
+                .build());
   }
 
   @Test

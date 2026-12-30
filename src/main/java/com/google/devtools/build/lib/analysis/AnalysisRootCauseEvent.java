@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Bui
 import com.google.devtools.build.lib.buildeventstream.BuildEventWithConfiguration;
 import com.google.devtools.build.lib.buildeventstream.GenericBuildEvent;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import java.util.Optional;
 import javax.annotation.Nullable;
@@ -56,36 +57,54 @@ public final class AnalysisRootCauseEvent implements BuildEventWithConfiguration
   private final ConfigurationId configurationId;
   private final Label label;
   private final String errorMessage;
+  private final FailureDetail failureDetail;
 
   public static AnalysisRootCauseEvent withConfigurationValue(
-      @Nullable BuildConfigurationValue configuration, Label label, String errorMessage) {
+      @Nullable BuildConfigurationValue configuration,
+      Label label,
+      String errorMessage,
+      FailureDetail failureDetail) {
     return new AnalysisRootCauseEvent(
         Optional.ofNullable(configuration),
         BuildConfigurationValue.configurationIdMessage(configuration),
         label,
-        errorMessage);
+        errorMessage,
+        failureDetail);
   }
 
   public static AnalysisRootCauseEvent withUnavailableConfiguration(
-      ConfigurationId configurationId, Label label, String errorMessage) {
+      ConfigurationId configurationId,
+      Label label,
+      String errorMessage,
+      FailureDetail failureDetail) {
     return new AnalysisRootCauseEvent(
-        /* configuration= */ null, configurationId, label, errorMessage);
+        /* configuration= */ null, configurationId, label, errorMessage, failureDetail);
   }
 
   private AnalysisRootCauseEvent(
       @Nullable Optional<BuildConfigurationValue> configuration,
       ConfigurationId configurationId,
       Label label,
-      String errorMessage) {
+      String errorMessage,
+      FailureDetail failureDetail) {
     this.configuration = configuration;
     this.configurationId = configurationId;
     this.label = label;
     this.errorMessage = errorMessage;
+    this.failureDetail = failureDetail;
   }
 
   @VisibleForTesting
   public Label getLabel() {
     return label;
+  }
+
+  public String getDescription() {
+    return errorMessage;
+  }
+
+  public FailureDetail getFailureDetail() {
+    return failureDetail;
   }
 
   @Override
@@ -106,6 +125,7 @@ public final class AnalysisRootCauseEvent implements BuildEventWithConfiguration
             BuildEventStreamProtos.Aborted.newBuilder()
                 .setReason(BuildEventStreamProtos.Aborted.AbortReason.ANALYSIS_FAILURE)
                 .setDescription(errorMessage)
+                .setFailureDetail(failureDetail)
                 .build())
         .build();
   }

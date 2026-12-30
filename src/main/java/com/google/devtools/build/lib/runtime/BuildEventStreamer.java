@@ -20,6 +20,7 @@ import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Verify;
+import com.google.common.collect.HashMultimap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -37,6 +38,8 @@ import com.google.devtools.build.lib.actions.BuildConfigurationEvent;
 import com.google.devtools.build.lib.actions.CompletionContext;
 import com.google.devtools.build.lib.actions.EventReportingArtifacts;
 import com.google.devtools.build.lib.actions.EventReportingArtifacts.ReportedArtifacts;
+import com.google.devtools.build.lib.analysis.AnalysisFailureEvent;
+import com.google.devtools.build.lib.analysis.AnalysisRootCauseEvent;
 import com.google.devtools.build.lib.analysis.BuildInfoEvent;
 import com.google.devtools.build.lib.analysis.NoBuildEvent;
 import com.google.devtools.build.lib.analysis.extra.ExtraAction;
@@ -127,6 +130,13 @@ public class BuildEventStreamer {
 
   @GuardedBy("this")
   private final Set<BuildEventId> configurationsPosted = new HashSet<>();
+
+  /** Several aspects can fail on the same target, so an id can have several messages. */
+  @GuardedBy("this")
+  private final SetMultimap<BuildEventId, String> rootCauseMessages = HashMultimap.create();
+
+  @GuardedBy("this")
+  private final SetMultimap<BuildEventId, String> rootCauseDescriptions = HashMultimap.create();
 
   @GuardedBy("this")
   @Nullable
@@ -392,6 +402,16 @@ public class BuildEventStreamer {
         return;
       }
     }
+    if (event instanceof MissingTargetEvent missingTargetEvent) {
+      rootCauseMessages.put(id, missingTargetEvent.failureDetail().getMessage());
+    }
+    if (event instanceof AnalysisRootCauseEvent rootCauseEvent) {
+      if (!rootCauseDescriptions.put(id, rootCauseEvent.getDescription())) {
+        // Each target that refers to a missing package posts the same error.
+        return;
+      }
+      rootCauseMessages.put(id, rootCauseEvent.getFailureDetail().getMessage());
+    }
 
     recordPosted(id);
     frontierEvents.remove(id);
@@ -420,6 +440,19 @@ public class BuildEventStreamer {
           transport.sendBuildEvent(flushEvent);
         }
       }
+    }
+  }
+
+  /** Also posts events for root causes that have none, for example toolchain errors. */
+  private synchronized void postAnalysisFailure(AnalysisFailureEvent event) {
+    ImmutableList<AbortedEvent> missingEvents = event.getMissingRootCauseEvents(postedEvents);
+    for (AbortedEvent missingEvent : missingEvents) {
+      rootCauseMessages.put(
+          missingEvent.getEventId(), missingEvent.getFailureDetail().getMessage());
+    }
+    post(event.withoutMessageOfDependency(rootCauseMessages));
+    for (AbortedEvent missingEvent : missingEvents) {
+      post(missingEvent);
     }
   }
 
@@ -569,6 +602,8 @@ public class BuildEventStreamer {
     }
     postedEvents.clear();
     configurationsPosted.clear();
+    rootCauseMessages.clear();
+    rootCauseDescriptions.clear();
     pendingEvents.clear();
   }
 
@@ -577,6 +612,8 @@ public class BuildEventStreamer {
     return (frontierEvents != null && !frontierEvents.isEmpty())
         || !postedEvents.isEmpty()
         || !configurationsPosted.isEmpty()
+        || !rootCauseMessages.isEmpty()
+        || !rootCauseDescriptions.isEmpty()
         || !pendingEvents.isEmpty();
   }
 
@@ -738,6 +775,8 @@ public class BuildEventStreamer {
 
     if (event instanceof BuildConfigurationEvent) {
       maybeReportConfiguration(event);
+    } else if (event instanceof AnalysisFailureEvent analysisFailureEvent) {
+      postAnalysisFailure(analysisFailureEvent);
     } else {
       post(event);
     }

@@ -1552,8 +1552,7 @@ public class RuleContext extends TargetContext
         reporter = new SuppressingErrorReporter();
       } else {
         reporter =
-            new ErrorReporter(
-                env, target.getAssociatedRule(), configuration, ruleClassNameForLogging);
+            new ErrorReporter(env, target.getAssociatedRule(), ruleClassNameForLogging);
       }
     }
 
@@ -2284,16 +2283,10 @@ public class RuleContext extends TargetContext
   private static final class ErrorReporter extends EventHandlingErrorReporter
       implements RuleErrorConsumer {
     private final Rule rule;
-    private final BuildConfigurationValue configuration;
 
-    ErrorReporter(
-        AnalysisEnvironment env,
-        Rule rule,
-        BuildConfigurationValue configuration,
-        String ruleClassNameForLogging) {
+    ErrorReporter(AnalysisEnvironment env, Rule rule, String ruleClassNameForLogging) {
       super(ruleClassNameForLogging, env);
       this.rule = rule;
-      this.configuration = configuration;
     }
 
     @Override
@@ -2318,11 +2311,6 @@ public class RuleContext extends TargetContext
     @Override
     protected Label getLabel() {
       return rule.getLabel();
-    }
-
-    @Override
-    protected BuildConfigurationValue getConfiguration() {
-      return configuration;
     }
 
     @Override

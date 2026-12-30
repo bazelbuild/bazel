@@ -90,8 +90,13 @@ public final class MissingEdgeError {
     if (cause instanceof NoSuchPackageException) {
       // Blames the rule for specifying an unavailable package.
       @Nullable BuildConfigurationValue configuration = fromNode.getConfiguration();
+      // No location, since all targets that refer to the label share this event.
       listener.post(
-          AnalysisRootCauseEvent.withConfigurationValue(configuration, label, cause.getMessage()));
+          AnalysisRootCauseEvent.withConfigurationValue(
+              configuration,
+              label,
+              cause.getMessage(),
+              cause.getDetailedExitCode().getFailureDetail()));
       transitiveState.addTransitiveCause(
           new AnalysisFailedCause(
               label,

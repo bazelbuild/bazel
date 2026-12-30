@@ -516,8 +516,11 @@ message Aborted {
   string description = 2;
 
   // Machine-readable details of the failure, such as its code, subject and
-  // location. Only set for some loading failures. The event of a missing target
-  // has no location, since several targets can refer to it.
+  // location. Only set for some loading and analysis failures.
+  //
+  // If several errors make the analysis of a target fail, this is one of them.
+  // It has no message if the event of a child has it and the other fields tell
+  // which one.
   failure_details.FailureDetail failure_detail = 3;
 }
 

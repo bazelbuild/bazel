@@ -14,9 +14,9 @@ Unlike other events, `Aborted` does not have a corresponding ID type, because
 the `Aborted` event *replaces* events of other types. This event indicates that
 the build terminated early and the event ID it appears under was not produced
 normally. `Aborted` contains an enum and human-friendly description to explain
-why the build did not complete. For some loading failures, it also has a
-`failureDetail` with a machine-readable code and, if known, what the failure is
-about and where it occurred.
+why the build did not complete. For some loading and analysis failures, it also
+has a `failureDetail` with a machine-readable code and, if known, what the
+failure is about and where it occurred.
 
 For example, if a build is evaluating a target when the user interrupts Bazel,
 BEP contains an event like the following:
@@ -86,6 +86,81 @@ aren't in their result, for example with `--notool_deps`:
       "subject": "//foo/bar:missing",
       "packageLoading": {
         "code": "TARGET_MISSING"
+      }
+    }
+  }
+}
+```
+
+If the analysis of a requested target fails, its `targetConfigured` or
+`targetCompleted` event is replaced. If several errors made it fail, the
+`failureDetail` is that of only one of them. If this error is in a dependency
+and the other fields tell in which one, only the event of the dependency has the
+message:
+
+```json
+{
+  "id": {
+    "targetConfigured": {
+      "label": "//foo:top"
+    }
+  },
+  "children": [
+    {
+      "configuredLabel": {
+        "label": "//foo:bad",
+        "configuration": {
+          "id": "544e39a7f0abdb3efdd29d675a48bc6a"
+        }
+      }
+    }
+  ],
+  "aborted": {
+    "reason": "ANALYSIS_FAILURE",
+    "failureDetail": {
+      "location": {
+        "file": "/home/user/project/foo/BUILD",
+        "line": 3,
+        "column": 13
+      },
+      "subject": "//foo:bad",
+      "analysis": {
+        "code": "CONFIGURED_VALUE_CREATION_FAILED"
+      }
+    }
+  }
+}
+```
+
+Each child is a target with an error. If a rule has several errors, the
+`description` has all of the messages, and the `failureDetail` is that of one of
+them. If several aspects fail on the same target, there can be several events
+with the same ID. The event of a missing package or target has no `location`,
+because several targets can refer to it:
+
+```json
+{
+  "id": {
+    "configuredLabel": {
+      "label": "//foo:bad",
+      "configuration": {
+        "id": "544e39a7f0abdb3efdd29d675a48bc6a"
+      }
+    }
+  },
+  "aborted": {
+    "reason": "ANALYSIS_FAILURE",
+    "description": "in failing_rule rule //foo:bad: ...",
+    "failureDetail": {
+      "message": "in failing_rule rule //foo:bad: ...",
+      "location": {
+        "file": "/home/user/project/foo/BUILD",
+        "line": 3,
+        "column": 13
+      },
+      "subject": "//foo:bad",
+      "analysis": {
+        "code": "CONFIGURED_VALUE_CREATION_FAILED"
       }
     }
   }

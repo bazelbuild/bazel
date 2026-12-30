@@ -662,19 +662,26 @@ final class DependencyProducer
     }
 
     private StateMachine postEvent(Tasks tasks) {
+      ConfiguredValueCreationException error =
+          new ConfiguredValueCreationException(
+              parameters.location(),
+              message,
+              parameters.label(),
+              parameters.eventId(),
+              /* rootCauses= */ null,
+              /* detailedExitCode= */ null);
       parameters
           .eventHandler()
-          .post(AnalysisRootCauseEvent.withConfigurationValue(configuration, toLabel, message));
+          .post(
+              AnalysisRootCauseEvent.withConfigurationValue(
+                  configuration,
+                  parameters.label(),
+                  message,
+                  error.getDetailedExitCode().getFailureDetail()));
       sink.acceptDependencyError(
           DependencyError.of(
               new DependencyEvaluationException(
-                  new ConfiguredValueCreationException(
-                      parameters.location(),
-                      message,
-                      parameters.label(),
-                      parameters.eventId(),
-                      /* rootCauses= */ null,
-                      /* detailedExitCode= */ null),
+                  error,
                   // This error originates in dependency resolution, attached to the current target,
                   // so no dependency has reported the error.
                   /* depReportedOwnError= */ false)));

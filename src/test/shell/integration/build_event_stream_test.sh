@@ -2012,6 +2012,14 @@ EOF
   expect_log 'code: TARGET_MISSING'
   expect_log 'subject: "//pkg:nope"'
   expect_not_log 'location'
+
+  log_failure_detail_of_aborted 'label: "//failing:one"'
+  expect_log 'code: TARGET_MISSING'
+  expect_log 'subject: "//pkg:nope"'
+  expect_log 'file: ".*/failing/BUILD"'
+  expect_log 'line: 1'
+  log_failure_detail_of_aborted 'label: "//failing:two"'
+  expect_log 'line: 2'
 }
 
 function test_failure_detail_of_aborted_pattern() {
@@ -2027,6 +2035,341 @@ function test_failure_detail_of_aborted_pattern() {
   expect_log 'subject: "missing/pkg"'
   log_failure_detail_of_aborted 'pattern: "//pkg::wrong"'
   expect_log 'target_patterns'
+}
+
+function test_failure_detail_of_aborted_dependency_cycle() {
+  mkdir -p failing
+  cat > failing/BUILD <<'EOF'
+filegroup(name = "one", srcs = [":two"])
+filegroup(name = "two", srcs = [":one"])
+EOF
+
+  bazel build --keep_going --build_event_text_file=bep.txt //failing:one \
+    >& "$TEST_log" && fail "build succeeded"
+  log_failure_detail_of_aborted 'label: "//failing:one"'
+  expect_log 'code: CYCLE'
+}
+
+function test_failure_detail_of_aborted_targets_with_keep_going() {
+  mkdir -p failing
+  cat > failing/defs.bzl <<'EOF'
+def _impl(ctx):
+    fail("not today")
+
+failing_rule = rule(implementation = _impl)
+EOF
+  cat > failing/BUILD <<'EOF'
+load(":defs.bzl", "failing_rule")
+
+failing_rule(name = "bad")
+
+filegroup(name = "top", srcs = [":bad"])
+
+filegroup(name = "ok")
+EOF
+
+  bazel build --keep_going --build_event_text_file=bep.txt \
+    //failing:bad //failing:top //failing:ok >& "$TEST_log" \
+    && fail "build succeeded"
+
+  # As a requested target and as a root cause.
+  log_failure_detail_of_aborted 'label: "//failing:bad"'
+  expect_log_n 'failure_detail' 2
+  expect_log_n 'message: .*not today' 2
+  expect_log_n 'code: CONFIGURED_VALUE_CREATION_FAILED' 2
+  expect_log_n 'subject: "//failing:bad"' 2
+  expect_log_n 'file: ".*/failing/BUILD"' 2
+  expect_log_n 'line: 3' 2
+
+  log_failure_detail_of_aborted 'label: "//failing:top"'
+  expect_log_once 'failure_detail'
+  expect_not_log 'message:'
+  expect_log 'code: CONFIGURED_VALUE_CREATION_FAILED'
+  expect_log 'subject: "//failing:bad"'
+  expect_log 'file: ".*/failing/BUILD"'
+  expect_log 'line: 3'
+
+  log_failure_detail_of_aborted 'label: "//failing:ok"'
+  expect_not_log 'failure_detail'
+}
+
+function test_failure_detail_of_aborted_aspect() {
+  mkdir -p failing
+  cat > failing/defs.bzl <<'EOF'
+def _impl(target, ctx):
+    fail("not today")
+
+failing_aspect = aspect(implementation = _impl)
+EOF
+  cat > failing/BUILD <<'EOF'
+filegroup(name = "ok")
+
+filegroup(name = "lib")
+EOF
+
+  bazel build --keep_going --build_event_text_file=bep.txt \
+    --aspects=//failing:defs.bzl%failing_aspect //failing:lib \
+    >& "$TEST_log" && fail "build succeeded"
+
+  # As a requested target and as a root cause.
+  log_failure_detail_of_aborted 'label: "//failing:lib"'
+  expect_log_n 'failure_detail' 2
+  expect_log_n 'message: .*not today' 2
+  expect_log_n 'code: ASPECT_CREATION_FAILED' 2
+  expect_log_n 'subject: "//failing:lib"' 2
+  expect_log_n 'file: ".*/failing/BUILD"' 2
+  expect_log_n 'line: 3' 2
+}
+
+function check_aspects_on_same_target() {
+  mkdir -p failing
+  cat > failing/defs.bzl <<'EOF'
+def _first_impl(target, ctx):
+    fail("first error")
+
+def _second_impl(target, ctx):
+    fail("second error")
+
+def _rule_impl(ctx):
+    pass
+
+_first_aspect = aspect(implementation = _first_impl)
+_second_aspect = aspect(implementation = _second_impl)
+
+first_rule = rule(
+    implementation = _rule_impl,
+    attrs = {"dep": attr.label(aspects = [_first_aspect])},
+)
+second_rule = rule(
+    implementation = _rule_impl,
+    attrs = {"dep": attr.label(aspects = [_second_aspect])},
+)
+EOF
+  cat > failing/BUILD <<'EOF'
+load(":defs.bzl", "first_rule", "second_rule")
+
+filegroup(name = "lib")
+
+first_rule(name = "first", dep = ":lib")
+
+second_rule(name = "second", dep = ":lib")
+EOF
+
+  bazel build --keep_going --build_event_text_file=bep.txt "$@" >& "$TEST_log" \
+    && fail "build succeeded"
+
+  log_failure_detail_of_aborted 'label: "//failing:lib"'
+  expect_log_n 'code: ASPECT_CREATION_FAILED' 2
+  expect_log_once 'message: .*first error'
+  expect_log_once 'message: .*second error'
+
+  # Only the message tells which of the two events it is.
+  local name
+  for name in first second; do
+    log_failure_detail_of_aborted "label: \"//failing:$name\""
+    expect_log 'code: ASPECT_CREATION_FAILED'
+    expect_log 'subject: "//failing:lib"'
+    expect_log_once "message: .*$name error"
+  done
+}
+
+function test_failure_detail_of_aborted_aspects_on_same_target() {
+  check_aspects_on_same_target //failing:first //failing:second
+}
+
+function test_failure_detail_of_aborted_aspects_on_same_target_reversed() {
+  check_aspects_on_same_target //failing:second //failing:first
+}
+
+# Unlike other errors, toolchain errors aren't posted when they occur.
+function test_failure_detail_of_aborted_aspects_with_toolchain_errors() {
+  mkdir -p failing
+  cat > failing/defs.bzl <<'EOF'
+def _aspect_impl(target, ctx):
+    return []
+
+def _rule_impl(ctx):
+    pass
+
+_first_aspect = aspect(
+    implementation = _aspect_impl,
+    toolchains = ["//failing:first_type"],
+)
+_second_aspect = aspect(
+    implementation = _aspect_impl,
+    toolchains = ["//failing:second_type"],
+)
+
+first_rule = rule(
+    implementation = _rule_impl,
+    attrs = {"dep": attr.label(aspects = [_first_aspect])},
+)
+second_rule = rule(
+    implementation = _rule_impl,
+    attrs = {"dep": attr.label(aspects = [_second_aspect])},
+)
+EOF
+  cat > failing/BUILD <<'EOF'
+load(":defs.bzl", "first_rule", "second_rule")
+
+toolchain_type(name = "first_type")
+
+toolchain_type(name = "second_type")
+
+filegroup(name = "lib")
+
+first_rule(name = "first", dep = ":lib")
+
+second_rule(name = "second", dep = ":lib")
+
+filegroup(name = "top", srcs = [":first", ":second"])
+EOF
+
+  bazel build --keep_going --build_event_text_file=bep.txt //failing:top \
+    >& "$TEST_log" && fail "build succeeded"
+
+  log_failure_detail_of_aborted 'label: "//failing:lib"'
+  expect_log_once 'failure_detail'
+  assert_contains 'description: .*//failing:first_type.*//failing:second_type' bep.txt
+
+  log_failure_detail_of_aborted 'label: "//failing:top"'
+  expect_log_once 'failure_detail'
+  expect_not_log 'message:'
+}
+
+function test_failure_detail_of_aborted_rule_with_several_errors() {
+  mkdir -p failing
+  cat > failing/defs.bzl <<'EOF'
+MissingInfo = provider()
+
+def _impl(ctx):
+    pass
+
+needs_info = rule(
+    implementation = _impl,
+    attrs = {"deps": attr.label_list(providers = [MissingInfo])},
+)
+EOF
+  cat > failing/BUILD <<'EOF'
+load(":defs.bzl", "needs_info")
+
+filegroup(name = "one")
+
+filegroup(name = "two")
+
+needs_info(name = "bad", deps = [":one", ":two"])
+
+filegroup(name = "top", srcs = [":bad"])
+EOF
+
+  bazel build --keep_going --build_event_text_file=bep.txt //failing:top \
+    >& "$TEST_log" && fail "build succeeded"
+
+  log_failure_detail_of_aborted 'label: "//failing:bad"'
+  expect_log_once 'failure_detail'
+  assert_contains 'description: .*//failing:one.*//failing:two' bep.txt
+  expect_log_once 'message: .*//failing:one'
+
+  log_failure_detail_of_aborted 'label: "//failing:top"'
+  expect_log_once 'failure_detail'
+  expect_not_log 'message:'
+}
+
+# The two errors differ only in the message.
+function test_failure_detail_of_aborted_root_causes_from_same_line() {
+  write_toolchain_with_target_setting ":setting"
+  cat >> failing/BUILD <<'EOF'
+
+config_setting(name = "setting", values = {"compilation_mode": "opt"})
+
+[needs_toolchain(name = "bad%d" % i) for i in range(2)]
+
+filegroup(name = "both", srcs = [":bad0", ":bad1"])
+EOF
+
+  bazel build --keep_going --build_event_text_file=bep.txt \
+    //failing:both //failing:top >& "$TEST_log" && fail "build succeeded"
+
+  log_failure_detail_of_aborted 'label: "//failing:both"'
+  expect_log_once 'failure_detail'
+  expect_log_once 'message: .*for target //failing:bad0'
+
+  log_failure_detail_of_aborted 'label: "//failing:top"'
+  expect_log_once 'failure_detail'
+  expect_not_log 'message:'
+}
+
+function test_failure_detail_of_aborted_root_causes() {
+  write_toolchain_with_target_setting ":setting"
+  cat >> failing/defs.bzl <<'EOF'
+
+def _failing_impl(ctx):
+    fail("not today")
+
+failing_rule = rule(implementation = _failing_impl)
+EOF
+  cat >> failing/BUILD <<'EOF'
+
+config_setting(name = "setting", values = {"compilation_mode": "opt"})
+
+load(":defs.bzl", "failing_rule")
+
+failing_rule(name = "failed")
+
+filegroup(
+    name = "several",
+    srcs = [":bad", ":failed", "//missing/pkg:lib"],
+)
+EOF
+
+  bazel build --keep_going --build_event_text_file=bep.txt //failing:several \
+    >& "$TEST_log" && fail "build succeeded"
+
+  log_failure_detail_of_aborted 'label: "//failing:several"'
+  expect_log_once 'failure_detail'
+
+  log_failure_detail_of_aborted 'label: "//failing:bad"'
+  expect_log_once 'failure_detail'
+  expect_log 'message: ".*While resolving toolchains for target //failing:bad'
+  expect_log 'subject: "//failing:toolchain_type"'
+  expect_log 'file: ".*/failing/BUILD"'
+  expect_log 'line: 14'
+
+  log_failure_detail_of_aborted 'label: "//failing:failed"'
+  expect_log_once 'failure_detail'
+  expect_log 'message: .*not today'
+  expect_log 'code: CONFIGURED_VALUE_CREATION_FAILED'
+  expect_log 'subject: "//failing:failed"'
+  expect_log 'file: ".*/failing/BUILD"'
+  expect_log 'line: 22'
+
+  log_failure_detail_of_aborted 'label: "//missing/pkg:lib"'
+  expect_log_once 'failure_detail'
+  expect_log 'code: BUILD_FILE_MISSING'
+  expect_log 'subject: "missing/pkg"'
+  expect_not_log 'location'
+}
+
+function test_message_of_failed_dependency_is_not_repeated() {
+  write_toolchain_with_target_setting ":setting"
+  cat >> failing/BUILD <<'EOF'
+
+config_setting(name = "setting", values = {"compilation_mode": "opt"})
+
+[filegroup(name = "top%d" % i, srcs = [":bad"]) for i in range(20)]
+EOF
+
+  bazel build --keep_going --build_event_text_file=bep.txt \
+    $(for i in {0..19}; do echo "//failing:top$i"; done) \
+    >& "$TEST_log" && fail "build succeeded"
+
+  # Leaves out the output of Bazel.
+  sed '/^progress {/,/^}/d' bep.txt > "$TEST_log"
+  # The 20 targets and the dependency.
+  expect_log_n 'subject: "//failing:toolchain_type"' 21
+  expect_log_once 'description: ".*While resolving toolchains for target //failing:bad'
+  # In the description and in the failure detail.
+  expect_log_n 'While resolving toolchains for target //failing:bad' 2
 }
 
 run_suite "Integration tests for the build event stream"
