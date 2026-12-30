@@ -113,7 +113,8 @@ public abstract class ResolvedToolchainContext
         toolchains,
         templateVariableProviders.build(),
         toolchainTargets,
-        unloadedToolchainContext.toolchainResolutionFlags());
+        unloadedToolchainContext.toolchainResolutionFlags(),
+        unloadedToolchainContext.unsuitableForcedExecutionPlatform());
   }
 
   public abstract ImmutableMap<ToolchainTypeInfo, ToolchainInfo> toolchains();
@@ -126,6 +127,10 @@ public abstract class ResolvedToolchainContext
 
   @Override
   public abstract ImmutableSet<Label> toolchainResolutionFlags();
+
+  @Override
+  @Nullable
+  public abstract Label unsuitableForcedExecutionPlatform();
 
   /**
    * Returns the toolchain for the given type, or {@code null} if the toolchain type was not

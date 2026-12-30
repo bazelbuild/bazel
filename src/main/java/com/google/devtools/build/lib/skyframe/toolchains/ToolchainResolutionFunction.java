@@ -115,7 +115,7 @@ public class ToolchainResolutionFunction implements SkyFunction {
           env,
           key.configurationKey(),
           resolvedToolchainTypes,
-          key.forceExecutionPlatform().map(platformKeys::find),
+          key.forceExecutionPlatform(),
           builder,
           platformKeys,
           key.debugTarget());
@@ -197,7 +197,7 @@ public class ToolchainResolutionFunction implements SkyFunction {
       Environment environment,
       BuildConfigurationKey configurationKey,
       ImmutableSet<ToolchainType> toolchainTypes,
-      Optional<ConfiguredTargetKey> forcedExecutionPlatform,
+      Optional<Label> forcedExecutionPlatformLabel,
       UnloadedToolchainContextImpl.Builder builder,
       PlatformKeys platformKeys,
       boolean debugTarget)
@@ -275,6 +275,8 @@ public class ToolchainResolutionFunction implements SkyFunction {
     builder.setToolchainResolutionFlags(toolchainResolutionFlags.build());
 
     // Find and return the first execution platform which has all mandatory toolchains.
+    Optional<ConfiguredTargetKey> forcedExecutionPlatform =
+        forcedExecutionPlatformLabel.map(platformKeys::find);
     Optional<ConfiguredTargetKey> selectedExecutionPlatformKey =
         findExecutionPlatformForToolchains(
             toolchainTypes, forcedExecutionPlatform, platformKeys, resolvedToolchains);
@@ -304,6 +306,13 @@ public class ToolchainResolutionFunction implements SkyFunction {
       throw new ValueMissingException();
     }
 
+    // A forced execution platform that is also the target platform is selected even if it doesn't
+    // satisfy the execution constraints.
+    if (forcedExecutionPlatformLabel.isPresent()
+        && (!selectedExecutionPlatformKey.equals(forcedExecutionPlatform)
+            || !platformKeys.satisfiesExecConstraints(forcedExecutionPlatform.get()))) {
+      builder.setUnsuitableForcedExecutionPlatform(forcedExecutionPlatformLabel.get());
+    }
     builder.setToolchainTypes(toolchainTypeRequirements);
     builder.setExecutionPlatform(platforms.get(selectedExecutionPlatformKey.get()));
     builder.setTargetPlatform(platforms.get(platformKeys.targetPlatformKey()));

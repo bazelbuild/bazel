@@ -44,6 +44,7 @@ import com.google.devtools.build.lib.analysis.platform.ToolchainTypeInfo;
 import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions.CancelConcurrentTests;
 import com.google.devtools.build.lib.analysis.test.TestProvider.TestParams;
 import com.google.devtools.build.lib.analysis.test.TestProvider.TestParams.CoverageParams;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
@@ -165,6 +166,8 @@ public final class TestActionBuilder {
    * built even if no execution platform matches all constraints of the target platform, e.g. when
    * cross-compiling a test for a platform that isn't available for execution. Since the test can't
    * be run in that situation, the test action is created, but fails when executed.
+   *
+   * <p>The same applies to a test that {@code bazel run} can't execute on the host platform.
    */
   @Nullable
   private String getUnrunnableReason() {
@@ -175,6 +178,23 @@ public final class TestActionBuilder {
     }
     ResolvedToolchainContext toolchainContext =
         toolchainContexts.getToolchainContext(getTestExecGroupName());
+    RepositoryMapping mainRepoMapping =
+        ruleContext.getLabel().getRepository().isMain()
+            ? ruleContext.getRule().getPackageMetadata().repositoryMapping()
+            : null;
+    // Only `bazel run` forces the execution platform of the test exec group.
+    Label unsuitableHostPlatform = toolchainContext.unsuitableForcedExecutionPlatform();
+    if (unsuitableHostPlatform != null) {
+      return String.format(
+          """
+          `bazel run` executes tests on the host platform %s, which doesn't satisfy the execution \
+          constraints of the "%s" exec group of %s or lacks a toolchain it requires.
+          To debug, rerun with --toolchain_resolution_debug=.*\
+          """,
+          unsuitableHostPlatform.getDisplayForm(mainRepoMapping),
+          getTestExecGroupName(),
+          ruleContext.getLabel().getDisplayForm(mainRepoMapping));
+    }
     ToolchainTypeInfo testToolchainType =
         toolchainContext
             .requestedToolchainTypeLabels()
@@ -182,10 +202,6 @@ public final class TestActionBuilder {
     if (testToolchainType == null || toolchainContext.forToolchainType(testToolchainType) != null) {
       return null;
     }
-    RepositoryMapping mainRepoMapping =
-        ruleContext.getLabel().getRepository().isMain()
-            ? ruleContext.getRule().getPackageMetadata().repositoryMapping()
-            : null;
     return String.format(
         """
         No matching toolchain found for type %s, which is required to run tests for target \
