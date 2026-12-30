@@ -13,6 +13,8 @@
 // limitations under the License.
 package com.google.devtools.build.lib.actions;
 
+import com.google.common.annotations.VisibleForTesting;
+import com.google.devtools.build.lib.jni.JniLoader;
 import com.google.devtools.build.lib.unix.ProcMeminfoParser;
 import com.google.devtools.build.lib.util.OS;
 import com.sun.management.OperatingSystemMXBean;
@@ -21,6 +23,12 @@ import java.lang.management.ManagementFactory;
 
 /** A provider that collects the load of a machine for the resource manager. */
 public class MachineLoadProvider {
+
+  static {
+    if (OS.getCurrent() == OS.DARWIN) {
+      JniLoader.loadJni();
+    }
+  }
 
   // Operating system bean used to collect statistic about CPU load of system.
   private static final OperatingSystemMXBean osBean =
@@ -57,13 +65,24 @@ public class MachineLoadProvider {
       } catch (IOException e) {
         // Silently ignore and fallback.
       }
+    } else if (OS.getCurrent() == OS.DARWIN && JniLoader.getJniLoadError() == null) {
+      // On macOS, OperatingSystemMXBean.getFreeMemorySize() only counts truly free pages and
+      // ignores reclaimable file-backed cache and purgeable pages. Query Mach VM statistics
+      // directly so reclaimable memory is not counted as used.
+      long usedBytes = getDarwinMemoryUsageBytesNative();
+      if (usedBytes >= 0) {
+        systemMemoryUsageMb = usedBytes / (1024 * 1024);
+      }
     }
     if (systemMemoryUsageMb < 0) {
-      // In case we aren't running on Linux or reading /proc/meminfo failed, fall back to
+      // In case we aren't running on Linux/macOS or reading platform stats failed, fall back to
       // the OS bean.
       systemMemoryUsageMb =
           (osBean.getTotalMemorySize() - osBean.getFreeMemorySize()) / (1024 * 1024);
     }
     return systemMemoryUsageMb;
   }
+
+  @VisibleForTesting
+  static native long getDarwinMemoryUsageBytesNative();
 }
