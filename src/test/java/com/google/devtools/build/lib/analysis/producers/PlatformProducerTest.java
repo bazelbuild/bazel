@@ -135,6 +135,45 @@ public final class PlatformProducerTest extends ProducerTestCase {
   }
 
   @Test
+  public void flagInPackageWithErrors() throws Exception {
+    scratch.overwriteFile(
+        "starlark/flags.bzl",
+        """
+        string_flag = rule(implementation = lambda ctx: [], build_setting = config.string(flag = True))
+        """);
+    scratch.overwriteFile(
+        "starlark/BUILD",
+        """
+        load("//starlark:flags.bzl", "string_flag")
+        string_flag(
+            name = "flag",
+            build_setting_default = "default",
+        )
+        fail("broken flag package")
+        """);
+    scratch.overwriteFile(
+        "lookup/BUILD",
+        """
+        platform(
+            name = "basic",
+            flags = ["--//starlark:flag=mapped"],
+        )
+        """);
+    reporter.removeHandler(failFastHandler);
+
+    Label platformLabel = Label.parseCanonicalUnchecked("//lookup:basic");
+    OptionsParsingException e =
+        assertThrows(
+            OptionsParsingException.class,
+            () -> fetch(platformLabel, /* flagAliasMappings= */ ImmutableMap.of()));
+    assertThat(e)
+        .hasMessageThat()
+        .contains(
+            "Failed to load //starlark:flag: error loading package 'starlark': Package 'starlark'"
+                + " contains errors");
+  }
+
+  @Test
   public void flagAliasUsesCanonicalFlag() throws Exception {
     scratch.overwriteFile(
         "starlark/flags.bzl",
