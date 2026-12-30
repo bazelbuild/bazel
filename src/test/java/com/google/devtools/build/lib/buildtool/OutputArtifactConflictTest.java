@@ -136,6 +136,62 @@ public class OutputArtifactConflictTest extends BuildIntegrationTestCase {
     return Preconditions.checkNotNull(failureDetail).getAnalysis().getCode();
   }
 
+  private void writeAppWithRunfile(String runfile) throws IOException {
+    write(
+        "foo/app.bzl",
+        """
+        def _impl(ctx):
+            exe = ctx.outputs.executable
+            data = ctx.actions.declare_file(ctx.attr.runfile)
+            ctx.actions.write(exe, "", is_executable = True)
+            ctx.actions.write(data, "keep")
+            return [DefaultInfo(executable = exe, runfiles = ctx.runfiles(files = [data]))]
+
+        app = rule(
+            implementation = _impl,
+            executable = True,
+            output_to_genfiles = True,
+            attrs = {"runfile": attr.string()},
+        )
+        """);
+    write(
+        "foo/BUILD",
+        "load(':app.bzl', 'app')",
+        "app(name = 'app', runfile = '" + runfile + "')");
+  }
+
+  @Test
+  public void onDemandRunfilesRejectSameRuleOutputNamedManifest() throws Exception {
+    writeAppWithRunfile("app.runfiles/MANIFEST");
+    addOptions("--nobuild_runfile_links");
+
+    assertThat(assertThrowsExceptionWhenBuildingTargets(/* keepGoing= */ false, "//foo:app"))
+        .isEqualTo(Code.ARTIFACT_PREFIX_CONFLICT);
+    events.assertContainsError("app.runfiles/MANIFEST");
+  }
+
+  @Test
+  public void eagerManifestDoesNotHideConflictWithSibling() throws Exception {
+    writeAppWithRunfile("app.runfiles/data");
+    addOptions("--build_runfile_links");
+
+    assertThat(assertThrowsExceptionWhenBuildingTargets(/* keepGoing= */ false, "//foo:app"))
+        .isEqualTo(Code.ARTIFACT_PREFIX_CONFLICT);
+    events.assertContainsError("app.runfiles/data");
+  }
+
+  @Test
+  public void manifestsShareExecutableRootWithSeparateGenfiles(@TestParameter boolean eagerLinks)
+      throws Exception {
+    writeAppWithRunfile("data");
+    addOptions("--build_runfile_links=" + eagerLinks, "--noincompatible_merge_genfiles_directory");
+
+    var app = Iterables.getOnlyElement(buildTarget("//foo:app").getSuccessfulTargets());
+    Path packageDir = getExecutable(app).getPath().getParentDirectory();
+    assertThat(packageDir.getRelative("app.runfiles_manifest").exists()).isTrue();
+    assertThat(packageDir.getRelative("app.runfiles/MANIFEST").exists()).isEqualTo(eagerLinks);
+  }
+
   @Test
   public void testArtifactPrefix(
       @TestParameter boolean keepGoing, @TestParameter boolean modifyBuildFile) throws Exception {

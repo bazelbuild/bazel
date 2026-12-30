@@ -26,10 +26,12 @@ import com.google.devtools.build.lib.actions.Actions;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.MapBasedActionGraph;
 import com.google.devtools.build.lib.actions.MutableActionGraph;
+import com.google.devtools.build.lib.analysis.actions.SymlinkTreeAction;
 import com.google.devtools.build.lib.concurrent.ExecutorUtil;
 import com.google.devtools.build.lib.concurrent.Sharder;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue.Precomputed;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -137,11 +139,20 @@ class ArtifactConflictFinder {
           Thread.currentThread().interrupt();
           return;
         }
-        myArtifacts.addAll(action.getOutputs());
+        myArtifacts.addAll(outputsForPrefixCheck(action));
       }
     }
 
     allArtifacts.addAll(myArtifacts);
+  }
+
+  static Collection<Artifact> outputsForPrefixCheck(ActionAnalysisMetadata action) {
+    // RunfilesSupport also declares the directory containing this MANIFEST as an output of
+    // RunfilesTreeAction. A prefix check on the directory covers the MANIFEST and its siblings.
+    // registerAction still checks the MANIFEST itself for another writer.
+    return action instanceof SymlinkTreeAction tree && !tree.isFilesetTree()
+        ? List.of()
+        : action.getOutputs();
   }
 
   record ActionConflictsAndStats(
