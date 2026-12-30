@@ -16,13 +16,22 @@ filegroup(
 )
 
 java_library(
+    name = "test_connect_proxy",
+    srcs = ["TestConnectProxy.java"],
+    deps = [
+        "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
+    ],
+)
+
+java_library(
     name = "AuthAndTlsTests_lib",
     srcs = glob(
-        [
-            "*.java",
-        ],
+        ["*.java"],
+        exclude = ["TestConnectProxy.java"],
     ),
     deps = [
+        ":test_connect_proxy",
         "//src/main/java/com/google/devtools/build/lib/authandtls",
         "//src/main/java/com/google/devtools/build/lib/authandtls:grpc",
         "//src/main/java/com/google/devtools/build/lib/authandtls/credentialhelper",

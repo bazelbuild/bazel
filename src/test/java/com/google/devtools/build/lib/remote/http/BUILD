@@ -27,6 +27,7 @@ java_test(
         "//src/main/java/com/google/devtools/build/lib/actions",
         "//src/main/java/com/google/devtools/build/lib/authandtls",
         "//src/main/java/com/google/devtools/build/lib/exec:spawn_runner",
+        "//src/test/java/com/google/devtools/build/lib/authandtls:test_connect_proxy",
         "//src/main/java/com/google/devtools/build/lib/remote:Retrier",
         "//src/main/java/com/google/devtools/build/lib/remote:combined_cache_client_factory",
         "//src/main/java/com/google/devtools/build/lib/remote/common",
