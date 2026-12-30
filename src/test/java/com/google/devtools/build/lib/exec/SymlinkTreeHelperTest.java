@@ -19,16 +19,19 @@ import static com.google.devtools.build.lib.cmdline.LabelConstants.MAIN_REPO_DIR
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.ArtifactRoot.RootType;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FilesetOutputSymlink;
+import com.google.devtools.build.lib.actions.StaticInputMetadataProvider;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.SymlinkTargetType;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
@@ -119,7 +122,7 @@ public final class SymlinkTreeHelperTest {
         symlinkMap.put(PathFragment.create(MAIN_REPO_DIR_NAME + "/file"), file);
         symlinkMap.put(PathFragment.create(MAIN_REPO_DIR_NAME + "/symlink"), symlink);
 
-        helper.createRunfilesSymlinks(symlinkMap);
+        helper.createRunfilesSymlinks(symlinkMap, StaticInputMetadataProvider.empty());
       }
       case FILESET -> {
         HashMap<PathFragment, PathFragment> symlinkMap = new HashMap<>();
@@ -145,10 +148,56 @@ public final class SymlinkTreeHelperTest {
     assertThat(treeMissing.exists()).isFalse();
   }
 
+  @Test
+  public void createRunfilesSymlinks_passesTargetType(@TestParameter boolean replace)
+      throws Exception {
+    Path treeRoot = execRoot.getRelative("foo.runfiles");
+    SymlinkTreeHelper helper =
+        new SymlinkTreeHelper(
+            execRoot.getRelative("foo.runfiles_manifest"),
+            treeRoot.getRelative("MANIFEST"),
+            treeRoot);
+
+    // None of the targets exist, as if they were all remote.
+    ArtifactRoot sourceRoot = ArtifactRoot.asSourceRoot(Root.fromPath(fs.getPath("/src")));
+    Artifact sourceFile = ActionsTestUtil.createArtifact(sourceRoot, "file");
+    Artifact sourceDirectory = ActionsTestUtil.createArtifact(sourceRoot, "dir");
+    Artifact withoutMetadata = ActionsTestUtil.createArtifact(sourceRoot, "unknown");
+    Artifact treeArtifact =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(outputRoot, "tree");
+    StaticInputMetadataProvider metadataProvider =
+        new StaticInputMetadataProvider(
+            ImmutableMap.of(
+                sourceFile,
+                FileArtifactValue.createForRemoteFile(new byte[] {1, 2, 3, 4}, 10, 1),
+                sourceDirectory,
+                FileArtifactValue.createForDirectoryWithMtime(1)));
+
+    HashMap<PathFragment, Artifact> symlinkMap = new HashMap<>();
+    for (Artifact artifact :
+        ImmutableList.of(sourceFile, sourceDirectory, withoutMetadata, treeArtifact)) {
+      PathFragment path = PathFragment.create(MAIN_REPO_DIR_NAME).getChild(artifact.getFilename());
+      symlinkMap.put(path, artifact);
+      if (replace) {
+        FileSystemUtils.ensureSymbolicLink(treeRoot.getRelative(path), "/path/to/old/target");
+      }
+    }
+    fs.targetTypes.clear();
+    helper.createRunfilesSymlinks(symlinkMap, metadataProvider);
+
+    assertThat(fs.targetTypes)
+        .containsExactly(
+            sourceFile.getPath().asFragment(), SymlinkTargetType.FILE,
+            sourceDirectory.getPath().asFragment(), SymlinkTargetType.DIRECTORY,
+            withoutMetadata.getPath().asFragment(), SymlinkTargetType.UNSPECIFIED,
+            treeArtifact.getPath().asFragment(), SymlinkTargetType.DIRECTORY);
+  }
+
   /** An in-memory file system that records symlink creations and may claim not to support them. */
   private static final class SymlinkCountingFileSystem extends InMemoryFileSystem {
     private final boolean supportsSymlinks;
     private final AtomicInteger symlinksCreated = new AtomicInteger();
+    private final Map<PathFragment, SymlinkTargetType> targetTypes = new HashMap<>();
 
     SymlinkCountingFileSystem(boolean supportsSymlinks) {
       super(DigestHashFunction.SHA256);
@@ -165,6 +214,7 @@ public final class SymlinkTreeHelperTest {
         PathFragment linkPath, PathFragment targetFragment, SymlinkTargetType type)
         throws IOException {
       symlinksCreated.incrementAndGet();
+      targetTypes.put(targetFragment, type);
       super.createSymbolicLink(linkPath, targetFragment, type);
     }
   }
@@ -193,7 +243,7 @@ public final class SymlinkTreeHelperTest {
 
     HashMap<PathFragment, Artifact> symlinkMap = new HashMap<>();
     symlinkMap.put(PathFragment.create(MAIN_REPO_DIR_NAME + "/file"), file);
-    helper.createRunfilesSymlinks(symlinkMap);
+    helper.createRunfilesSymlinks(symlinkMap, StaticInputMetadataProvider.empty());
 
     assertThat(treeFile.readSymbolicLink()).isEqualTo(file.getPath().asFragment());
     // With native symlink support, the existing link is kept as-is. Without it, it must be

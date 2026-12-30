@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.actions.EnvironmentalExecException;
 import com.google.devtools.build.lib.actions.ExecException;
 import com.google.devtools.build.lib.actions.FilesetOutputSymlink;
 import com.google.devtools.build.lib.actions.RunningActionEvent;
+import com.google.devtools.build.lib.actions.StaticInputMetadataProvider;
 import com.google.devtools.build.lib.analysis.actions.SymlinkTreeAction;
 import com.google.devtools.build.lib.analysis.actions.SymlinkTreeActionContext;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue.RunfileSymlinksMode;
@@ -95,7 +96,13 @@ public final class SymlinkTreeStrategy implements SymlinkTreeActionContext {
             if (helper.requiresExistingFileTargets()) {
               prefetchRunfiles(action, runfilesMap.values(), actionExecutionContext);
             }
-            helper.createRunfilesSymlinks(runfilesMap);
+            helper.createRunfilesSymlinks(
+                runfilesMap,
+                // The action's metadata provider falls back to expensive lookups for artifacts
+                // that aren't inputs of the action, which must be avoided for the runfiles.
+                action.areRunfilesInputs()
+                    ? actionExecutionContext.getInputMetadataProvider()
+                    : StaticInputMetadataProvider.empty());
           }
           helper.linkManifest();
         }

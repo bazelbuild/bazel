@@ -39,6 +39,7 @@ import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.vfs.Path;
 import javax.annotation.Nullable;
 
 /**
@@ -156,19 +157,34 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
       @Nullable Artifact repoMappingManifest) {
     NestedSetBuilder<Artifact> inputs = NestedSetBuilder.stableOrder();
     inputs.add(inputManifest);
-    // On Windows, we need to know whether the target artifact is a file or a directory in order to
-    // correctly create a symlink or junction to it. Furthermore, if symlinks to files are emulated
-    // by copies (i.e. without --windows_enable_symlinks), the files need to be present on disk,
-    // which requires them to be inputs so that they can be prefetched if they are remote.
-    if (runfileSymlinksMode == RunfileSymlinksMode.CREATE
-        && runfiles != null
-        && OS.getCurrent() == OS.WINDOWS) {
+    if (areRunfilesInputs(runfileSymlinksMode, runfiles)) {
       inputs.addTransitive(runfiles.getAllArtifacts());
       if (repoMappingManifest != null) {
         inputs.add(repoMappingManifest);
       }
     }
     return inputs.build();
+  }
+
+  /**
+   * Returns whether the runfiles are inputs of this action, in which case their metadata is
+   * available while it executes.
+   *
+   * <p>This is the case on Windows, where the type of each runfile determines whether a symlink or
+   * a junction is created for it. Furthermore, if symlinks to files are emulated by copies (i.e.
+   * without --windows_enable_symlinks), the files need to be present on disk, which requires them
+   * to be inputs so that they can be prefetched if they are remote. Elsewhere, the runfiles are
+   * deliberately not inputs so that the symlink tree can be created before they have been built.
+   */
+  public boolean areRunfilesInputs() {
+    return areRunfilesInputs(runfileSymlinksMode, runfiles);
+  }
+
+  private static boolean areRunfilesInputs(
+      RunfileSymlinksMode runfileSymlinksMode, @Nullable Runfiles runfiles) {
+    return runfileSymlinksMode == RunfileSymlinksMode.CREATE
+        && runfiles != null
+        && OS.getCurrent() == OS.WINDOWS;
   }
 
   @Override
@@ -242,6 +258,15 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
     fp.addBoolean(repoMappingManifest != null);
     if (repoMappingManifest != null) {
       fp.addPath(repoMappingManifest.getExecPath());
+    }
+    if (areRunfilesInputs()) {
+      // Earlier Bazel versions made file symlinks to directories that weren't on disk yet. Such
+      // links are only replaced if this action runs again after an update. Without native symlinks
+      // there are none, and running it again would copy all runfiles.
+      Path outputPath = outputManifest.getPath();
+      if (outputPath.getFileSystem().supportsSymbolicLinksNatively(outputPath.asFragment())) {
+        fp.addString("junctions to directories");
+      }
     }
   }
 

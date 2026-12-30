@@ -20,7 +20,9 @@ import com.google.common.collect.ImmutableMap;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.EnvironmentalExecException;
 import com.google.devtools.build.lib.actions.ExecException;
+import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FilesetOutputSymlink;
+import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
@@ -30,6 +32,7 @@ import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.SymlinkTargetType;
 import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.IOException;
 import java.util.HashMap;
@@ -73,9 +76,12 @@ public final class SymlinkTreeHelper {
     this.symlinkTreeRoot = symlinkTreeRoot.forHostFileSystem();
   }
 
-  interface TargetPathFunction<T> {
-    /** Obtains a symlink target path from a T. */
-    PathFragment get(T target) throws IOException;
+  /** The target of a symlink in the tree. */
+  record SymlinkTarget(PathFragment path, SymlinkTargetType type) {}
+
+  interface TargetFunction<T> {
+    /** Obtains a symlink target from a T. */
+    SymlinkTarget get(T value) throws IOException;
   }
 
   /**
@@ -95,23 +101,56 @@ public final class SymlinkTreeHelper {
   /** Creates a symlink tree for a fileset by making VFS calls. */
   public void createFilesetSymlinks(Map<PathFragment, PathFragment> symlinkMap)
       throws ExecException {
-    createSymlinks(symlinkMap, (path) -> path);
+    createSymlinks(symlinkMap, (path) -> new SymlinkTarget(path, SymlinkTargetType.UNSPECIFIED));
   }
 
-  /** Creates a symlink tree for a runfiles by making VFS calls. */
-  public void createRunfilesSymlinks(Map<PathFragment, Artifact> symlinks) throws ExecException {
-    createSymlinks(
-        symlinks,
-        (artifact) ->
-            artifact.isSymlink()
-                // Unresolved symlinks are created textually.
-                ? artifact.getPath().readSymbolicLink()
-                : artifact.getPath().asFragment());
+  /**
+   * Creates a symlink tree for a runfiles by making VFS calls.
+   *
+   * @param symlinks the runfiles mapping
+   * @param inputMetadataProvider provides metadata for the runfiles, which is used to determine
+   *     the type of a symlink target on file systems that require it; runfiles without metadata
+   *     are linked with an unspecified target type
+   */
+  public void createRunfilesSymlinks(
+      Map<PathFragment, Artifact> symlinks, InputMetadataProvider inputMetadataProvider)
+      throws ExecException {
+    createSymlinks(symlinks, artifact -> getRunfilesTarget(artifact, inputMetadataProvider));
+  }
+
+  private static SymlinkTarget getRunfilesTarget(
+      Artifact artifact, InputMetadataProvider inputMetadataProvider) throws IOException {
+    if (artifact.isSymlink()) {
+      // Unresolved symlinks are created textually.
+      return new SymlinkTarget(
+          artifact.getPath().readSymbolicLink(), SymlinkTargetType.UNSPECIFIED);
+    }
+    return new SymlinkTarget(
+        artifact.getPath().asFragment(), getTargetType(artifact, inputMetadataProvider));
+  }
+
+  private static SymlinkTargetType getTargetType(
+      Artifact artifact, InputMetadataProvider inputMetadataProvider) throws IOException {
+    if (artifact.isTreeArtifact()) {
+      return SymlinkTargetType.DIRECTORY;
+    }
+    // A source artifact may be a directory, which can only be told apart from a file by its
+    // metadata: the target may not exist on disk yet, e.g. if it lies in a repository restored
+    // from the remote repo contents cache or is a remotely cached output.
+    FileArtifactValue metadata = inputMetadataProvider.getInputMetadata(artifact);
+    if (metadata == null) {
+      return SymlinkTargetType.UNSPECIFIED;
+    }
+    return switch (metadata.getType()) {
+      case REGULAR_FILE, SPECIAL_FILE -> SymlinkTargetType.FILE;
+      case DIRECTORY -> SymlinkTargetType.DIRECTORY;
+      case SYMLINK, NONEXISTENT -> SymlinkTargetType.UNSPECIFIED;
+    };
   }
 
   /** Creates a symlink tree. */
-  private <T> void createSymlinks(
-      Map<PathFragment, T> symlinkMap, TargetPathFunction<T> targetPathFn) throws ExecException {
+  private <T> void createSymlinks(Map<PathFragment, T> symlinkMap, TargetFunction<T> targetFn)
+      throws ExecException {
     // Our strategy is to minimize mutating file system operations as much as possible. Ideally, if
     // there is an existing symlink tree with the expected contents, we don't make any changes. Our
     // algorithm goes as follows:
@@ -157,7 +196,7 @@ public final class SymlinkTreeHelper {
         }
         parentDir.addSymlink(path.getBaseName(), entry.getValue());
       }
-      root.syncTreeRecursively(symlinkTreeRoot, targetPathFn, requiresExistingFileTargets());
+      root.syncTreeRecursively(symlinkTreeRoot, targetFn, requiresExistingFileTargets());
       createWorkspaceSubdirectory();
     } catch (IOException e) {
       throw new EnvironmentalExecException(e, Code.SYMLINK_TREE_CREATION_IO_EXCEPTION);
@@ -247,14 +286,13 @@ public final class SymlinkTreeHelper {
     /**
      * Makes the directory at the given path match this node.
      *
-     * @param targetPathFn computes the target path of a symlink from its value
+     * @param targetFn computes the target of a symlink from its value
      * @param fileSymlinksAreCopies whether the file system emulates symlinks to regular files with
      *     copies (see {@link SymlinkTreeHelper#requiresExistingFileTargets}). In this case, an
      *     existing symlink (or junction) is replaced rather than kept as-is, as it may be a
      *     junction to a file that was created while the file didn't exist yet.
      */
-    void syncTreeRecursively(
-        Path at, TargetPathFunction<T> targetPathFn, boolean fileSymlinksAreCopies)
+    void syncTreeRecursively(Path at, TargetFunction<T> targetFn, boolean fileSymlinksAreCopies)
         throws IOException {
       FileStatus stat = at.statIfFound(Symlinks.NOFOLLOW);
       if (stat == null || !stat.isDirectory()) {
@@ -262,7 +300,7 @@ public final class SymlinkTreeHelper {
           at.deleteTree();
         }
         at.createDirectoryAndParents();
-        createMissingEntries(at, targetPathFn);
+        createMissingEntries(at, targetFn);
         return;
       }
       // If the directory already exists, ensure it has appropriate permissions.
@@ -285,38 +323,38 @@ public final class SymlinkTreeHelper {
           } else if (value != null
               && dirent.getType() == Dirent.Type.SYMLINK
               && !fileSymlinksAreCopies) {
-            FileSystemUtils.ensureSymbolicLink(next, targetPathFn.get(value));
+            SymlinkTarget target = targetFn.get(value);
+            FileSystemUtils.ensureSymbolicLink(next, target.path(), target.type());
             symlinks.remove(basename);
           } else {
             // Leave deleted entries in the map for createMissingEntries.
             next.deleteTree();
           }
         } else if (directories.containsKey(basename) && dirent.getType() == Dirent.Type.DIRECTORY) {
-          directories
-              .remove(basename)
-              .syncTreeRecursively(next, targetPathFn, fileSymlinksAreCopies);
+          directories.remove(basename).syncTreeRecursively(next, targetFn, fileSymlinksAreCopies);
         } else {
           next.deleteTree();
         }
       }
 
-      createMissingEntries(at, targetPathFn);
+      createMissingEntries(at, targetFn);
     }
 
-    void createMissingEntries(Path at, TargetPathFunction<T> targetPathFn) throws IOException {
+    void createMissingEntries(Path at, TargetFunction<T> targetFn) throws IOException {
       for (Map.Entry<String, T> entry : symlinks.entrySet()) {
         Path next = at.getChild(entry.getKey());
         T value = entry.getValue();
         if (value == null) {
           FileSystemUtils.createEmptyFile(next);
         } else {
-          next.createSymbolicLink(targetPathFn.get(value));
+          SymlinkTarget target = targetFn.get(value);
+          next.createSymbolicLink(target.path(), target.type());
         }
       }
       for (Map.Entry<String, Directory<T>> entry : directories.entrySet()) {
         Path next = at.getChild(entry.getKey());
         next.createDirectory();
-        entry.getValue().createMissingEntries(next, targetPathFn);
+        entry.getValue().createMissingEntries(next, targetFn);
       }
     }
   }
