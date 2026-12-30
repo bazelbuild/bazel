@@ -405,6 +405,48 @@ public class DiskCacheIntegrationTest extends BuildIntegrationTestCase {
     assertThat(FileSystemUtils.readContent(link.getPath(), UTF_8)).isEqualTo("foo");
   }
 
+  @Test
+  public void bwob_downloadedOutputIsMissingFromCas_usesAllOutputsOfReexecutedAction()
+      throws Exception {
+    // Arrange: Populate the disk cache with the result of a nondeterministic action whose outputs
+    // only match if they are from the same execution.
+    write(
+        "BUILD",
+        """
+        genrule(
+            name = "foo",
+            outs = ["foo.o", "foo.d"],
+            cmd = "id=$$RANDOM$$RANDOM$$RANDOM; " +
+                  "echo -n $$id > $(location foo.o); echo -n d$$id > $(location foo.d)",
+        )
+
+        genrule(
+            name = "bar",
+            srcs = ["foo.o", "foo.d"],
+            outs = ["bar.out"],
+            cmd = "cat $(location foo.d) $(location foo.o) > $@",
+        )
+        """);
+    addOptions("--remote_download_minimal");
+    buildTarget("//:foo.d");
+    var fooD = Iterables.getOnlyElement(getArtifacts("//:foo.d"));
+    String oldFooD = FileSystemUtils.readContent(fooD.getPath(), UTF_8);
+
+    // Act: Delete the blob of only the output that the next, clean build downloads.
+    getDiskCacheEntryPath(Store.CAS, digestUtil.compute(oldFooD.getBytes(UTF_8))).delete();
+    cleanAndRestartServer();
+    addOptions("--remote_download_minimal", "--remote_download_regex=.*/(foo\\.d|bar\\.out)$");
+    buildTarget("//:bar");
+
+    // Assert: The action was executed again and bar doesn't see the cached foo.o.
+    events.assertDoesNotContainEvent("disk cache hit");
+    String newFooD = FileSystemUtils.readContent(fooD.getPath(), UTF_8);
+    assertThat(newFooD).isNotEqualTo(oldFooD);
+    var bar = Iterables.getOnlyElement(getArtifacts("//:bar"));
+    assertThat(FileSystemUtils.readContent(bar.getPath(), UTF_8))
+        .isEqualTo(newFooD + newFooD.substring(1));
+  }
+
   private void doRemoteExecWithDiskCache(boolean rewindLostInputs, String... additionalOptions)
       throws Exception {
     // Arrange: Prepare the workspace and populate disk cache.
