@@ -92,7 +92,8 @@ static void ForciblyKillEverything(int signo) {
 }
 
 void KillEverything(pid_t pgrp, bool gracefully, double graceful_kill_delay) {
-  if (gracefully) {
+  // A delay of zero would disarm the timer below instead of firing it.
+  if (gracefully && graceful_kill_delay > 0) {
     // TODO(jmmv): If we truly want to offer graceful termination, we should
     // probably only send SIGTERM to the process group leader and allow it to
     // decide what to do. Terminating its subprocesses out of its control might

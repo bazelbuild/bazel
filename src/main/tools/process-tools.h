@@ -32,8 +32,8 @@ int SwitchToEgid();
 void Redirect(const std::string &target_path, int fd);
 
 // Make sure the process group "pgrp" and all its subprocesses are killed.
-// If "gracefully" is true, sends SIGTERM first and after a timeout of
-// "graceful_kill_delay" seconds, sends SIGKILL.
+// If "gracefully" is true and "graceful_kill_delay" is positive, sends SIGTERM
+// first and after a timeout of "graceful_kill_delay" seconds, sends SIGKILL.
 // If not, send SIGKILL immediately.
 void KillEverything(pid_t pgrp, bool gracefully, double graceful_kill_delay);
 
