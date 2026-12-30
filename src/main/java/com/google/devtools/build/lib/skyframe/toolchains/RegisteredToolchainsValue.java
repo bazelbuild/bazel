@@ -33,7 +33,7 @@ import java.util.Objects;
 import javax.annotation.Nullable;
 
 /**
- * A value which represents every toolchain known to Bazel and available for toolchain resolution.
+ * A value which represents the registered toolchains available for resolving one toolchain type.
  *
  * @param rejectedToolchains Any toolchains that were rejected, along with a reason. The row keys
  *     are the toolchain type labels, column keys are toolchain target (not implementation) labels,
@@ -61,8 +61,11 @@ public record RegisteredToolchainsValue(
    *     than this one, the root module and modules added with {@code --inject_module}
    */
   public static Key key(
-      BuildConfigurationKey configurationKey, boolean debug, @Nullable ModuleKey restrictToModule) {
-    return Key.of(configurationKey, debug, restrictToModule);
+      BuildConfigurationKey configurationKey,
+      Label toolchainType,
+      boolean debug,
+      @Nullable ModuleKey restrictToModule) {
+    return Key.of(configurationKey, toolchainType, debug, restrictToModule);
   }
 
   /** A {@link SkyKey} for {@code RegisteredToolchainsValue}. */
@@ -71,23 +74,27 @@ public record RegisteredToolchainsValue(
     private static final SkyKeyInterner<Key> interner = SkyKey.newInterner();
 
     private final BuildConfigurationKey configurationKey;
+    private final Label toolchainType;
     private final boolean debug;
     @Nullable private final ModuleKey restrictToModule;
 
     private Key(
         BuildConfigurationKey configurationKey,
+        Label toolchainType,
         boolean debug,
         @Nullable ModuleKey restrictToModule) {
       this.configurationKey = configurationKey;
+      this.toolchainType = requireNonNull(toolchainType);
       this.debug = debug;
       this.restrictToModule = restrictToModule;
     }
 
     private static Key of(
         BuildConfigurationKey configurationKey,
+        Label toolchainType,
         boolean debug,
         @Nullable ModuleKey restrictToModule) {
-      return interner.intern(new Key(configurationKey, debug, restrictToModule));
+      return interner.intern(new Key(configurationKey, toolchainType, debug, restrictToModule));
     }
 
     @VisibleForSerialization
@@ -105,6 +112,10 @@ public record RegisteredToolchainsValue(
       return configurationKey;
     }
 
+    Label toolchainType() {
+      return toolchainType;
+    }
+
     boolean debug() {
       return debug;
     }
@@ -119,6 +130,8 @@ public record RegisteredToolchainsValue(
       return "RegisteredToolchainsValue.Key{"
           + "configurationKey: "
           + configurationKey
+          + ", toolchainType: "
+          + toolchainType
           + ", debug: "
           + debug
           + ", restrictToModule: "
@@ -132,13 +145,14 @@ public record RegisteredToolchainsValue(
         return false;
       }
       return Objects.equals(this.configurationKey, that.configurationKey)
+          && this.toolchainType.equals(that.toolchainType)
           && this.debug == that.debug
           && Objects.equals(this.restrictToModule, that.restrictToModule);
     }
 
     @Override
     public int hashCode() {
-      return Objects.hash(configurationKey, debug, restrictToModule);
+      return Objects.hash(configurationKey, toolchainType, debug, restrictToModule);
     }
 
     @Override
@@ -160,5 +174,4 @@ public record RegisteredToolchainsValue(
     return new RegisteredToolchainsValue(
         registeredToolchains, rejectedToolchains, toolchainResolutionFlags);
   }
-
 }

@@ -660,6 +660,100 @@ public final class ToolchainsForTargetsTest extends AnalysisTestCase {
   }
 
   @Test
+  public void execGroups_aliasedToolchainTypes() throws Exception {
+    scratch.file(
+        "types/BUILD",
+        """
+        package(default_visibility = ["//visibility:public"])
+
+        toolchain_type(name = "optional_type")
+
+        toolchain_type(name = "missing_type")
+
+        alias(
+            name = "optional_alias",
+            actual = ":optional_type",
+        )
+
+        alias(
+            name = "missing_alias",
+            actual = ":missing_type",
+        )
+
+        alias(
+            name = "test_alias",
+            actual = "//toolchain:test_toolchain",
+        )
+        """);
+    scratch.file(
+        "extra/BUILD",
+        """
+        load("//toolchain:toolchain_def.bzl", "test_toolchain")
+
+        toolchain(
+            name = "optional_toolchain",
+            toolchain = ":optional_impl",
+            toolchain_type = "//types:optional_alias",
+        )
+
+        test_toolchain(
+            name = "optional_impl",
+            data = "optional",
+        )
+
+        toolchain(
+            name = "group_toolchain",
+            toolchain = ":group_impl",
+            toolchain_type = "//types:test_alias",
+        )
+
+        test_toolchain(
+            name = "group_impl",
+            data = "group",
+        )
+        """);
+    scratch.file(
+        "toolchain/exec_group_rule.bzl",
+        """
+        def _impl(ctx):
+            pass
+
+        my_exec_group_rule = rule(
+            implementation = _impl,
+            toolchains = [
+                config_common.toolchain_type("//types:optional_alias", mandatory = False),
+                config_common.toolchain_type("//types:missing_alias", mandatory = False),
+            ],
+            exec_groups = {
+                "temp": exec_group(
+                    toolchains = ["//types:test_alias"],
+                ),
+            },
+        )
+        """);
+    scratch.file(
+        "a/BUILD",
+        """
+        load("//toolchain:exec_group_rule.bzl", "my_exec_group_rule")
+
+        my_exec_group_rule(name = "a")
+        """);
+
+    useConfiguration("--extra_toolchains=//extra:optional_toolchain,//extra:group_toolchain");
+    ToolchainCollection<UnloadedToolchainContext> toolchainCollection =
+        getToolchainCollection("//a");
+
+    assertThat(toolchainCollection)
+        .defaultToolchainContext()
+        .resolvedToolchainLabels()
+        .containsExactly(Label.parseCanonicalUnchecked("//extra:optional_impl"));
+    assertThat(toolchainCollection)
+        .execGroup("temp")
+        .resolvedToolchainLabels()
+        .containsExactly(Label.parseCanonicalUnchecked("//extra:group_impl"));
+  }
+
+  @Test
   public void keepParentToolchainContext() throws Exception {
     // Add some platforms and custom constraints.
     scratch.file(
