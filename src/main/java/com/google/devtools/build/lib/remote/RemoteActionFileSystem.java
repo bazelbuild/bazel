@@ -958,6 +958,13 @@ public class RemoteActionFileSystem extends FileSystem {
     protected void injectFile(PathFragment path, FileArtifactValue metadata) throws IOException {
       checkArgument(metadata.isRemote(), "metadata is not remote: %s", metadata);
       createDirectoryAndParents(path.getParentDirectory());
+      injectFileInExistingDirectory(path, metadata);
+    }
+
+    /** Inserts a file whose parent already exists and returns its inode. */
+    protected RemoteInMemoryFileInfo injectFileInExistingDirectory(
+        PathFragment path, FileArtifactValue metadata) throws IOException {
+      checkArgument(metadata.isRemote(), "metadata is not remote: %s", metadata);
       InMemoryContentInfo node = getOrCreateWritableInode(path);
       // If a node already exists but is not a regular file, throw an error.
       if (!(node instanceof RemoteInMemoryFileInfo remoteInMemoryFileInfo)) {
@@ -965,6 +972,7 @@ public class RemoteActionFileSystem extends FileSystem {
       }
 
       remoteInMemoryFileInfo.set(metadata);
+      return remoteInMemoryFileInfo;
     }
   }
 
