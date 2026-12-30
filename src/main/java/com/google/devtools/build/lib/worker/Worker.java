@@ -25,6 +25,7 @@ import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkRequest;
 import com.google.devtools.build.lib.worker.WorkerProtocol.WorkResponse;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
@@ -35,6 +36,13 @@ import javax.annotation.Nullable;
  * that can handle multiple actions.
  */
 public abstract class Worker {
+
+  /**
+   * How long a worker process may take to end by itself before it is killed. Locks are held in the
+   * meantime that the {@code ResourceManager} can need for any action, so without a limit, a process
+   * that doesn't end would keep all local actions from starting.
+   */
+  static final Duration TERMINATION_GRACE_PERIOD = Duration.ofSeconds(10);
 
   /** An unique identifier of the work process. */
   protected final WorkerKey workerKey;

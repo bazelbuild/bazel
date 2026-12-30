@@ -313,21 +313,11 @@ public class WorkerMultiplexer {
   }
 
   /**
-   * Destroys the worker subprocess. This might block forever if the subprocess refuses to die. It
-   * is safe to call this multiple times.
+   * Destroys the worker subprocess and waits for its end. It is safe to call this multiple times.
    */
   private synchronized void destroyProcess() {
-    boolean wasInterrupted = false;
     try {
-      this.process.destroy();
-      while (true) {
-        try {
-          this.process.waitFor();
-          return;
-        } catch (InterruptedException ie) {
-          wasInterrupted = true;
-        }
-      }
+      this.process.destroyAndWait(Worker.TERMINATION_GRACE_PERIOD);
     } finally {
       if (shutdownHook != null) {
         try {
@@ -349,10 +339,6 @@ public class WorkerMultiplexer {
       // Might as well release any waiting workers
       for (Semaphore semaphore : responseChecker.values()) {
         semaphore.release();
-      }
-      // Read this for detailed explanation: http://www.ibm.com/developerworks/library/j-jtp05236/
-      if (wasInterrupted) {
-        Thread.currentThread().interrupt(); // preserve interrupted status
       }
     }
   }
