@@ -15,11 +15,13 @@ package com.google.devtools.build.lib.remote.zstd;
 
 import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.Assert.assertThrows;
 
 import com.github.luben.zstd.Zstd;
 import com.github.luben.zstd.ZstdOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.Random;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -86,5 +88,73 @@ public class ZstdDecompressingOutputStreamTest {
       }
     }
     assertThat(decompressed.toByteArray()).isEqualTo(data);
+  }
+
+  @Test
+  public void largeWriteIsDecompressed() throws IOException {
+    byte[] data = new byte[4 * 1024 * 1024];
+    for (int i = 0; i < data.length; i++) {
+      data[i] = (byte) (i % 251);
+    }
+    byte[] compressed = Zstd.compress(data);
+
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    try (ZstdDecompressingOutputStream zdos = new ZstdDecompressingOutputStream(baos)) {
+      zdos.write(compressed);
+    }
+
+    assertThat(baos.toByteArray()).isEqualTo(data);
+  }
+
+  @Test
+  public void streamAfterIncompleteStreamIsDecompressed() throws IOException {
+    Random rand = new Random();
+    byte[] data = new byte[1024 * 1024];
+    rand.nextBytes(data);
+    byte[] compressed = Zstd.compress(data);
+    int streams = 2 * Runtime.getRuntime().availableProcessors() + 1;
+
+    for (int i = 0; i < streams; i++) {
+      ZstdDecompressingOutputStream zdos =
+          new ZstdDecompressingOutputStream(new ByteArrayOutputStream());
+      zdos.write(compressed, 0, compressed.length / 2);
+      zdos.closeShallow();
+    }
+    for (int i = 0; i < streams; i++) {
+      ByteArrayOutputStream baos = new ByteArrayOutputStream();
+      try (ZstdDecompressingOutputStream zdos = new ZstdDecompressingOutputStream(baos)) {
+        zdos.write(compressed);
+      }
+      assertThat(baos.toByteArray()).isEqualTo(data);
+    }
+  }
+
+  @Test
+  public void corruptDataThrowsAndDoesNotAffectLaterStreams() throws IOException {
+    byte[] data = "hello world".getBytes(UTF_8);
+    byte[] compressed = Zstd.compress(data);
+    byte[] corrupt = Arrays.copyOf(compressed, compressed.length);
+    corrupt[0] ^= (byte) 0xff;
+
+    ZstdDecompressingOutputStream corruptZdos =
+        new ZstdDecompressingOutputStream(new ByteArrayOutputStream());
+    assertThrows(IOException.class, () -> corruptZdos.write(corrupt));
+    corruptZdos.closeShallow();
+
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    try (ZstdDecompressingOutputStream zdos = new ZstdDecompressingOutputStream(baos)) {
+      zdos.write(compressed);
+    }
+    assertThat(baos.toByteArray()).isEqualTo(data);
+  }
+
+  @Test
+  public void writeAfterCloseShallowThrows() throws IOException {
+    ZstdDecompressingOutputStream zdos =
+        new ZstdDecompressingOutputStream(new ByteArrayOutputStream());
+    zdos.write(Zstd.compress("hello".getBytes(UTF_8)));
+    zdos.closeShallow();
+
+    assertThrows(IOException.class, () -> zdos.write(1));
   }
 }
