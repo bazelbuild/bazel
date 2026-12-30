@@ -299,7 +299,8 @@ public class WorkerMultiplexer {
     }
     if (workDir != null) {
       try {
-        workDir.deleteTree();
+        // The parent directory only exists for this multiplexer.
+        workDir.getParentDirectory().deleteTree();
       } catch (IOException e) {
         logger.atWarning().withCause(e).log("Failed to delete workDir.");
       }

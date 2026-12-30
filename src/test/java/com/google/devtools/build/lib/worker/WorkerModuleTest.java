@@ -23,13 +23,16 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.eventbus.EventBus;
+import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase.RecordingExceptionHandler;
 import com.google.devtools.build.lib.clock.BlazeClock;
+import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventBusEventHandler;
+import com.google.devtools.build.lib.events.EventKind;
 import com.google.devtools.build.lib.events.Reporter;
 import com.google.devtools.build.lib.events.StoredEventHandler;
 import com.google.devtools.build.lib.exec.BinTools;
@@ -39,7 +42,7 @@ import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.sandbox.AsynchronousTreeDeleter;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
-import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
@@ -50,6 +53,9 @@ import com.google.devtools.common.options.OptionsParsingResult;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.annotation.Nullable;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -65,8 +71,7 @@ public class WorkerModuleTest {
   @Mock BuildRequest request;
   @Mock OptionsParsingResult startupOptionsProvider;
 
-  private final FileSystem fs =
-      new InMemoryFileSystem(BlazeClock.instance(), DigestHashFunction.SHA256);
+  private final LockableFileSystem fs = new LockableFileSystem();
   private StoredEventHandler storedEventHandler;
 
   @Test
@@ -293,6 +298,119 @@ public class WorkerModuleTest {
   }
 
   @Test
+  public void buildStarting_deletesWorkerDirsOfEarlierServerOnFirstBuild() throws Exception {
+    WorkerModule module = new WorkerModule();
+    when(request.getOptions(WorkerOptions.class)).thenReturn(WorkerOptions.DEFAULTS);
+    setupEnvironment("/outputRoot");
+    module.beforeCommand(env);
+    Path workerDir = fs.getPath("/outputRoot/outputBase/bazel-workers");
+    Path singleplex = workerDir.getRelative("worker-1-Javac");
+    Path multiplex = workerDir.getRelative("Javac-multiplex-worker-1-workdir");
+    singleplex.getRelative("_main/external").createDirectoryAndParents();
+    multiplex.getRelative("_main/__sandbox/2/_main").createDirectoryAndParents();
+
+    module.buildStarting(request);
+
+    assertThat(singleplex.exists()).isFalse();
+    assertThat(multiplex.exists()).isFalse();
+
+    // A worker of this server.
+    singleplex.getRelative("_main/external").createDirectoryAndParents();
+    module.buildStarting(request);
+
+    assertThat(singleplex.getRelative("_main/external").exists()).isTrue();
+    module.treeDeleter.shutdown();
+    assertThat(workerDir.getChild(AsynchronousTreeDeleter.MOVED_TRASH_DIR).getDirectoryEntries())
+        .isEmpty();
+    assertThat(storedEventHandler.getEvents()).isEmpty();
+  }
+
+  @Test
+  public void buildStarting_leftoverThatCannotBeDeletedDoesNotKeepOthers() throws Exception {
+    when(request.getOptions(WorkerOptions.class)).thenReturn(WorkerOptions.DEFAULTS);
+    setupEnvironment("/outputRoot");
+    Path workerDir = fs.getPath("/outputRoot/outputBase/bazel-workers");
+    Path trashBase = workerDir.getChild(AsynchronousTreeDeleter.MOVED_TRASH_DIR);
+    for (String dir : ImmutableList.of("worker-1-Javac", "worker-2-Javac", "worker-3-Javac")) {
+      workerDir.getRelative(dir).createDirectoryAndParents();
+    }
+    for (String dir : ImmutableList.of("0", "1", "2")) {
+      trashBase.getRelative(dir).createDirectoryAndParents();
+    }
+    FileSystemUtils.writeContentAsLatin1(workerDir.getRelative("worker-2-Javac/locked"), "");
+    FileSystemUtils.writeContentAsLatin1(trashBase.getRelative("1/locked"), "");
+    fs.lockedFile = "locked";
+
+    WorkerModule module = new WorkerModule();
+    module.beforeCommand(env);
+    module.buildStarting(request);
+    module.treeDeleter.shutdown();
+
+    // One warning for both, and none for the old trash directory that one of them is in.
+    assertThat(storedEventHandler.getEvents()).hasSize(1);
+    Event warning = storedEventHandler.getEvents().get(0);
+    assertThat(warning.getKind()).isEqualTo(EventKind.WARNING);
+    assertThat(warning.getMessage())
+        .matches(
+            "Could not delete old worker directories \\(2\\), the first is"
+                + " '(.*/worker-2-Javac|.*/_moved_trash_dir/1)':"
+                + " \\1/locked \\(Permission denied\\)");
+    assertThat(getFilesAndEmptyDirs(workerDir))
+        .containsExactly(
+            workerDir.getRelative("worker-2-Javac/locked"),
+            trashBase.getRelative("1/locked"),
+            workerDir.getChild(AsynchronousTreeDeleter.MOVED_TRASH_DIR + "-1"));
+
+    fs.lockedFile = null;
+    module = new WorkerModule();
+    module.beforeCommand(env);
+    module.buildStarting(request);
+    module.treeDeleter.shutdown();
+
+    assertThat(storedEventHandler.getEvents()).hasSize(1);
+    assertThat(getFilesAndEmptyDirs(workerDir))
+        .containsExactly(workerDir.getChild(AsynchronousTreeDeleter.MOVED_TRASH_DIR + "-2"));
+  }
+
+  @Test
+  public void buildStarting_manyLeftovers_areNotDeletedByCaller() throws Exception {
+    when(request.getOptions(WorkerOptions.class)).thenReturn(WorkerOptions.DEFAULTS);
+    setupEnvironment("/outputRoot");
+    Path workerDir = fs.getPath("/outputRoot/outputBase/bazel-workers");
+    // More than the tree deleter queues.
+    for (int i = 0; i < 600; i++) {
+      workerDir.getRelative("worker-" + i + "-Javac/_main").createDirectoryAndParents();
+    }
+    // The deletions in the background can't go on until the build has started.
+    fs.foregroundThread = Thread.currentThread();
+
+    WorkerModule module = new WorkerModule();
+    module.beforeCommand(env);
+    module.buildStarting(request);
+
+    Path trashBase = workerDir.getChild(AsynchronousTreeDeleter.MOVED_TRASH_DIR);
+    assertThat(workerDir.getDirectoryEntries()).containsExactly(trashBase);
+    assertThat(fs.treesDeletedInForeground.get()).isEqualTo(0);
+
+    fs.backgroundDeletionsMayStart.countDown();
+    module.treeDeleter.shutdown();
+    assertThat(trashBase.getDirectoryEntries()).isEmpty();
+    assertThat(storedEventHandler.getEvents()).isEmpty();
+  }
+
+  private static ImmutableList<Path> getFilesAndEmptyDirs(Path dir) throws IOException {
+    ImmutableList.Builder<Path> result = ImmutableList.builder();
+    if (dir.isDirectory() && !dir.getDirectoryEntries().isEmpty()) {
+      for (Path entry : dir.getDirectoryEntries()) {
+        result.addAll(getFilesAndEmptyDirs(entry));
+      }
+    } else {
+      result.add(dir);
+    }
+    return result.build();
+  }
+
+  @Test
   public void buildComplete_respectsWorkerQuitAfterBuild(
       @TestParameter boolean workerQuitAfterBuild)
       throws IOException, AbruptExitException, OptionsParsingException {
@@ -385,5 +503,51 @@ public class WorkerModuleTest {
     assertThat(storedEventHandler.getEvents()).hasSize(1);
     assertThat(storedEventHandler.getEvents().get(0).getMessage())
         .contains("Clean command is running, shutting down worker pool...");
+  }
+
+  /**
+   * Doesn't delete files with a given name, and doesn't rename the directories above them, like
+   * Windows if a process has these files open.
+   */
+  private static final class LockableFileSystem extends InMemoryFileSystem {
+    @Nullable private volatile String lockedFile;
+
+    /** If set, other threads delete trees only after {@link #backgroundDeletionsMayStart}. */
+    @Nullable private volatile Thread foregroundThread;
+
+    private final CountDownLatch backgroundDeletionsMayStart = new CountDownLatch(1);
+    private final AtomicInteger treesDeletedInForeground = new AtomicInteger();
+
+    LockableFileSystem() {
+      super(BlazeClock.instance(), DigestHashFunction.SHA256);
+    }
+
+    @Override
+    public boolean delete(PathFragment path) throws IOException {
+      if (path.getBaseName().equals(lockedFile)) {
+        throw new IOException(path + " (Permission denied)");
+      }
+      return super.delete(path);
+    }
+
+    @Override
+    public void deleteTree(PathFragment path) throws IOException {
+      if (Thread.currentThread().equals(foregroundThread)) {
+        treesDeletedInForeground.incrementAndGet();
+      } else if (foregroundThread != null) {
+        Uninterruptibles.awaitUninterruptibly(backgroundDeletionsMayStart);
+      }
+      super.deleteTree(path);
+    }
+
+    @Override
+    public void renameTo(PathFragment sourcePath, PathFragment targetPath) throws IOException {
+      for (Path path : getFilesAndEmptyDirs(getPath(sourcePath))) {
+        if (path.getBaseName().equals(lockedFile)) {
+          throw new IOException(sourcePath + " (Permission denied)");
+        }
+      }
+      super.renameTo(sourcePath, targetPath);
+    }
   }
 }
