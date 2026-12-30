@@ -266,9 +266,9 @@ final class Discovery {
      */
     private ExternalDepsException maybeReportDependencyChain(
         ExternalDepsException e, ModuleKey depKey) {
-      if (e.getDetailedExitCode().getFailureDetail() == null
-          || !SHOW_DEP_CHAIN.contains(
-              e.getDetailedExitCode().getFailureDetail().getExternalDeps().getCode())) {
+      FailureDetails.FailureDetail failureDetail = e.getDetailedExitCode().getFailureDetail();
+      if (failureDetail == null
+          || !SHOW_DEP_CHAIN.contains(failureDetail.getExternalDeps().getCode())) {
         // This covers cases such as a parse error in the lockfile or an I/O exception during
         // registry access, which aren't related to any particular module dep.
         return e;
@@ -284,7 +284,7 @@ final class Discovery {
       Collections.reverse(depChain);
       String depChainString = depChain.stream().map(ModuleKey::toString).collect(joining(" -> "));
       return ExternalDepsException.withCauseAndMessage(
-          FailureDetails.ExternalDeps.Code.BAD_MODULE,
+          failureDetail.getExternalDeps().getCode(),
           e,
           "in module dependency chain %s",
           depChainString);
