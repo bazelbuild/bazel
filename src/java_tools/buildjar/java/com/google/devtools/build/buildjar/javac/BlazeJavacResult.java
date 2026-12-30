@@ -32,6 +32,7 @@ public class BlazeJavacResult {
   private final ImmutableList<FormattedDiagnostic> diagnostics;
   private final String output;
   private final BlazeJavacStatistics statistics;
+  private final boolean lostCachedInputs;
 
   public static BlazeJavacResult ok() {
     return createFullResult(Status.OK, ImmutableList.of(), "", BlazeJavacStatistics.empty());
@@ -53,18 +54,28 @@ public class BlazeJavacResult {
   }
 
   public BlazeJavacResult withStatistics(BlazeJavacStatistics statistics) {
-    return new BlazeJavacResult(status, diagnostics, output, statistics);
+    return new BlazeJavacResult(status, diagnostics, output, statistics, lostCachedInputs);
+  }
+
+  /**
+   * Returns this result for a compilation that lost a class path jar or system image of the
+   * worker's caches, which another compilation closed while they shared it.
+   */
+  public BlazeJavacResult withLostCachedInputs() {
+    return new BlazeJavacResult(status, diagnostics, output, statistics, true);
   }
 
   private BlazeJavacResult(
       Status status,
       ImmutableList<FormattedDiagnostic> diagnostics,
       String output,
-      BlazeJavacStatistics statistics) {
+      BlazeJavacStatistics statistics,
+      boolean lostCachedInputs) {
     this.status = status;
     this.diagnostics = diagnostics;
     this.output = output;
     this.statistics = statistics;
+    this.lostCachedInputs = lostCachedInputs;
   }
 
   public static BlazeJavacResult createFullResult(
@@ -72,7 +83,7 @@ public class BlazeJavacResult {
       ImmutableList<FormattedDiagnostic> diagnostics,
       String output,
       BlazeJavacStatistics statistics) {
-    return new BlazeJavacResult(status, diagnostics, output, statistics);
+    return new BlazeJavacResult(status, diagnostics, output, statistics, false);
   }
 
   public boolean isOk() {
@@ -93,5 +104,10 @@ public class BlazeJavacResult {
 
   public BlazeJavacStatistics statistics() {
     return statistics;
+  }
+
+  /** Returns whether the compilation lost a class path jar or system image, see above. */
+  public boolean lostCachedInputs() {
+    return lostCachedInputs;
   }
 }

@@ -23,6 +23,7 @@ import static java.util.Locale.ENGLISH;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.buildjar.InvalidCommandLineException;
 import com.google.devtools.build.buildjar.javac.BlazeJavacResult.Status;
@@ -30,11 +31,13 @@ import com.google.devtools.build.buildjar.javac.CancelCompilerPlugin.CancelReque
 import com.google.devtools.build.buildjar.javac.FormattedDiagnostic.Listener;
 import com.google.devtools.build.buildjar.javac.plugins.BlazeJavaCompilerPlugin;
 import com.google.devtools.build.buildjar.javac.statistics.BlazeJavacStatistics;
+import com.google.protobuf.ByteString;
 import com.sun.source.util.JavacTask;
 import com.sun.tools.javac.api.ClientCodeWrapper.Trusted;
 import com.sun.tools.javac.api.JavacTaskImpl;
 import com.sun.tools.javac.api.JavacTool;
 import com.sun.tools.javac.file.CacheFSInfo;
+import com.sun.tools.javac.file.FSInfo;
 import com.sun.tools.javac.file.JavacFileManager;
 import com.sun.tools.javac.main.Main.Result;
 import com.sun.tools.javac.main.Option;
@@ -42,21 +45,30 @@ import com.sun.tools.javac.util.Context;
 import com.sun.tools.javac.util.Log;
 import com.sun.tools.javac.util.Options;
 import com.sun.tools.javac.util.PropagatedException;
+import java.io.File;
 import java.io.IOError;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticListener;
+import javax.tools.FileObject;
+import javax.tools.JavaFileManager.Location;
 import javax.tools.JavaFileObject;
+import javax.tools.JavaFileObject.Kind;
 import javax.tools.StandardLocation;
 
 /**
@@ -111,7 +123,15 @@ public class BlazeJavacMain {
 
     Context context = new Context();
     BlazeJavacStatistics.preRegister(context);
-    CacheFSInfo.preRegister(context);
+    ImmutableMap<String, ByteString> digests = inputDigests(arguments);
+    if (ClasspathJarCache.INSTANCE != null) {
+      // Also without digests, where it reuses nothing, so that the jars javac opens itself count
+      // toward the cache's limit.
+      ClasspathJarCache.INSTANCE.preRegister(
+          context, digests != null ? digests : ImmutableMap.of());
+    } else {
+      CacheFSInfo.preRegister(context);
+    }
     setupBlazeJavaCompiler(arguments.plugins(), context);
     BlazeJavacStatistics.Builder builder = context.get(BlazeJavacStatistics.Builder.class);
 
@@ -130,7 +150,10 @@ public class BlazeJavacMain {
     options.put("-Xlint:path", "path");
     options.put("expandJarClassPaths", "false");
 
-    try (ClassloaderMaskingFileManager fileManager = new ClassloaderMaskingFileManager(context)) {
+    ClassloaderMaskingFileManager compilationFileManager = null;
+    try (ClassloaderMaskingFileManager fileManager =
+        new ClassloaderMaskingFileManager(context, SystemImageCache.INSTANCE, digests)) {
+      compilationFileManager = fileManager;
 
       setLocations(fileManager, arguments);
 
@@ -193,8 +216,12 @@ public class BlazeJavacMain {
       werror = true;
     }
 
-    return BlazeJavacResult.createFullResult(
-        status, filterDiagnostics(werror, diagnostics), errOutput.toString(), builder.build());
+    BlazeJavacResult result =
+        BlazeJavacResult.createFullResult(
+            status, filterDiagnostics(werror, diagnostics), errOutput.toString(), builder.build());
+    return compilationFileManager != null && compilationFileManager.lostCachedInputs()
+        ? result.withLostCachedInputs()
+        : result;
   }
 
   private static Status fromResult(Result result) {
@@ -385,6 +412,20 @@ public class BlazeJavacMain {
   }
 
   /**
+   * Returns the input digests for {@link ClasspathJarCache} and {@link SystemImageCache}, or null
+   * if this compilation can't use them: it isn't a work request, or it runs in a multiplex sandbox.
+   * There, each slot of the worker reads its inputs under a directory of its own, and the inputs of
+   * the work request don't have it.
+   */
+  @Nullable
+  private static ImmutableMap<String, ByteString> inputDigests(BlazeJavacArguments arguments) {
+    if (arguments.inputsAndDigest().isEmpty() || !arguments.workDir().toString().isEmpty()) {
+      return null;
+    }
+    return arguments.inputsAndDigest();
+  }
+
+  /**
    * Ensure that classes that appear in the API between JavaBuilder and plugins are consistently
    * loaded by the same classloader. 'Plugins' here means both annotation processors and Error Prone
    * plugins. The annotation processor API is defined in the JDK and doesn't require any special
@@ -395,10 +436,298 @@ public class BlazeJavacMain {
    * JavaBuilder jar.
    */
   @Trusted
-  private static class ClassloaderMaskingFileManager extends JavacFileManager {
+  @VisibleForTesting
+  static class ClassloaderMaskingFileManager extends JavacFileManager {
+
+    /** The compilation's file system information if it uses {@link ClasspathJarCache}. */
+    @Nullable private final ClasspathJarCache.CompilationFSInfo classPathCache;
+
+    /** The cache session for the current class path, once a lookup opened it. */
+    @Nullable private ClasspathJarCache.Session classPathSession;
+
+    private boolean classPathSessionOpened;
+
+    /**
+     * The sessions so far, which end when the file manager closes, as javac can still read the
+     * files that an earlier session found.
+     */
+    private final List<ClasspathJarCache.Session> classPathSessions = new ArrayList<>();
+
+    /** The cache of system images, or null if javac opens the system image itself. */
+    @Nullable private final SystemImageCache systemImageCache;
+
+    /** The input digests of the work request for {@link #systemImageCache}, or null. */
+    @Nullable private final ImmutableMap<String, ByteString> digests;
+
+    /** The system image from the cache that javac listed the system modules in, or null. */
+    @Nullable private SystemImageCache.Image systemImage;
+
+    /** Whether a lookup in the system modules tried to use the cache. */
+    private boolean systemImageChecked;
+
+    /**
+     * Whether another thread closed a class path jar or the system image that the compilation
+     * shared with other compilations. Guarded by this.
+     */
+    private boolean lostCachedInputs;
 
     public ClassloaderMaskingFileManager(Context context) {
+      this(context, /* systemImageCache= */ null, /* digests= */ null);
+    }
+
+    public ClassloaderMaskingFileManager(
+        Context context,
+        @Nullable SystemImageCache systemImageCache,
+        @Nullable ImmutableMap<String, ByteString> digests) {
       super(context, true, UTF_8);
+      this.classPathCache =
+          FSInfo.instance(context) instanceof ClasspathJarCache.CompilationFSInfo fsInfo
+              ? fsInfo
+              : null;
+      this.systemImageCache = systemImageCache;
+      this.digests = digests;
+    }
+
+    /**
+     * Returns the cache session for the class path, or null if javac reads the class path itself,
+     * as it does for modular compilations.
+     */
+    @Nullable
+    private synchronized ClasspathJarCache.Session classPathSession() {
+      if (!classPathSessionOpened) {
+        classPathSessionOpened = true;
+        Collection<? extends Path> classPath = getLocationAsPaths(StandardLocation.CLASS_PATH);
+        if (classPathCache != null && classPath != null) {
+          if (hasLocation(StandardLocation.MODULE_PATH)) {
+            // javac reads them itself, see locationsChanged.
+          } else {
+            classPathSession =
+                classPathCache.open(this, classPath, otherLocations(), multiReleaseValue);
+            if (classPathSession != null) {
+              classPathSessions.add(classPathSession);
+            }
+          }
+        }
+      }
+      return classPathSession;
+    }
+
+    /** Returns the paths of the other locations that javac reads jars from for lookups. */
+    private ImmutableList<Path> otherLocations() {
+      ImmutableList.Builder<Path> paths = ImmutableList.builder();
+      for (Location location :
+          ImmutableList.of(
+              StandardLocation.PLATFORM_CLASS_PATH,
+              StandardLocation.SOURCE_PATH,
+              StandardLocation.ANNOTATION_PROCESSOR_PATH)) {
+        Collection<? extends Path> locationPaths = getLocationAsPaths(location);
+        if (locationPaths != null) {
+          paths.addAll(locationPaths);
+        }
+      }
+      return paths.build();
+    }
+
+    /** Opens another session after a change to the locations, or to how javac reads them. */
+    private synchronized void resetClassPathSession() {
+      classPathSession = null;
+      classPathSessionOpened = false;
+    }
+
+    /**
+     * Before the first lookup in the system modules, which lists them, has javac list them in the
+     * jrt file system of the cache's image, if they are an image of the cache. The module locations
+     * stay the compilation's own. javac doesn't list them again after a change to the location.
+     */
+    private synchronized void useSystemImage(Location location) {
+      if (location != StandardLocation.SYSTEM_MODULES
+          || systemImageCache == null
+          || digests == null
+          || systemImageChecked) {
+        return;
+      }
+      systemImageChecked = true;
+      Collection<? extends Path> paths = getLocationAsPaths(StandardLocation.SYSTEM_MODULES);
+      if (paths == null || paths.size() != 1) {
+        return;
+      }
+      systemImage = systemImageCache.listModules(locations, getOnlyElement(paths), digests);
+    }
+
+    @Override
+    public Iterable<Set<Location>> listLocationsForModules(Location location) throws IOException {
+      useSystemImage(location);
+      return super.listLocationsForModules(location);
+    }
+
+    @Override
+    public Location getLocationForModule(Location location, String moduleName) throws IOException {
+      useSystemImage(location);
+      return super.getLocationForModule(location, moduleName);
+    }
+
+    @Override
+    public Location getLocationForModule(Location location, JavaFileObject file)
+        throws IOException {
+      useSystemImage(location);
+      return super.getLocationForModule(location, file);
+    }
+
+    @Override
+    public boolean contains(Location location, FileObject file) throws IOException {
+      useSystemImage(location);
+      return super.contains(location, file);
+    }
+
+    @Override
+    public void setLocationForModule(
+        Location location, String moduleName, Collection<? extends Path> paths) throws IOException {
+      useSystemImage(location);
+      super.setLocationForModule(location, moduleName, paths);
+    }
+
+    @Override
+    public Iterable<JavaFileObject> list(
+        Location location, String packageName, Set<Kind> kinds, boolean recurse)
+        throws IOException {
+      if (location == StandardLocation.CLASS_PATH) {
+        ClasspathJarCache.Session session = classPathSession();
+        if (session != null) {
+          return session.list(packageName, kinds, recurse);
+        }
+      }
+      return super.list(location, packageName, kinds, recurse);
+    }
+
+    @Override
+    public JavaFileObject getJavaFileForInput(Location location, String className, Kind kind)
+        throws IOException {
+      if (location == StandardLocation.CLASS_PATH) {
+        ClasspathJarCache.Session session = classPathSession();
+        if (session != null) {
+          return session.getJavaFileForInput(className, kind);
+        }
+      }
+      return super.getJavaFileForInput(location, className, kind);
+    }
+
+    @Override
+    public FileObject getFileForInput(Location location, String packageName, String relativeName)
+        throws IOException {
+      if (location == StandardLocation.CLASS_PATH) {
+        ClasspathJarCache.Session session = classPathSession();
+        if (session != null) {
+          return session.getFileForInput(packageName, relativeName);
+        }
+      }
+      return super.getFileForInput(location, packageName, relativeName);
+    }
+
+    @Override
+    public void setLocation(Location location, Iterable<? extends File> searchPath)
+        throws IOException {
+      super.setLocation(location, searchPath);
+      locationsChanged();
+    }
+
+    @Override
+    public void setLocationFromPaths(Location location, Collection<? extends Path> searchPath)
+        throws IOException {
+      boolean classPath = location == StandardLocation.CLASS_PATH && classPathCache != null;
+      if (classPath) {
+        classPathCache.startClassPath(searchPath);
+      }
+      try {
+        super.setLocationFromPaths(location, searchPath);
+      } finally {
+        if (classPath) {
+          classPathCache.endClassPath();
+        }
+      }
+      locationsChanged();
+    }
+
+    @Override
+    public boolean handleOption(Option option, String value) {
+      boolean handled = super.handleOption(option, value);
+      locationsChanged();
+      return handled;
+    }
+
+    /**
+     * Opens another session for the next lookup, and makes room for the jars of a modular
+     * compilation, which javac reads itself, starting with module resolution.
+     */
+    private void locationsChanged() {
+      resetClassPathSession();
+      if (classPathCache != null && hasLocation(StandardLocation.MODULE_PATH)) {
+        List<Path> jars = new ArrayList<>();
+        Collection<? extends Path> classPath = getLocationAsPaths(StandardLocation.CLASS_PATH);
+        if (classPath != null) {
+          jars.addAll(classPath);
+        }
+        jars.addAll(modulePathFiles());
+        classPathCache.makeRoom(jars);
+      }
+    }
+
+    /**
+     * Returns the files that javac can open for the module path: its jars, and those in its
+     * directories.
+     */
+    private List<Path> modulePathFiles() {
+      List<Path> files = new ArrayList<>();
+      for (Path path : getLocationAsPaths(StandardLocation.MODULE_PATH)) {
+        if (Files.isDirectory(path)) {
+          try (Stream<Path> children = Files.list(path)) {
+            children.forEach(files::add);
+          } catch (IOException e) {
+            // javac reports it.
+            files.add(path);
+          }
+        } else {
+          files.add(path);
+        }
+      }
+      return files;
+    }
+
+    @Override
+    public void close() throws IOException {
+      try {
+        synchronized (this) {
+          for (ClasspathJarCache.Session session : classPathSessions) {
+            session.close();
+            lostCachedInputs |= session.lostJars();
+          }
+          classPathSessions.clear();
+          resetClassPathSession();
+          if (systemImage != null) {
+            // A read on an interrupted thread can close the image for all compilations.
+            boolean interrupted = Thread.currentThread().isInterrupted();
+            lostCachedInputs |= systemImageCache.release(systemImage, interrupted) && !interrupted;
+            systemImage = null;
+          }
+        }
+      } finally {
+        try {
+          super.close();
+        } finally {
+          if (classPathCache != null) {
+            // The jars that javac opened itself are closed now.
+            classPathCache.releaseRoom();
+          }
+        }
+      }
+    }
+
+    /**
+     * Returns whether another thread closed a class path jar or the system image that the
+     * compilation shared with other compilations, so it could have failed to read them. Only valid
+     * after the file manager is closed.
+     */
+    synchronized boolean lostCachedInputs() {
+      return lostCachedInputs;
     }
 
     @Override
