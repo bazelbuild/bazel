@@ -244,8 +244,9 @@ public abstract class AppleCommandLineOptions extends FragmentOptions {
       },
       metadataTags = {OptionMetadataTag.EXPERIMENTAL},
       help =
-          "If set, add a \"requires-xcode:{version}\" execution requirement to every Xcode action."
-              + "  If the Xcode version has a hyphenated label,  also add a"
+          "If set, add a \"requires-xcode:{version}\" execution requirement to every Xcode action"
+              + " and send it as a remote execution platform property."
+              + " If the Xcode version has a hyphenated label, also add a"
               + " \"requires-xcode-label:{version_label}\" execution requirement.")
   public abstract boolean getIncludeXcodeExecutionRequirements();
 
