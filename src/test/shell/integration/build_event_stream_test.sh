@@ -1392,6 +1392,85 @@ function test_server_pid() {
   expect_log_once "server_pid:.*$(bazel info server_pid)$"
 }
 
+# Prints the server_start message in the given text file.
+function server_start() {
+  sed -n '/^  server_start {/,/^  }/p' "$1"
+}
+
+function test_server_start_not_reported_for_running_server() {
+  bazel info >& "$TEST_log" || fail "info failed"
+  bazel build --nobuild --build_event_text_file=bep.txt pkg:true \
+    >& "$TEST_log" || fail "build failed"
+  server_start bep.txt > "$TEST_log"
+  [[ ! -s "$TEST_log" ]] || fail "expected no server_start"
+}
+
+function test_server_start_reports_changed_startup_options() {
+  bazel shutdown >& "$TEST_log" || fail "shutdown failed"
+  bazel --host_jvm_args=-Dtoken=s3cr3t-old --idle_server_tasks \
+    build --nobuild --build_event_text_file=bep.txt pkg:true \
+    >& "$TEST_log" || fail "build failed"
+  server_start bep.txt > "$TEST_log"
+  expect_log "reason: NO_DAEMON"
+  expect_not_log "changed_startup_options"
+
+  # The JVM argument that starts with -- must not be taken for an option.
+  bazel --host_jvm_args=-Dtoken=s3cr3t-new --noidle_server_tasks \
+    --host_jvm_args=--add-opens=java.base/java.util=ALL-UNNAMED \
+    build --nobuild --build_event_text_file=bep.txt pkg:true \
+    >& "$TEST_log" || fail "build failed"
+  server_start bep.txt > "$TEST_log"
+  expect_log "reason: NEW_OPTIONS"
+  assert_equals 2 "$(grep -c "changed_startup_options" "$TEST_log")"
+  expect_log 'changed_startup_options: "host_jvm_args"'
+  expect_log 'changed_startup_options: "idle_server_tasks"'
+  # The event names the option only. The value also must not be in the argument
+  # that the client passes to the server for this.
+  expect_not_log "s3cr3t"
+  grep -- "--changed_startup_options=" bep.txt > "$TEST_log" \
+    || fail "expected the client to pass the option names"
+  expect_not_log "s3cr3t"
+
+  # Commands that do not build report it, too.
+  bazel --idle_server_tasks query --build_event_text_file=bep.txt pkg:true \
+    >& "$TEST_log" || fail "query failed"
+  server_start bep.txt > "$TEST_log"
+  expect_log "reason: NEW_OPTIONS"
+  expect_log 'changed_startup_options: "host_jvm_args"'
+}
+
+function test_server_start_not_reported_in_batch_mode() {
+  # Batch mode stops the running server, so the client has a reason to pass on.
+  bazel info >& "$TEST_log" || fail "info failed"
+  bazel --batch build --nobuild --build_event_text_file=bep.txt pkg:true \
+    >& "$TEST_log" || fail "build failed"
+  grep -- "--restart_reason=" bep.txt > "$TEST_log" \
+    || fail "expected the client to pass a reason"
+  expect_log "new_options"
+  server_start bep.txt > "$TEST_log"
+  [[ ! -s "$TEST_log" ]] || fail "expected no server_start"
+}
+
+function test_server_start_reports_moved_workspace_directory() {
+  local -r output_base="${TEST_TMPDIR}/moved_workspace_output_base"
+  mkdir -p nested/ws
+  setup_module_dot_bazel nested/ws/MODULE.bazel
+  (cd nested/ws && bazel --output_base="${output_base}" info) \
+    >& "$TEST_log" || fail "info failed"
+  mv nested nested_old
+  mkdir -p nested/ws
+  setup_module_dot_bazel nested/ws/MODULE.bazel
+  touch nested/ws/BUILD
+  (cd nested/ws \
+    && bazel --output_base="${output_base}" build --nobuild \
+      --build_event_text_file=bep.txt //:all) \
+    >& "$TEST_log" || fail "build failed"
+  server_start nested/ws/bep.txt > "$TEST_log"
+  expect_log "reason: WORKSPACE_DIRECTORY_CHANGED"
+  (cd nested/ws && bazel --output_base="${output_base}" shutdown) \
+    >& "$TEST_log" || fail "shutdown failed"
+}
+
 function test_bep_report_only_important_artifacts() {
   bazel build --test_output=all --build_event_text_file=bep.txt \
     //pkg:true || fail "Build failed but should have succeeded"

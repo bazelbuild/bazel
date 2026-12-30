@@ -295,6 +295,16 @@ java_library(
 )
 
 java_library(
+    name = "analysis_cache_discarded_event",
+    srcs = ["AnalysisCacheDiscardedEvent.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
+        "//src/main/java/com/google/devtools/build/lib/events",
+        "//third_party/java/guava:collect",
+    ],
+)
+
+java_library(
     name = "artifact_conflict_finder",
     srcs = ["ArtifactConflictFinder.java"],
     deps = [
@@ -3929,6 +3939,7 @@ java_library(
         ":action_template_expansion_function",
         ":action_template_expansion_value",
         ":analysis_cache_clear_event",
+        ":analysis_cache_discarded_event",
         ":analysis_progress_receiver",
         ":artifact_conflict_finder",
         ":artifact_function",

@@ -38,6 +38,7 @@ import com.google.devtools.build.lib.analysis.test.TestConfiguration.TestOptions
 import com.google.devtools.build.lib.bazel.repository.downloader.DelegatingDownloader;
 import com.google.devtools.build.lib.bazel.repository.downloader.HttpDownloader;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.ServerStart;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -675,6 +676,41 @@ public class CommandEnvironment {
 
   public Duration getWaitTime() {
     return waitTime;
+  }
+
+  /**
+   * Returns why the client started a new server for this command, or null if the command runs on a
+   * server that was already running or in batch mode.
+   */
+  @Nullable
+  public ServerStart getServerStart() {
+    if (runtime
+        .getStartupOptionsProvider()
+        .getOptions(BlazeServerStartupOptions.class)
+        .getBatch()) {
+      // The client may still pass a reason if it had to stop a running server.
+      return null;
+    }
+    CommonCommandOptions commandOptions = options.getOptions(CommonCommandOptions.class);
+    ServerStart.Reason reason;
+    switch (commandOptions.getRestartReason()) {
+      case "no_restart" -> {
+        return null;
+      }
+      case "no_daemon" -> reason = ServerStart.Reason.NO_DAEMON;
+      case "new_version" -> reason = ServerStart.Reason.NEW_VERSION;
+      case "new_options" -> reason = ServerStart.Reason.NEW_OPTIONS;
+      case "pid_file_but_no_server" -> reason = ServerStart.Reason.PID_FILE_BUT_NO_SERVER;
+      case "server_vanished" -> reason = ServerStart.Reason.SERVER_VANISHED;
+      case "server_unresponsive" -> reason = ServerStart.Reason.SERVER_UNRESPONSIVE;
+      case "workspace_directory_changed" ->
+          reason = ServerStart.Reason.WORKSPACE_DIRECTORY_CHANGED;
+      default -> reason = ServerStart.Reason.UNKNOWN;
+    }
+    return ServerStart.newBuilder()
+        .setReason(reason)
+        .addAllChangedStartupOptions(commandOptions.getChangedStartupOptions())
+        .build();
   }
 
   List<OutErr> getOutputListeners() {

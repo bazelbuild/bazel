@@ -32,7 +32,8 @@ void DetermineArchiveContents(const std::string &archive_path,
                               std::string *install_md5);
 
 // The reason for a blaze server restart.
-// Keep in sync with logging.proto.
+// Keep in sync with logging.proto and with ServerStart.Reason in
+// build_event_stream.proto.
 enum RestartReason {
   NO_RESTART = 0,
   NO_DAEMON,
@@ -40,7 +41,8 @@ enum RestartReason {
   NEW_OPTIONS,
   PID_FILE_BUT_NO_SERVER,
   SERVER_VANISHED,
-  SERVER_UNRESPONSIVE
+  SERVER_UNRESPONSIVE,
+  WORKSPACE_DIRECTORY_CHANGED
 };
 
 // Encapsulates miscellaneous information reported to the server for logging and
@@ -68,6 +70,11 @@ struct LoggingInfo {
 
   // The reason the server was restarted.
   RestartReason restart_reason;
+
+  // The names of the startup options that differ from those of the server that
+  // was killed, if restart_reason is NEW_OPTIONS. Never holds option values,
+  // since these may contain secrets.
+  std::vector<std::string> changed_startup_options;
 };
 
 // Extracts the archive and ensures success via calls to ExtractArchiveOrDie and

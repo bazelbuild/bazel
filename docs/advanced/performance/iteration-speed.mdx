@@ -67,7 +67,11 @@ Bazel servers, and indeed among developers.
 ## Avoid discarding the analysis cache {#avoid-discarding-cache}
 
 Bazel will print a warning if either the analysis cache was discarded or the
-server was restarted. Either of these should be avoided during iterative use:
+server was restarted. The [Build Event Protocol](/remote/bep) reports both, with
+the names of the options that changed, in
+[`BuildMetrics`](/remote/bep-glossary#buildmetrics) and
+[`BuildStarted`](/remote/bep-glossary#buildstarted). Either of these should be
+avoided during iterative use:
 
 *   Be mindful of changing `bazel` flags in the middle of an iterative
     workflow. For example, mixing a `bazel build -c opt` with a `bazel cquery`

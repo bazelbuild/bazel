@@ -32,6 +32,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Bui
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.BuildGraphMetrics;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.BuildGraphMetrics.AspectCount;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.BuildGraphMetrics.RuleClassCount;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.AnalysisCacheDiscard;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.CumulativeMetrics;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.Distribution;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildMetrics.RemoteAnalysisCacheStatistics;
@@ -951,6 +952,79 @@ public class MetricsCollectorTest extends BuildIntegrationTestCase {
     String secondInstanceId = getRuntime().getInstanceId().toString();
     assertThat(secondInstanceId).isNotEqualTo(firstInstanceId);
     assertThat(reportedInstanceId()).isEqualTo(secondInstanceId);
+  }
+
+  @Test
+  public void analysisCacheDiscard_optionsChanged_reportsAllNamesWithoutValues() throws Exception {
+    // The names must be complete even if the warning for the user is limited.
+    addOptions("--max_config_changes_to_show=0", "--define=token=s3cr3t-old", "--copt=-O1");
+    buildTarget("//foo:foo");
+    assertThat(buildMetricsEventListener.event.getBuildMetrics().hasAnalysisCacheDiscard())
+        .isFalse();
+
+    addOptions("--define=token=s3cr3t-new", "--copt=-O2", "--action_env=TOKEN=s3cr3t-env");
+    buildTarget("//foo:foo");
+    BuildMetrics buildMetrics = buildMetricsEventListener.event.getBuildMetrics();
+    assertThat(buildMetrics.getAnalysisCacheDiscard())
+        .isEqualTo(
+            AnalysisCacheDiscard.newBuilder()
+                .setReason(AnalysisCacheDiscard.Reason.OPTIONS_CHANGED)
+                .addChangedOptions("action_env")
+                .addChangedOptions("copt")
+                .addChangedOptions("define")
+                .build());
+    assertThat(buildMetrics.toString()).doesNotContain("s3cr3t");
+
+    buildTarget("//foo:foo");
+    assertThat(buildMetricsEventListener.event.getBuildMetrics().hasAnalysisCacheDiscard())
+        .isFalse();
+  }
+
+  @Test
+  public void analysisCacheDiscard_starlarkOptionChanged_reportsLabel() throws Exception {
+    write(
+        "flag/defs.bzl",
+        """
+        string_flag = rule(
+            implementation = lambda ctx: [],
+            build_setting = config.string(flag = True),
+        )
+        """);
+    write(
+        "flag/BUILD",
+        """
+        load(":defs.bzl", "string_flag")
+
+        string_flag(
+            name = "token",
+            build_setting_default = "",
+        )
+        """);
+    buildTarget("//foo:foo");
+    runtimeWrapper.addStarlarkOption("//flag:token", "s3cr3t");
+    buildTarget("//foo:foo");
+    BuildMetrics buildMetrics = buildMetricsEventListener.event.getBuildMetrics();
+    assertThat(buildMetrics.getAnalysisCacheDiscard())
+        .isEqualTo(
+            AnalysisCacheDiscard.newBuilder()
+                .setReason(AnalysisCacheDiscard.Reason.OPTIONS_CHANGED)
+                .addChangedOptions("//flag:token")
+                .build());
+    assertThat(buildMetrics.toString()).doesNotContain("s3cr3t");
+  }
+
+  @Test
+  public void analysisCacheDiscard_discardedByPreviousBuild() throws Exception {
+    addOptions("--discard_analysis_cache");
+    buildTarget("//foo:foo");
+    assertThat(buildMetricsEventListener.event.getBuildMetrics().hasAnalysisCacheDiscard())
+        .isFalse();
+    buildTarget("//foo:foo");
+    assertThat(buildMetricsEventListener.event.getBuildMetrics().getAnalysisCacheDiscard())
+        .isEqualTo(
+            AnalysisCacheDiscard.newBuilder()
+                .setReason(AnalysisCacheDiscard.Reason.DISCARDED_BY_PREVIOUS_BUILD)
+                .build());
   }
 
   private String reportedInstanceId() {

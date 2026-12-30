@@ -67,6 +67,10 @@ collection during the command's execution. Users may set the
 `--memory_profile=/dev/null` option which forces the garbage
 collector to run at the end of the command to populate `memory_metrics`.
 
+If the command [discarded the analysis cache](/advanced/performance/iteration-speed#avoid-discarding-cache),
+`analysis_cache_discard` contains the reason and the names of the build options
+that changed. It does not contain their values, since these may be secrets.
+
 ```json
 {
   "id": {
@@ -96,6 +100,26 @@ collector to run at the end of the command to populate `memory_metrics`.
 
 The first event in a BEP stream, `BuildStarted` includes metadata describing the
 command before any meaningful work begins.
+
+If a new Bazel server had to be started for the command, `server_start` contains
+the reason. If a running server was replaced because startup options changed, it
+also contains the names of these options, but not their values, since these may
+be secrets:
+
+```json
+{
+  "id": {
+    "started": {}
+  },
+  "started": {
+    "command": "build",
+    "serverStart": {
+      "reason": "NEW_OPTIONS",
+      "changedStartupOptions": ["host_jvm_args"]
+    }
+  }
+}
+```
 
 ## BuildToolLogs {#buildtoollogs}
 

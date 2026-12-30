@@ -135,7 +135,8 @@ public final class ModCommand implements BlazeCommand {
                 env.getCommandStartTime(),
                 /* separateFinishedEvent= */ true,
                 /* showProgress= */ true,
-                /* id= */ null));
+                /* id= */ null,
+                env.getServerStart()));
     BlazeCommandResult result = execInternal(env, options);
     env.getEventBus()
         .post(

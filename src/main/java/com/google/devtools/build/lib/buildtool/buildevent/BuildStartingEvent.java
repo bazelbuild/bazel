@@ -25,6 +25,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.JavaVersionInfo;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.ServerStart;
 import com.google.devtools.build.lib.buildeventstream.GenericBuildEvent;
 import com.google.devtools.build.lib.buildeventstream.ProgressEvent;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
@@ -64,21 +65,29 @@ public abstract class BuildStartingEvent implements BuildEvent {
 
   abstract String pwd();
 
+  @Nullable
+  abstract ServerStart serverStart();
+
   /**
    * Construct the BuildStartingEvent
    *
    * @param directories the server directories
    * @param outputService the output service
    * @param request the build request
+   * @param serverStart why a server was started for this command, or null if it was running already
    */
   public static BuildStartingEvent create(
-      BlazeDirectories directories, OutputService outputService, BuildRequest request) {
+      BlazeDirectories directories,
+      OutputService outputService,
+      BuildRequest request,
+      @Nullable ServerStart serverStart) {
     return create(
         getOutputFileSystemName(directories, outputService),
         outputService != null && outputService.actionFileSystemType().inMemoryFileSystem(),
         request,
         directories.getWorkspace() != null ? directories.getWorkspace().toString() : null,
-        directories.getWorkingDirectory().toString());
+        directories.getWorkingDirectory().toString(),
+        serverStart);
   }
 
   @VisibleForTesting
@@ -87,9 +96,10 @@ public abstract class BuildStartingEvent implements BuildEvent {
       boolean usesInMemoryFileSystem,
       BuildRequest request,
       @Nullable String workspace,
-      String pwd) {
+      String pwd,
+      @Nullable ServerStart serverStart) {
     return new AutoValue_BuildStartingEvent(
-        outputFileSystem, usesInMemoryFileSystem, request, workspace, pwd);
+        outputFileSystem, usesInMemoryFileSystem, request, workspace, pwd, serverStart);
   }
 
   @Override
@@ -136,6 +146,9 @@ public abstract class BuildStartingEvent implements BuildEvent {
             .setJavaVersionInfo(javaVersionInfo);
     if (workspace() != null) {
       started.setWorkspaceDirectory(workspace());
+    }
+    if (serverStart() != null) {
+      started.setServerStart(serverStart());
     }
     return GenericBuildEvent.protoChaining(this).setStarted(started.build()).build();
   }

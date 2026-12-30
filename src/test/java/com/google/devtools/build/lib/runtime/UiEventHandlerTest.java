@@ -128,7 +128,8 @@ public class UiEventHandlerTest {
             /* usesInMemoryFileSystem= */ false,
             mock(BuildRequest.class),
             /* workspace= */ null,
-            "/pwd"));
+            "/pwd",
+            /* serverStart= */ null));
   }
 
   /** Test cases that exercise both stdout and stderr. */

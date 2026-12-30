@@ -786,6 +786,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
         "//third_party/java/protobuf/util:time",
     ],
 )

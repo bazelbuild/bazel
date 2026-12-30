@@ -94,7 +94,8 @@ public final class FetchCommand implements BlazeCommand {
                 env.getCommandStartTime(),
                 /* separateFinishedEvent= */ true,
                 /* showProgress= */ true,
-                env.getCommandId().toString()));
+                env.getCommandId().toString(),
+                env.getServerStart()));
 
     FetchOptions fetchOptions = options.getOptions(FetchOptions.class);
     if (fetchOptions.getForce()) {

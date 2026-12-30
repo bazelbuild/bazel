@@ -20,9 +20,11 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventContext;
 import com.google.devtools.build.lib.buildeventstream.BuildEventIdUtil;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.ServerStart;
 import com.google.devtools.build.lib.buildeventstream.GenericBuildEvent;
 import com.google.devtools.build.lib.buildeventstream.ProgressEvent;
 import com.google.protobuf.util.Timestamps;
+import javax.annotation.Nullable;
 
 /** This event raised to indicate that no build will be happening for the given command. */
 public final class NoBuildEvent implements BuildEvent {
@@ -31,22 +33,25 @@ public final class NoBuildEvent implements BuildEvent {
   private final Long startTimeMillis;
   private final boolean separateFinishedEvent;
   private final boolean showProgress;
+  @Nullable private final ServerStart serverStart;
 
   public NoBuildEvent(
       String command,
       Long startTimeMillis,
       boolean separateFinishedEvent,
       boolean showProgress,
-      String id) {
+      String id,
+      @Nullable ServerStart serverStart) {
     this.command = command;
     this.startTimeMillis = startTimeMillis;
     this.separateFinishedEvent = separateFinishedEvent;
     this.showProgress = showProgress;
     this.id = id;
+    this.serverStart = serverStart;
   }
 
   public NoBuildEvent(String command, Long startTimeMillis, boolean separateFinishedEvent) {
-    this(command, startTimeMillis, separateFinishedEvent, false, null);
+    this(command, startTimeMillis, separateFinishedEvent, false, null, null);
   }
 
   public NoBuildEvent() {
@@ -85,6 +90,9 @@ public final class NoBuildEvent implements BuildEvent {
       started.setUuid(id);
     }
     started.setServerPid(ProcessHandle.current().pid());
+    if (serverStart != null) {
+      started.setServerStart(serverStart);
+    }
     return GenericBuildEvent.protoChaining(this).setStarted(started.build()).build();
   }
 
