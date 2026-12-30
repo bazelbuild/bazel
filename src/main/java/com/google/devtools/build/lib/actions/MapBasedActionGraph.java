@@ -14,18 +14,18 @@
 
 package com.google.devtools.build.lib.actions;
 
-import com.google.devtools.build.lib.actions.Artifact.OwnerlessArtifactWrapper;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
 
-/** An action graph that resolves generating actions by looking them up in a map. */
+/** Tracks the actions claiming output paths under one execution root. */
 @ThreadSafe
 public final class MapBasedActionGraph implements MutableActionGraph {
 
   private final ActionKeyContext actionKeyContext;
-  private final ConcurrentMap<OwnerlessArtifactWrapper, ActionAnalysisMetadata> generatingActionMap;
+  private final ConcurrentMap<PathFragment, ActionAnalysisMetadata> generatingActionMap;
 
   public MapBasedActionGraph(ActionKeyContext actionKeyContext) {
     this(actionKeyContext, /*sizeHint=*/ 16);
@@ -39,7 +39,7 @@ public final class MapBasedActionGraph implements MutableActionGraph {
   @Override
   @Nullable
   public ActionAnalysisMetadata getGeneratingAction(Artifact artifact) {
-    return generatingActionMap.get(new OwnerlessArtifactWrapper(artifact));
+    return artifact.isSourceArtifact() ? null : generatingActionMap.get(artifact.getExecPath());
   }
 
   @Override
@@ -47,7 +47,7 @@ public final class MapBasedActionGraph implements MutableActionGraph {
       throws ActionConflictException, InterruptedException {
     for (Artifact artifact : action.getOutputs()) {
       ActionAnalysisMetadata previousAction =
-          generatingActionMap.putIfAbsent(new OwnerlessArtifactWrapper(artifact), action);
+          generatingActionMap.putIfAbsent(artifact.getExecPath(), action);
       if (previousAction != null && previousAction != action) {
         if (Actions.canBeSharedLogForPotentialFalsePositives(
             actionKeyContext, action, previousAction)) {

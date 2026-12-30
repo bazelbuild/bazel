@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.concurrent.ErrorClassifier;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -44,6 +45,31 @@ public final class MapBasedActionGraphTest {
 
   private final FileSystem fileSystem = new InMemoryFileSystem(DigestHashFunction.SHA256);
   private final ActionKeyContext actionKeyContext = new ActionKeyContext();
+
+  @Test
+  public void differentRootsClaimSameOutputPath() throws Exception {
+    var graph = new MapBasedActionGraph(actionKeyContext);
+    var execRoot = fileSystem.getPath("/execroot");
+    var out = ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "out");
+    var bin = ArtifactRoot.asDerivedRoot(execRoot, RootType.OUTPUT, "out", "bin");
+    var first = new ActionsTestUtil.NullAction(ActionsTestUtil.createArtifact(out, "bin/file"));
+    var second = new ActionsTestUtil.NullAction(ActionsTestUtil.createArtifact(bin, "file"));
+
+    graph.registerAction(first);
+
+    assertThrows(ActionConflictException.class, () -> graph.registerAction(second));
+  }
+
+  @Test
+  public void sourceWithSameExecPathHasNoGeneratingAction() throws Exception {
+    var graph = new MapBasedActionGraph(actionKeyContext);
+    var out = ArtifactRoot.asDerivedRoot(fileSystem.getPath("/execroot"), RootType.OUTPUT, "out");
+    var src = ArtifactRoot.asSourceRoot(Root.fromPath(fileSystem.getPath("/src")));
+
+    graph.registerAction(new ActionsTestUtil.NullAction(ActionsTestUtil.createArtifact(out, "f")));
+
+    assertThat(graph.getGeneratingAction(ActionsTestUtil.createArtifact(src, "out/f"))).isNull();
+  }
 
   @Test
   public void testSmoke() throws Exception {
