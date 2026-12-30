@@ -587,4 +587,62 @@ EOF
   expect_log "processes: [0-9]* disk cache hit, [0-9]* internal\.$"
 }
 
+function set_up_no_coverage_tag() {
+  add_rules_shell "MODULE.bazel"
+  cat <<'EOF' > BUILD
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+sh_test(
+    name = "tagged",
+    srcs = ["tagged.sh"],
+    tags = ["no-coverage"],
+)
+
+sh_test(
+    name = "untagged",
+    srcs = ["untagged.sh"],
+)
+EOF
+  cat <<'EOF' > tagged.sh
+#!/usr/bin/env bash
+[[ -z "${COVERAGE_DIR+x}${COVERAGE_MANIFEST+x}${COVERAGE_OUTPUT_FILE+x}" ]]
+EOF
+  cat <<'EOF' > untagged.sh
+#!/usr/bin/env bash
+[[ -n "$COVERAGE_DIR" && -n "$COVERAGE_MANIFEST" && -n "$COVERAGE_OUTPUT_FILE" ]]
+EOF
+  chmod +x tagged.sh untagged.sh
+}
+
+function test_no_coverage_tag_runs_test_without_coverage() {
+  set_up_no_coverage_tag
+
+  bazel test --collect_code_coverage --test_output=errors \
+    //:tagged //:untagged &> $TEST_log || fail "Tests failed"
+  expect_log "//:tagged .*PASSED"
+  expect_log "//:untagged .*PASSED"
+  [[ -e bazel-testlogs/untagged/coverage.dat ]] \
+    || fail "No coverage of the untagged test"
+  [[ ! -e bazel-testlogs/tagged/coverage.dat ]] \
+    || fail "Coverage of the tagged test"
+}
+
+function test_no_coverage_tag_shares_result_with_run_without_coverage() {
+  set_up_no_coverage_tag
+
+  bazel test --collect_code_coverage --test_output=errors \
+    //:tagged //:untagged &> $TEST_log || fail "Tests with coverage failed"
+  bazel test //:tagged &> $TEST_log || fail "Test without coverage failed"
+  expect_log "//:tagged .*(cached) PASSED"
+}
+
+function test_no_coverage_tag_on_all_tests() {
+  set_up_no_coverage_tag
+
+  bazel coverage --test_output=errors //:tagged &> $TEST_log \
+    || fail "Coverage failed"
+  expect_log "//:tagged .*PASSED"
+  expect_log "WARNING: Cannot generate coverage report"
+}
+
 run_suite "test tests"

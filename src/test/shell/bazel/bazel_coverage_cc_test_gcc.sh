@@ -1118,4 +1118,35 @@ end_of_record'
   assert_not_contains "SF:external/+local_repository+other_repo/a.cc" "$coverage_file_path"
 }
 
+function test_no_coverage_tag() {
+  if is_gcov_missing_or_wrong_version; then
+    echo "Skipping test." && return
+  fi
+  setup_a_cc_lib_and_t_cc_test
+  cat << EOF >> BUILD
+
+cc_test(
+    name = "tagged",
+    srcs = ["t.cc"],
+    tags = ["no-coverage"],
+    deps = [":a"],
+)
+EOF
+
+  bazel test --collect_code_coverage --test_output=all //:t //:tagged \
+    &>"$TEST_log" || fail "Tests failed"
+  expect_log "//:t .*PASSED"
+  expect_log "//:tagged .*PASSED"
+  assert_contains "SF:a\.cc" bazel-testlogs/t/coverage.dat
+  [[ ! -e bazel-testlogs/tagged/coverage.dat ]] \
+    || fail "Coverage of the tagged test"
+
+  # The library is instrumented, but only the tagged test covers it.
+  bazel coverage --combined_report=lcov //:tagged &>"$TEST_log" \
+    || fail "Coverage for //:tagged failed"
+  assert_contains "SF:a\.cc" bazel-out/_coverage/_coverage_report.dat
+  assert_not_contains "^DA:[0-9]*,[1-9]" \
+    bazel-out/_coverage/_coverage_report.dat
+}
+
 run_suite "test tests"
