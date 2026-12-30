@@ -13,6 +13,10 @@
 // limitations under the License.
 #include "src/main/cpp/archive_utils.h"
 
+#if defined(__linux__) && defined(__x86_64__)
+#include <utime.h>
+#endif
+
 #include <chrono>  // NOLINT
 #include <cstddef>
 #include <cstdint>
@@ -283,6 +287,11 @@ void BlessFiles(const blaze_util::Path &embedded_binaries) {
   // Walks the temporary directory recursively and collects full file paths.
   blaze_util::GetAllFilesUnder(embedded_binaries, &extracted_files);
 
+#if defined(__linux__) && defined(__x86_64__)
+  const bool has_aot_cache =
+      blaze_util::PathExists(embedded_binaries.GetRelative("bazel-8.aot"));
+  const auto server_jar = embedded_binaries.GetRelative("A-server.jar");
+#endif
   set<blaze_util::Path> synced_directories;
   for (const auto &file : extracted_files) {
     // Set the time to a distantly futuristic value so we can observe tampering.
@@ -299,6 +308,19 @@ void BlessFiles(const blaze_util::Path &embedded_binaries) {
           << "': " << err;
     }
 
+#if defined(__linux__) && defined(__x86_64__)
+    if (has_aot_cache && file == server_jar) {
+      // HotSpot validates this JAR's training mtime when loading the cache.
+      // A-server.jar is private to the launcher and is never an action input.
+      constexpr time_t kAotJarMtime = 4102444800;  // 2100-01-01 UTC.
+      const utimbuf times = {kAotJarMtime, kAotJarMtime};
+      if (utime(file.AsNativePath().c_str(), &times) != 0) {
+        BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
+            << "Could not set the training mtime on " << file.AsPrintablePath()
+            << ": " << blaze_util::GetLastErrorString();
+      }
+    }
+#endif
     blaze_util::SyncFile(file);
 
     blaze_util::Path directory = file.GetParent();

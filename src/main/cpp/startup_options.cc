@@ -36,6 +36,7 @@
 #include "src/main/cpp/util/path_platform.h"
 #include "src/main/cpp/util/strings.h"
 #include "absl/strings/ascii.h"
+#include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_format.h"
 #include "absl/time/time.h"
@@ -658,6 +659,36 @@ void StartupOptions::AddJVMArgumentSuffix(
   }
 }
 
+#if defined(__linux__) && defined(__x86_64__)
+static void AddReleaseAotCache(const blaze_util::Path& install_base,
+                               const vector<string>& options,
+                               vector<string>* result) {
+  string alignment = "8";
+  for (const auto& arg : options) {
+    if (absl::StartsWith(arg, "-XX:AOT") || absl::StartsWith(arg, "-Xshare:") ||
+        absl::StartsWith(arg, "-XX:SharedArchiveFile=") ||
+        absl::StartsWith(arg, "-XX:ArchiveClassesAtExit=") ||
+        absl::StartsWith(arg, "-agentlib:") ||
+        absl::StartsWith(arg, "-agentpath:") ||
+        absl::StartsWith(arg, "-javaagent:") ||
+        absl::StartsWith(arg, "-Xrun") || absl::StartsWith(arg, "@") ||
+        arg == "-XX:-UseCompactObjectHeaders") {
+      return;
+    }
+    constexpr char kAlignment[] = "-XX:ObjectAlignmentInBytes=";
+    if (absl::StartsWith(arg, kAlignment)) {
+      alignment = arg.substr(sizeof(kAlignment) - 1);
+    }
+  }
+  if (alignment == "8" || alignment == "16") {
+    const auto cache = install_base.GetRelative("bazel-" + alignment + ".aot");
+    if (blaze_util::PathExists(cache)) {
+      result->push_back("-XX:AOTCache=" + cache.AsJvmArgument());
+    }
+  }
+}
+#endif
+
 blaze_exit_code::ExitCode StartupOptions::AddJVMArguments(
     const blaze_util::Path& server_javabase, std::vector<string>* result,
     const vector<string>& user_options, string* error) const {
@@ -700,6 +731,13 @@ blaze_exit_code::ExitCode StartupOptions::AddJVMArguments(
     // must also be passed to the JVM.
     result->push_back("-XX:-UseCompactObjectHeaders");
   }
+
+#if defined(__linux__) && defined(__x86_64__)
+  if (!host_jvm_debug && extra_classpath.empty() && use_compact_headers &&
+      GetServerJavabaseAndType().second == JavabaseType::EMBEDDED) {
+    AddReleaseAotCache(install_base, user_options, result);
+  }
+#endif
 
   return AddJVMMemoryArguments(server_javabase, result, user_options, error);
 }
