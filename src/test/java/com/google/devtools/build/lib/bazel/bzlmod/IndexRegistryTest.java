@@ -220,6 +220,7 @@ public class IndexRegistryTest extends FoundationTestCase {
         {
             "url": "https://example.com/archive.jar?with=query",
             "integrity": "sha256-bleh",
+            "overlay_dir": "build/bazel",
             "overlay": {
                 "BUILD.bazel": "sha256-bleh-overlay"
             }
@@ -307,6 +308,7 @@ public class IndexRegistryTest extends FoundationTestCase {
                         "https://example.com/archive.jar?with=query"))
                 .setIntegrity("sha256-bleh")
                 .setStripPrefix("")
+                .setOverlayDir("build/bazel")
                 .setRemotePatches(ImmutableMap.of())
                 .setOverlay(
                     ImmutableMap.of(
@@ -487,6 +489,7 @@ public class IndexRegistryTest extends FoundationTestCase {
                 "foo.patch": "sha256-totallyarealhash"
             },
             "patch_strip": 1,
+            "overlay_dir": "build/bazel",
             "add_prefix": "addedSubfolder"
         }
         """);
@@ -514,6 +517,7 @@ public class IndexRegistryTest extends FoundationTestCase {
                 .setCommit("4b6e647590213f253f2789ad9026df1d00f38c5d")
                 .setInitSubmodules(false)
                 .setVerbose(false)
+                .setOverlayDir("build/bazel")
                 .setAddPrefix("addedSubfolder")
                 .setRemoteModuleFile(
                     new ArchiveRepoSpecBuilder.RemoteFile(
