@@ -55,7 +55,9 @@ final class RepositoryFetcher {
       throws RepositoryMappingResolutionException,
           InterruptedException,
           RepositoryFetcherException {
-    return new RepositoryFetcher(env, threadsOption).fetchRepos(repos);
+    var fetchedRepos = new RepositoryFetcher(env, threadsOption).fetchRepos(repos);
+    env.getEventBus().post(new RequestedReposEvent(fetchedRepos.keySet()));
+    return fetchedRepos;
   }
 
   private ImmutableMap<RepositoryName, RepositoryDirectoryValue> fetchRepos(List<String> repos)
