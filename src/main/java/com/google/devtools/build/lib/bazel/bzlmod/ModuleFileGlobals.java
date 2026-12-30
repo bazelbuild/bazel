@@ -128,17 +128,18 @@ public class ModuleFileGlobals {
         @Param(
             name = "bazel_compatibility",
             doc =
-                "A list of bazel versions that allows users to declare which Bazel versions"
-                    + " are compatible with this module. It does NOT affect dependency resolution,"
-                    + " but bzlmod will use this information to check if your current Bazel version"
-                    + " is compatible. The format of this value is a string of some constraint"
-                    + " values separated by comma. Three constraints are supported: <=X.X.X: The"
-                    + " Bazel version must be equal or older than X.X.X. Used when there is a known"
-                    + " incompatible change in a newer version. >=X.X.X: The Bazel version must be"
-                    + " equal or newer than X.X.X.Used when you depend on some features that are"
-                    + " only available since X.X.X. -X.X.X: The Bazel version X.X.X is not"
-                    + " compatible. Used when there is a bug in X.X.X that breaks you, but fixed in"
-                    + " later versions.",
+                """
+                A list of version constraints for Bazel. The current Bazel version must satisfy
+                all constraints to be compatible with this module. These constraints do not affect
+                dependency resolution.
+                <p>Write each constraint as a separate string. Use a three-part version number
+                (<code>X.Y.Z</code>) prefixed with <code>&gt;</code> or <code>&gt;=</code> for a
+                lower bound, or <code>&lt;</code> or <code>&lt;=</code> for an upper bound.
+                Use <code>-X.Y.Z</code> to exclude a single version.
+                <p>For example,
+                <code>bazel_compatibility = ["&gt;=8.0.0", "&lt;10.0.0", "-9.0.1"]</code>
+                allows Bazel versions from 8.0.0 up to but not including 10.0.0, except 9.0.1.
+                """,
             named = true,
             positional = false,
             allowedTypes = {@ParamType(type = Iterable.class, generic1 = String.class)},
