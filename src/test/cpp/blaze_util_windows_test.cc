@@ -270,6 +270,28 @@ TEST_F(FindBashInPathTest, KeepsWindowsAppsBashWhenLocalAppDataIsEmpty) {
   EXPECT_NE(FindBashInPath(windows_apps, windir_, ""), "");
 }
 
+TEST_F(FindBashInPathTest, DetectedBashIsTheSameForNestedClient) {
+  WriteBash(git_);
+  const string old_path = GetEnv("PATH");
+  const string old_bazel_sh = GetEnv("BAZEL_SH");
+  SetEnv("PATH", git_);
+  UnsetEnv("BAZEL_SH");
+
+  // The first call detects Bash and exports BAZEL_SH. The second one reads it,
+  // like a client that the first one started.
+  const string detected = DetectBashAndExportBazelSh();
+  const string inherited = DetectBashAndExportBazelSh();
+
+  SetEnv("PATH", old_path);
+  if (old_bazel_sh.empty()) {
+    UnsetEnv("BAZEL_SH");
+  } else {
+    SetEnv("BAZEL_SH", old_bazel_sh);
+  }
+  EXPECT_NE(detected, "");
+  EXPECT_EQ(detected, inherited);
+}
+
 class WindowsDumperTest : public ::testing::Test {
  protected:
   void SetUp() override {

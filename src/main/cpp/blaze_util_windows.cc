@@ -1638,6 +1638,9 @@ string DetectBashAndExportBazelSh() {
                     << " msec, found " << bash.c_str();
     // Set process environment variable.
     blaze::SetEnv("BAZEL_SH", bash);
+    // Return what a nested Bazel client reads from the variable. The path is in
+    // the server's JVM flags, so another spelling would restart the server.
+    bash = blaze::GetPathEnv("BAZEL_SH");
   }
 
   return bash;
