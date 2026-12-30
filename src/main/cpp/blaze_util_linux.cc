@@ -40,6 +40,7 @@
 #include "src/main/cpp/util/path.h"
 #include "src/main/cpp/util/port.h"
 #include "absl/strings/match.h"
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
@@ -166,8 +167,8 @@ string GetSystemJavabase() {
   return blaze_util::Dirname(blaze_util::Dirname(java_dir));
 }
 
-bool ParseProcStat(absl::string_view statline, string* start_time,
-                   char* state) {
+bool ParseProcStat(absl::string_view statline, string* start_time, char* state,
+                   int* num_threads) {
   size_t last_parenthesis = statline.rfind(')');
   if (last_parenthesis == absl::string_view::npos) {
     return false;
@@ -177,8 +178,9 @@ bool ParseProcStat(absl::string_view statline, string* start_time,
   absl::string_view remainder = statline.substr(last_parenthesis + 1);
   vector<absl::string_view> stat_entries =
       absl::StrSplit(remainder, ' ', absl::SkipEmpty());
-  // In /proc/[pid]/stat, field 22 (starttime) is at index 19 of remainder after
-  // stripping pid and comm.
+  // In /proc/[pid]/stat, fields 20 (num_threads) and 22 (starttime) are at
+  // indices 17 and 19 of remainder after stripping pid and comm.
+  constexpr int kNumThreadsIndexInRemainder = 17;
   constexpr int kStartTimeIndexInRemainder = 19;
   if (stat_entries.size() <= kStartTimeIndexInRemainder) {
     return false;
@@ -191,6 +193,12 @@ bool ParseProcStat(absl::string_view statline, string* start_time,
     *state = stat_entries[0][0];
   }
 
+  if (num_threads != nullptr &&
+      !absl::SimpleAtoi(stat_entries[kNumThreadsIndexInRemainder],
+                        num_threads)) {
+    return false;
+  }
+
   // Start time since startup in jiffies.
   *start_time = string(stat_entries[kStartTimeIndexInRemainder]);
   return true;
@@ -198,7 +206,7 @@ bool ParseProcStat(absl::string_view statline, string* start_time,
 
 // Called from a signal handler!
 static bool GetStartTime(const string& pid, string* start_time,
-                         char* state = nullptr) {
+                         char* state = nullptr, int* num_threads = nullptr) {
   string statfile = "/proc/" + pid + "/stat";
   string statline;
 
@@ -206,7 +214,7 @@ static bool GetStartTime(const string& pid, string* start_time,
     return false;
   }
 
-  if (!ParseProcStat(statline, start_time, state)) {
+  if (!ParseProcStat(statline, start_time, state, num_threads)) {
     BAZEL_DIE(blaze_exit_code::LOCAL_ENVIRONMENTAL_ERROR)
         << "Format of stat file at " << statfile << " is unknown";
   }
@@ -231,6 +239,19 @@ std::string ParseProcStatDiagnosis(absl::string_view statline, int pid) {
   absl::string_view ppid = stat_entries[1];
 
   if (state == "Z") {
+    string start_time;
+    int num_threads = 0;
+    if (ParseProcStat(statline, &start_time, /*state=*/nullptr, &num_threads) &&
+        num_threads > 1) {
+      return absl::StrCat(
+          "Process ", pid,
+          " is still terminating: its main thread has exited (state 'Z'), but "
+          "other threads have not (",
+          num_threads - 1,
+          " left). This is typically caused by a hanging filesystem or I/O "
+          "call (such as FUSE or network mount), which prevents SIGKILL from "
+          "taking effect.");
+    }
     return absl::StrCat(
         "Process ", pid,
         " is a zombie process (state 'Z'). It has already terminated, but "
@@ -289,15 +310,20 @@ void WriteSystemSpecificProcessIdentifier(const blaze_util::Path &server_dir,
 bool VerifyServerProcess(int pid, const blaze_util::Path &output_base) {
   string start_time;
   char state = '\0';
-  if (!GetStartTime(absl::StrCat(pid), &start_time, &state)) {
+  int num_threads = 0;
+  if (!GetStartTime(absl::StrCat(pid), &start_time, &state, &num_threads)) {
     // Cannot read PID file from /proc . Process died meantime, all is good. No
     // stale server is present.
     return false;
   }
 
-  // If the process is a Zombie ('Z') or Dead ('X'/'x'), it has already
-  // terminated and is no longer running.
-  if (state == 'Z' || state == 'X' || state == 'x') {
+  // A process that is Dead ('X'/'x') or a Zombie ('Z') without other threads
+  // has terminated, even if its parent never reaps it. But the state is only
+  // that of the main thread: when a server exits or is killed, its main thread
+  // can become a zombie before the other threads are gone, and until then they
+  // keep the server's memory, files and sockets open. num_threads counts a
+  // zombie main thread.
+  if (state == 'X' || state == 'x' || (state == 'Z' && num_threads <= 1)) {
     return false;
   }
 
