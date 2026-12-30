@@ -140,6 +140,189 @@ function test_cc_test_llvm_coverage_doesnt_fail() {
       || fail "Coverage output file was not created."
 }
 
+function test_cc_test_native_combined_llvm_report() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "This test uses ELF build IDs. Skipping test."
+    return
+  fi
+  setup_llvm_coverage_tools_for_lcov || return 0
+  setup_a_cc_lib_and_t_cc_test
+
+  bazel coverage --combined_report=llvm --linkopt=-Wl,--build-id=sha1 \
+      --runs_per_test=2 --test_output=all //:t > "$TEST_log" 2>&1 \
+      || fail "Native combined coverage failed"
+  local report_dir="$(bazel info output_path)/_coverage"
+  [[ -s "$report_dir/_coverage_report.profdata" ]] || fail "Missing LLVM profile"
+  [[ -s "$report_dir/_coverage_report.json" ]] || fail "Missing LLVM coverage JSON"
+  [[ -s "$report_dir/_baseline_report.json" ]] || fail "Missing LLVM baseline JSON"
+  llvm-profdata show --function=_Z1ab --counts "$report_dir/_coverage_report.profdata" \
+      > "$TEST_log" 2>&1 || fail "Could not read native profile"
+  expect_log "Function count: 2"
+  grep -F '"regions"' "$report_dir/_coverage_report.json" || fail "Missing native regions"
+}
+
+function test_cc_test_native_combined_llvm_requires_build_ids() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "This test uses ELF build IDs. Skipping test."
+    return
+  fi
+  setup_llvm_coverage_tools_for_lcov || return 0
+  setup_a_cc_lib_and_t_cc_test
+
+  bazel coverage --combined_report=llvm --linkopt=-Wl,--build-id=none \
+      --test_output=errors //:t > "$TEST_log" 2>&1 \
+      && fail "Native coverage unexpectedly accepted a profile without Build IDs"
+  expect_log "profile requires Build IDs"
+}
+
+# These tests exercise the collector and report generator using profiles written
+# by the LLVM instrumentation runtime, independently of the test action graph.
+function test_native_llvm_rejects_multiple_raw_records() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "This test uses ELF build IDs. Skipping test."
+    return
+  fi
+  setup_llvm_coverage_tools_for_lcov || return 0
+  local helper="$(rlocation io_bazel/tools/test/llvm_coverage.sh)"
+  [[ -f "$helper" ]] || fail "Missing native LLVM coverage helper"
+
+  cat > shared.c <<'EOF'
+int shared_branch(int x) { return x > 0 ? 1 : 0; }
+EOF
+  cat > consumer.c <<'EOF'
+int shared_branch(int);
+int main(void) { return shared_branch(7) == 1 ? 0 : 1; }
+EOF
+  clang -fprofile-instr-generate -fcoverage-mapping -fPIC -shared \
+      -Wl,--build-id=none shared.c -o libcoverage.so || fail "Could not build library"
+  clang -fprofile-instr-generate -fcoverage-mapping -Wl,--build-id=sha1 \
+      consumer.c -L. -lcoverage -Wl,-rpath,"$PWD" -o consumer \
+      || fail "Could not build consumer"
+  mkdir raw
+  # Both modules write to the same file; the identified one hides the missing ID.
+  LLVM_PROFILE_FILE="$PWD/raw/%p.profraw" ./consumer || fail "Consumer failed"
+  local -a raw_profiles=(raw/*.profraw)
+  [[ ${#raw_profiles[@]} -eq 1 && -s "${raw_profiles[0]}" ]] \
+      || fail "Expected one raw profile containing both modules"
+  printf '%s\n' consumer libcoverage.so > consumer.runtime_objects_list.txt
+  printf '%s\n' consumer.runtime_objects_list.txt > consumer.manifest
+
+  if (source "$helper"; llvm_collect_native_coverage "$(which llvm-profdata)" \
+      "$(which llvm-cov)" consumer.manifest raw coverage.dat) > "$TEST_log" 2>&1; then
+    fail "Accepted a raw file containing multiple instrumentation profiles"
+  fi
+  expect_log "multiple raw profile records"
+  [[ ! -e coverage.dat ]] || fail "Published coverage for a rejected raw file"
+
+  # The initial mode also rejects concatenated records when both IDs are present.
+  clang -fprofile-instr-generate -fcoverage-mapping -fPIC -shared \
+      -Wl,--build-id=sha1 shared.c -o libcoverage.so || fail "Could not build identified library"
+  mkdir raw_identified
+  LLVM_PROFILE_FILE="$PWD/raw_identified/%p.profraw" ./consumer || fail "Consumer failed"
+  if (source "$helper"; llvm_collect_native_coverage "$(which llvm-profdata)" \
+      "$(which llvm-cov)" consumer.manifest raw_identified coverage.dat) > "$TEST_log" 2>&1; then
+    fail "Accepted multiple identified raw records"
+  fi
+  expect_log "multiple raw profile records"
+  [[ ! -e coverage.dat ]] || fail "Published coverage for multiple identified raw records"
+}
+
+function test_native_llvm_checks_raw_build_id_before_indexing() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "This test uses ELF build IDs. Skipping test."
+    return
+  fi
+  setup_llvm_coverage_tools_for_lcov || return 0
+  local helper="$(rlocation io_bazel/tools/test/llvm_coverage.sh)"
+  mkdir raw
+  for name in alpha beta; do
+    printf 'int main(void) { return 0; }\n' > "$name.c"
+    clang -fprofile-instr-generate -fcoverage-mapping -Wl,--build-id=sha1 \
+        "$name.c" -o "$name" || fail "Could not build $name"
+  done
+  LLVM_PROFILE_FILE="$PWD/raw/alpha.profraw" ./alpha || fail "alpha failed"
+  printf '%s\n' beta > beta.runtime_objects_list.txt
+  printf '%s\n' beta.runtime_objects_list.txt > beta.manifest
+
+  # Record merge attempts while delegating all operations to the real tool.
+  cat > llvm-profdata <<EOF
+#!/usr/bin/env bash
+if [[ "\$1" == merge ]]; then touch merge-attempted; fi
+exec "$(which llvm-profdata)" "\$@"
+EOF
+  chmod +x llvm-profdata
+  if (source "$helper"; llvm_collect_native_coverage "$PWD/llvm-profdata" \
+      "$(which llvm-cov)" beta.manifest raw coverage.dat) > "$TEST_log" 2>&1; then
+    fail "Accepted a raw profile for the wrong executable"
+  fi
+  expect_log "Missing binary ID"
+  [[ ! -e merge-attempted ]] || fail "Indexed a raw profile before checking its Build ID"
+  [[ ! -e coverage.dat ]] || fail "Published a mismatched profile"
+}
+
+function test_native_llvm_rejects_swapped_profile_manifests() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "This test uses ELF build IDs. Skipping test."
+    return
+  fi
+  setup_llvm_coverage_tools_for_lcov || return 0
+  local helper="$(rlocation io_bazel/tools/test/llvm_coverage.sh)"
+  [[ -f "$helper" ]] || fail "Missing native LLVM coverage helper"
+  local name
+  for name in alpha beta; do
+    printf 'int %s(void) { return 0; }\nint main(void) { return %s(); }\n' \
+        "$name" "$name" > "$name.c"
+    clang -fprofile-instr-generate -fcoverage-mapping -Wl,--build-id=sha1 \
+        "$name.c" -o "$name" || fail "Could not build $name"
+    LLVM_PROFILE_FILE="$PWD/$name.profraw" "./$name" || fail "$name failed"
+    llvm-profdata merge --failure-mode=any -o "$name.profdata" "$name.profraw" \
+        || fail "Could not index $name profile"
+    printf '%s\n' "$name" > "$name.runtime_objects_list.txt"
+    printf '%s\n' "$name.runtime_objects_list.txt" > "$name.manifest"
+  done
+  bash "$helper" "$(which llvm-profdata)" "$(which llvm-cov)" \
+      report.json report.profdata --record alpha.profdata beta.manifest \
+      --record beta.profdata alpha.manifest > "$TEST_log" 2>&1 \
+      && fail "Accepted swapped profile associations"
+  expect_log "Missing binary ID"
+  [[ ! -e report.json && ! -e report.profdata ]] \
+      || fail "Published a report for swapped associations"
+}
+
+function test_native_llvm_rejects_nested_mixed_coverage() {
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    echo "This test uses ELF build IDs. Skipping test."
+    return
+  fi
+  setup_llvm_coverage_tools_for_lcov || return 0
+  local helper="$(rlocation io_bazel/tools/test/llvm_coverage.sh)"
+  [[ -f "$helper" ]] || fail "Missing native LLVM coverage helper"
+  printf 'int main(void) { return 0; }\n' > sample.c
+  clang -fprofile-instr-generate -fcoverage-mapping -Wl,--build-id=sha1 \
+      sample.c -o sample || fail "Could not build sample"
+  mkdir -p raw/nested
+  LLVM_PROFILE_FILE="$PWD/raw/%p-%m.profraw" ./sample || fail "Sample failed"
+  # A nonempty nested GCOV artifact is enough to identify a mixed format.
+  printf 'GCOV data\n' > raw/nested/sample.gcda
+  printf '%s\n' sample > sample.runtime_objects_list.txt
+  printf '%s\n' sample.runtime_objects_list.txt > sample.manifest
+
+  if (source "$helper"; llvm_collect_native_coverage "$(which llvm-profdata)" \
+      "$(which llvm-cov)" sample.manifest raw coverage.dat) > "$TEST_log" 2>&1; then
+    fail "Accepted a nested artifact of another coverage format"
+  fi
+  expect_log "mixed coverage formats"
+  [[ ! -e coverage.dat ]] || fail "Published coverage for a mixed-format input"
+
+  # A nested native profile on its own is valid.
+  rm raw/nested/sample.gcda
+  mv raw/*.profraw raw/nested/
+  (source "$helper"; llvm_collect_native_coverage "$(which llvm-profdata)" \
+      "$(which llvm-cov)" sample.manifest raw coverage.dat) > "$TEST_log" 2>&1 \
+      || fail "Could not collect valid nested native coverage"
+  [[ -s coverage.dat ]] || fail "Missing indexed nested profile"
+}
+
 function test_cc_test_llvm_coverage_produces_lcov_report() {
   setup_llvm_coverage_tools_for_lcov || return 0
   setup_a_cc_lib_and_t_cc_test

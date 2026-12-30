@@ -18,6 +18,7 @@ import static com.google.common.truth.Truth.assertThat;
 
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
+import com.google.devtools.build.lib.analysis.test.CoverageConfiguration.CoverageOptions;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportActionsWrapper;
 import com.google.devtools.build.lib.analysis.test.CoverageReportActionFactory.CoverageReportArtifacts;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
@@ -39,8 +40,7 @@ import org.junit.runners.JUnit4;
 public final class BazelCoverageReportModuleTest extends BuildViewTestCase {
 
   private static OptionsProvider createOptions(String... args) throws Exception {
-    OptionsParser parser =
-        OptionsParser.builder().optionsClasses(BazelCoverageReportModule.Options.class).build();
+    OptionsParser parser = OptionsParser.builder().optionsClasses(CoverageOptions.class).build();
     parser.parse(args);
     return parser;
   }
@@ -125,5 +125,12 @@ public final class BazelCoverageReportModuleTest extends BuildViewTestCase {
     BuildResult result = new BuildResult(/* startTimeMillis= */ 0);
     module.buildComplete(result);
     assertThat(result.getBuildToolLogCollection().getLocalFiles()).isEmpty();
+  }
+
+  @Test
+  public void nativeCombinedReportFactoryAvailable() throws Exception {
+    BazelCoverageReportModule module = new BazelCoverageReportModule();
+    assertThat(module.getCoverageReportFactory(createOptions("--combined_report=llvm")))
+        .isNotNull();
   }
 }

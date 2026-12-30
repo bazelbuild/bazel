@@ -62,9 +62,34 @@ Coverage reports are also produced if tests fail, though note that
 this does not extend to the failed tests - only passing tests are
 reported.
 
+### Native LLVM coverage
+
+For C++ targets using a Clang source-based coverage toolchain, `bazel coverage
+--combined_report=llvm [target]` preserves LLVM coverage data. The combined
+indexed profile and JSON region coverage report are written to
+`$(bazel info output_path)/_coverage/_coverage_report.profdata` and
+`_coverage_report.json`, respectively. A separate `_baseline_report.json`
+contains zero counts for the declared instrumented objects.
+
+This mode requires `llvm-profdata`, `llvm-cov`, and `llvm-readelf` from a common
+LLVM toolchain. The collector reads ELF Build IDs from the declared runtime
+objects and checks every raw profile before indexing. It looks for
+`llvm-readelf` alongside `llvm-cov` unless the coverage toolchain supplies
+`LLVM_READELF`. For hermetic toolchains, include the reader in the coverage
+support files.
+With a local Clang toolchain, configure LLVM native instrumentation and link
+instrumented executables and shared libraries with Build IDs. Use the default
+LLVM profile filename pattern (`%h-%p-%m.profraw`) so different modules write
+separate raw profiles. The initial native mode accepts only a single raw
+profile record per file. Files containing additional raw magic signatures are
+rejected conservatively before indexing. Missing profiles, missing Build IDs,
+incompatible profiles, and mixed coverage formats are errors.
+Coverage is represented for source regions mapped by the declared linked
+objects. LCOV remains the default combined report format.
+
 ### Viewing coverage
 
-The coverage report is only output in the non-human-readable `lcov`
+The default coverage report is output in the non-human-readable `lcov`
 format. From this, we can use the `genhtml` utility (part of [the lcov
 project][lcov]) to produce a report that can be viewed in a web
 browser:
