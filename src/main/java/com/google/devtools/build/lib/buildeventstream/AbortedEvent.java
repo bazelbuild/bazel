@@ -19,6 +19,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Abo
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Aborted.AbortReason;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import java.util.Collection;
 import javax.annotation.Nullable;
 
@@ -28,19 +29,37 @@ public final class AbortedEvent extends GenericBuildEvent {
   private final AbortReason reason;
   private final String description;
   @Nullable private final Label label;
+  @Nullable private final FailureDetail failureDetail;
 
   public AbortedEvent(BuildEventId id, AbortReason reason, String description) {
-    this(id, reason, description, /*label=*/ null);
+    this(id, reason, description, /* label= */ (Label) null);
+  }
+
+  public AbortedEvent(
+      BuildEventId id, AbortReason reason, String description, FailureDetail failureDetail) {
+    this(
+        id,
+        /* children= */ ImmutableList.of(),
+        reason,
+        description,
+        /* label= */ null,
+        failureDetail);
   }
 
   public AbortedEvent(
       BuildEventId id, AbortReason reason, String description, @Nullable Label label) {
-    this(id, /*children=*/ ImmutableList.of(), reason, description, label);
+    this(
+        id,
+        /* children= */ ImmutableList.of(),
+        reason,
+        description,
+        label,
+        /* failureDetail= */ null);
   }
 
   public AbortedEvent(
       BuildEventId id, Collection<BuildEventId> children, AbortReason reason, String description) {
-    this(id, children, reason, description, /*label=*/ null);
+    this(id, children, reason, description, /* label= */ null, /* failureDetail= */ null);
   }
 
   private AbortedEvent(
@@ -48,11 +67,13 @@ public final class AbortedEvent extends GenericBuildEvent {
       Collection<BuildEventId> children,
       AbortReason reason,
       String description,
-      @Nullable Label label) {
+      @Nullable Label label,
+      @Nullable FailureDetail failureDetail) {
     super(id, children);
     this.reason = reason;
     this.description = description;
     this.label = label;
+    this.failureDetail = failureDetail;
   }
 
   @Nullable
@@ -60,10 +81,17 @@ public final class AbortedEvent extends GenericBuildEvent {
     return label;
   }
 
+  @Nullable
+  public FailureDetail getFailureDetail() {
+    return failureDetail;
+  }
+
   @Override
   public BuildEventStreamProtos.BuildEvent asStreamProto(BuildEventContext converters) {
-    return GenericBuildEvent.protoChaining(this)
-        .setAborted(Aborted.newBuilder().setReason(reason).setDescription(description).build())
-        .build();
+    Aborted.Builder aborted = Aborted.newBuilder().setReason(reason).setDescription(description);
+    if (failureDetail != null) {
+      aborted.setFailureDetail(failureDetail);
+    }
+    return GenericBuildEvent.protoChaining(this).setAborted(aborted).build();
   }
 }

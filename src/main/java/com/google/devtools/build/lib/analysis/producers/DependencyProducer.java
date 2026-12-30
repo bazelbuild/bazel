@@ -61,6 +61,7 @@ import com.google.devtools.build.lib.rules.Alias;
 import com.google.devtools.build.lib.skyframe.AspectCreationException;
 import com.google.devtools.build.lib.skyframe.ConfiguredTargetAndData;
 import com.google.devtools.build.lib.skyframe.ConfiguredValueCreationException;
+import com.google.devtools.build.lib.skyframe.MissingTargetEvent;
 import com.google.devtools.build.lib.skyframe.config.BuildConfigurationKey;
 import com.google.devtools.build.lib.skyframe.config.PlatformMappingException;
 import com.google.devtools.build.lib.skyframe.toolchains.PlatformLookupUtil.InvalidPlatformException;
@@ -279,7 +280,12 @@ final class DependencyProducer
       Target parentTarget = parameters.target();
       parameters
           .transitiveState()
-          .addTransitiveCause(new LoadingFailedCause(toLabel, e.getDetailedExitCode()));
+          .addTransitiveCause(
+              new LoadingFailedCause(
+                  toLabel,
+                  e.getDetailedExitCode()
+                      .withLocationIfAbsent(TargetUtils.getLocationMaybe(parentTarget))));
+      MissingTargetEvent.maybePost(parameters.eventHandler(), e);
       parameters
           .eventHandler()
           .handle(
@@ -656,19 +662,26 @@ final class DependencyProducer
     }
 
     private StateMachine postEvent(Tasks tasks) {
+      ConfiguredValueCreationException error =
+          new ConfiguredValueCreationException(
+              parameters.location(),
+              message,
+              parameters.label(),
+              parameters.eventId(),
+              /* rootCauses= */ null,
+              /* detailedExitCode= */ null);
       parameters
           .eventHandler()
-          .post(AnalysisRootCauseEvent.withConfigurationValue(configuration, toLabel, message));
+          .post(
+              AnalysisRootCauseEvent.withConfigurationValue(
+                  configuration,
+                  parameters.label(),
+                  message,
+                  error.getDetailedExitCode().getFailureDetail()));
       sink.acceptDependencyError(
           DependencyError.of(
               new DependencyEvaluationException(
-                  new ConfiguredValueCreationException(
-                      parameters.location(),
-                      message,
-                      parameters.label(),
-                      parameters.eventId(),
-                      /* rootCauses= */ null,
-                      /* detailedExitCode= */ null),
+                  error,
                   // This error originates in dependency resolution, attached to the current target,
                   // so no dependency has reported the error.
                   /* depReportedOwnError= */ false)));

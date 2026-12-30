@@ -267,12 +267,15 @@ message BuildEventId {
   }
 
   // Identifier of an event reporting an event associated with an unconfigured
-  // label. Usually, this indicates a failure due to a missing input file. In
-  // any case, it will report some form of error (i.e., the payload will be an
-  // Aborted event); there are no regular events using this identifier. The
-  // purpose of those events is to serve as the root cause of a failed target.
+  // label. Usually, this indicates a failure due to a missing input file, or a
+  // reference to a target that doesn't exist. In any case, it will report some
+  // form of error (i.e., the payload will be an Aborted event); there are no
+  // regular events using this identifier. The purpose of those events is to
+  // serve as the root cause of a failed target.
   //
-  // Announced by: TargetCompletedId (as a root cause of target failure).
+  // Announced by:
+  // - TargetConfiguredId, TargetCompletedId (as a root cause of target failure).
+  // - ProgressId (chained in dynamically, for example in a query).
   // Children: None (leaf).
   message UnconfiguredLabelId {
     string label = 1;
@@ -397,6 +400,18 @@ message BuildEventId {
     string key = 1;
   }
 
+  // Identifier of an event reporting that a package couldn't be loaded, or was
+  // loaded with errors. The payload is always an Aborted event with the reason
+  // LOADING_FAILURE; packages that load without errors have no event.
+  //
+  // Announced by: ProgressId (chained in dynamically).
+  // Children: None (leaf).
+  message PackageId {
+    // The canonical form of the package, for example "//foo/bar" in the main
+    // repository or "@@repo//foo/bar" in an external one.
+    string name = 1;
+  }
+
   reserved 27;
 
   oneof id {
@@ -429,6 +444,7 @@ message BuildEventId {
     ConvenienceSymlinksIdentifiedId convenience_symlinks_identified = 25;
     ExecRequestId exec_request = 28;
     SkyValueUploadedId skyvalue_uploaded = 31;
+    PackageId package = 32;
   }
 }
 
@@ -498,6 +514,14 @@ message Aborted {
   // A human readable description with more details about there reason, where
   // available and useful.
   string description = 2;
+
+  // Machine-readable details of the failure, such as its code, subject and
+  // location. Only set for some loading and analysis failures.
+  //
+  // If several errors make the analysis of a target fail, this is one of them.
+  // It has no message if the event of a child has it and the other fields tell
+  // which one.
+  failure_details.FailureDetail failure_detail = 3;
 }
 
 // Payload of an event indicating the beginning of a new build. Usually, events

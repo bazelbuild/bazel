@@ -20,6 +20,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Bui
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import java.util.Objects;
+import javax.annotation.Nullable;
 
 /**
  * Class describing a {@link Cause} that can uniquely be described by a {@link Label} and {@link
@@ -31,10 +32,12 @@ public class AnalysisFailedCause implements Cause {
   private final DetailedExitCode detailedExitCode;
 
   public AnalysisFailedCause(
-      Label label, ConfigurationId configurationId, DetailedExitCode detailedExitCode) {
+      @Nullable Label label, ConfigurationId configurationId, DetailedExitCode detailedExitCode) {
     this.label = label;
     this.configurationId = configurationId;
-    this.detailedExitCode = detailedExitCode;
+    // Dependent targets are reported with this exit code, but the failure is about this label.
+    this.detailedExitCode =
+        label != null ? detailedExitCode.withSubjectIfAbsent(label.toString()) : detailedExitCode;
   }
 
   @Override

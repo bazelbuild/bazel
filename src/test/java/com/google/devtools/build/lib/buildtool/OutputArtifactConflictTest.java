@@ -20,6 +20,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.actions.ActionConflictException;
@@ -59,6 +60,7 @@ public class OutputArtifactConflictTest extends BuildIntegrationTestCase {
 
     private final List<TargetCompletedId> eventIds = new ArrayList<>();
     private final List<String> analysisFailures = new ArrayList<>();
+    private final List<Code> analysisFailureCodes = new ArrayList<>();
 
     @Override
     public void beforeCommand(CommandEnvironment env) {
@@ -69,6 +71,7 @@ public class OutputArtifactConflictTest extends BuildIntegrationTestCase {
     public void onAnalysisFailure(AnalysisFailureEvent event) {
       eventIds.add(event.getEventId().getTargetCompleted());
       analysisFailures.add(event.getFailedTarget().getLabel().toString());
+      analysisFailureCodes.add(event.getFailureDetail().getAnalysis().getCode());
     }
   }
 
@@ -162,6 +165,8 @@ public class OutputArtifactConflictTest extends BuildIntegrationTestCase {
     } else {
       assertThat(eventListener.analysisFailures).containsAnyOf("//x:y", "//x/y:y");
     }
+    assertThat(ImmutableSet.copyOf(eventListener.analysisFailureCodes))
+        .containsExactly(Code.ARTIFACT_PREFIX_CONFLICT);
 
     events.assertContainsError("One of the output paths '" + TestConstants.PRODUCT_NAME + "-out/");
     events.assertContainsError("/bin/x/y/whatever' (belonging to //x/y:y)");

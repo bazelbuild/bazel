@@ -19,6 +19,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
+import com.google.devtools.build.lib.server.FailureDetails.SourceLocation;
 import com.google.protobuf.Descriptors.EnumValueDescriptor;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.MessageOrBuilder;
@@ -26,6 +27,7 @@ import java.util.Comparator;
 import java.util.Map;
 import java.util.Objects;
 import javax.annotation.Nullable;
+import net.starlark.java.syntax.Location;
 
 /** An {@link ExitCode} that has a {@link FailureDetail} unless it's {@link ExitCode#SUCCESS}. */
 public class DetailedExitCode {
@@ -85,6 +87,35 @@ public class DetailedExitCode {
    */
   public static DetailedExitCode of(FailureDetail failureDetail) {
     return new DetailedExitCode(getExitCode(failureDetail), checkNotNull(failureDetail));
+  }
+
+  /**
+   * Returns this {@link DetailedExitCode} with the given subject in its {@link FailureDetail}. A
+   * subject that is already present is kept, since it was set closer to the root cause.
+   */
+  public DetailedExitCode withSubjectIfAbsent(String subject) {
+    if (failureDetail == null || !failureDetail.getSubject().isEmpty()) {
+      return this;
+    }
+    return new DetailedExitCode(exitCode, failureDetail.toBuilder().setSubject(subject).build());
+  }
+
+  /**
+   * Like {@link #withSubjectIfAbsent}, but for the location of the failure. Does nothing if it is
+   * not known.
+   */
+  public DetailedExitCode withLocationIfAbsent(@Nullable Location location) {
+    if (location == null || failureDetail == null || failureDetail.hasLocation()) {
+      return this;
+    }
+    SourceLocation sourceLocation =
+        SourceLocation.newBuilder()
+            .setFile(location.file())
+            .setLine(location.line())
+            .setColumn(location.column())
+            .build();
+    return new DetailedExitCode(
+        exitCode, failureDetail.toBuilder().setLocation(sourceLocation).build());
   }
 
   @Override

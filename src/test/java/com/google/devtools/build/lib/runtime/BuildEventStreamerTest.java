@@ -13,6 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.runtime;
 
+import static com.google.common.collect.MoreCollectors.onlyElement;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.common.truth.extensions.proto.ProtoTruth.assertThat;
@@ -43,6 +44,8 @@ import com.google.devtools.build.lib.actions.CompletionContext;
 import com.google.devtools.build.lib.actions.EventReportingArtifacts;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
+import com.google.devtools.build.lib.analysis.AnalysisFailureEvent;
+import com.google.devtools.build.lib.analysis.AnalysisRootCauseEvent;
 import com.google.devtools.build.lib.analysis.BlazeDirectories;
 import com.google.devtools.build.lib.analysis.ServerDirectories;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
@@ -60,6 +63,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Aborted;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.Aborted.AbortReason;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId;
+import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId.ConfigurationId;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId.IdCase;
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos.BuildEventId.NamedSetOfFilesId;
 import com.google.devtools.build.lib.buildeventstream.BuildEventTransport;
@@ -75,14 +79,19 @@ import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.buildtool.buildevent.BuildCompleteEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.BuildStartingEvent;
 import com.google.devtools.build.lib.buildtool.buildevent.NoAnalyzeEvent;
+import com.google.devtools.build.lib.causes.AnalysisFailedCause;
+import com.google.devtools.build.lib.causes.Cause;
+import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
 import com.google.devtools.build.lib.exec.Protos.SpawnExec;
+import com.google.devtools.build.lib.server.FailureDetails.Analysis;
 import com.google.devtools.build.lib.server.FailureDetails.Crash;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Spawn;
 import com.google.devtools.build.lib.server.FailureDetails.Spawn.Code;
+import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.util.Pair;
@@ -2052,6 +2061,149 @@ public final class BuildEventStreamerTest extends BuildEventStreamerTestBase {
     BuildEventStreamProtos.BuildEvent aborted = getBepEvent(abortedEventId);
     assertThat(aborted.hasAborted()).isTrue();
     assertThat(aborted.getChildrenList()).containsExactly(bufferedEvent1Id, bufferedEvent3Id);
+  }
+
+  @Test
+  public void testAspectsFailOnSameTarget_noMessageIsLost(@TestParameter boolean firstTargetFirst) {
+    Label lib = Label.parseCanonicalUnchecked("//pkg:lib");
+    ConfigurationId configuration = ConfigurationId.newBuilder().setId("config").build();
+    BuildEventId libId = BuildEventIdUtil.configuredLabelId(lib, configuration);
+    ImmutableList<String> messages =
+        firstTargetFirst
+            ? ImmutableList.of("first error", "second error")
+            : ImmutableList.of("second error", "first error");
+    streamer.buildEvent(
+        new GenericBuildEvent(
+            testId("Initial"),
+            ImmutableSet.of(
+                ProgressEvent.INITIAL_PROGRESS_UPDATE, BuildEventIdUtil.buildFinished())));
+
+    for (String message : messages) {
+      FailureDetail detail = createAspectFailureDetail(lib, message);
+      AnalysisRootCauseEvent rootCauseEvent =
+          AnalysisRootCauseEvent.withUnavailableConfiguration(configuration, lib, message, detail);
+      for (String suffix : ImmutableList.of("a", "b")) {
+        streamer.buildEvent(rootCauseEvent);
+        streamer.buildEvent(
+            AnalysisFailureEvent.whileAnalyzingTarget(
+                ConfiguredTargetKey.builder().setLabel(topLevelLabel(message, suffix)).build(),
+                NestedSetBuilder.create(
+                    Order.STABLE_ORDER,
+                    new AnalysisFailedCause(lib, configuration, DetailedExitCode.of(detail))),
+                detail));
+      }
+    }
+
+    assertThat(
+            transport.getEventProtos().stream()
+                .filter(event -> event.getId().equals(libId))
+                .map(event -> event.getAborted().getFailureDetail().getMessage()))
+        .containsExactlyElementsIn(messages)
+        .inOrder();
+    for (String suffix : ImmutableList.of("a", "b")) {
+      // By now, the dependency has two events.
+      assertThat(getFailureMessage(topLevelLabel(messages.get(0), suffix))).isEmpty();
+      assertThat(getFailureMessage(topLevelLabel(messages.get(1), suffix)))
+          .isEqualTo(messages.get(1));
+    }
+  }
+
+  @Test
+  public void testAspectsWithSameFirstError_noErrorIsLost() {
+    Label lib = Label.parseCanonicalUnchecked("//pkg:lib");
+    ConfigurationId configuration = ConfigurationId.newBuilder().setId("config").build();
+    BuildEventId libId = BuildEventIdUtil.configuredLabelId(lib, configuration);
+    FailureDetail detail = createAspectFailureDetail(lib, "first error");
+    streamer.buildEvent(
+        new GenericBuildEvent(
+            testId("Initial"),
+            ImmutableSet.of(
+                ProgressEvent.INITIAL_PROGRESS_UPDATE, BuildEventIdUtil.buildFinished())));
+
+    for (String description :
+        ImmutableList.of(
+            "first error\nsecond error", "first error\nthird error", "first error\nthird error")) {
+      streamer.buildEvent(
+          AnalysisRootCauseEvent.withUnavailableConfiguration(
+              configuration, lib, description, detail));
+    }
+
+    assertThat(
+            transport.getEventProtos().stream()
+                .filter(event -> event.getId().equals(libId))
+                .map(event -> event.getAborted().getDescription()))
+        .containsExactly("first error\nsecond error", "first error\nthird error")
+        .inOrder();
+  }
+
+  @Test
+  public void testSeveralErrorsOfSameTarget_oneEvent(@TestParameter boolean hasEvent) {
+    Label lib = Label.parseCanonicalUnchecked("//pkg:lib");
+    ConfigurationId configuration = ConfigurationId.newBuilder().setId("config").build();
+    BuildEventId libId = BuildEventIdUtil.configuredLabelId(lib, configuration);
+    FailureDetail firstDetail = createAspectFailureDetail(lib, "first error");
+    FailureDetail secondDetail = createAspectFailureDetail(lib, "second error");
+    NestedSet<Cause> causes =
+        NestedSetBuilder.<Cause>stableOrder()
+            .add(new AnalysisFailedCause(lib, configuration, DetailedExitCode.of(firstDetail)))
+            .add(new AnalysisFailedCause(lib, configuration, DetailedExitCode.of(secondDetail)))
+            .build();
+    ImmutableList<Label> topLevelLabels =
+        ImmutableList.of(topLevelLabel("top", "a"), topLevelLabel("top", "b"));
+    streamer.buildEvent(
+        new GenericBuildEvent(
+            testId("Initial"),
+            ImmutableSet.of(
+                ProgressEvent.INITIAL_PROGRESS_UPDATE, BuildEventIdUtil.buildFinished())));
+
+    if (hasEvent) {
+      streamer.buildEvent(
+          AnalysisRootCauseEvent.withUnavailableConfiguration(
+              configuration, lib, "first error", firstDetail));
+    }
+    for (Label label : topLevelLabels) {
+      streamer.buildEvent(
+          AnalysisFailureEvent.whileAnalyzingTarget(
+              ConfiguredTargetKey.builder().setLabel(label).build(), causes, secondDetail));
+    }
+
+    Aborted aborted =
+        transport.getEventProtos().stream()
+            .filter(event -> event.getId().equals(libId))
+            .collect(onlyElement())
+            .getAborted();
+    assertThat(aborted.getReason()).isEqualTo(AbortReason.ANALYSIS_FAILURE);
+    if (hasEvent) {
+      assertThat(aborted.getDescription()).isEqualTo("first error");
+      assertThat(aborted.getFailureDetail()).isEqualTo(firstDetail);
+    } else {
+      assertThat(aborted.getDescription()).isEqualTo("first error\nsecond error");
+      assertThat(aborted.getFailureDetail()).isEqualTo(secondDetail);
+    }
+    for (Label label : topLevelLabels) {
+      assertThat(getFailureMessage(label)).isEqualTo(hasEvent ? "second error" : "");
+      assertThat(getBepEvent(BuildEventIdUtil.targetConfigured(label)).getChildrenList())
+          .containsExactly(libId);
+    }
+  }
+
+  private static FailureDetail createAspectFailureDetail(Label label, String message) {
+    return FailureDetail.newBuilder()
+        .setMessage(message)
+        .setSubject(label.toString())
+        .setAnalysis(Analysis.newBuilder().setCode(Analysis.Code.ASPECT_CREATION_FAILED))
+        .build();
+  }
+
+  private static Label topLevelLabel(String message, String suffix) {
+    return Label.parseCanonicalUnchecked("//pkg:" + message.replace(' ', '_') + suffix);
+  }
+
+  private String getFailureMessage(Label label) {
+    FailureDetail detail =
+        getBepEvent(BuildEventIdUtil.targetConfigured(label)).getAborted().getFailureDetail();
+    assertThat(detail.getAnalysis().getCode()).isEqualTo(Analysis.Code.ASPECT_CREATION_FAILED);
+    return detail.getMessage();
   }
 
   @Nullable
