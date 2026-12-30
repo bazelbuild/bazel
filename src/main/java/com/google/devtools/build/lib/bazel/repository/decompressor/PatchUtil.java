@@ -53,6 +53,7 @@ public class PatchUtil {
   private static class ChunkHeader {
     private final int oldSize;
     private final int newSize;
+    private final String diffUtilsHeader;
 
     public Result check(int oldLineCnt, int newLineCnt) {
       if (oldLineCnt == oldSize && newLineCnt == newSize) {
@@ -72,9 +73,24 @@ public class PatchUtil {
         oldSize = (size == null) ? 1 : Integer.parseInt(size);
         size = m.group(4);
         newSize = (size == null) ? 1 : Integer.parseInt(size);
+        if (oldSize == 0) {
+          // An empty range starts at the line just before it (0 at the start of the file), so a
+          // chunk such as "@@ -3,0 +4 @@" adds its lines after line 3. java-diff-utils always
+          // takes the start as the first line of the range and would add them before line 3.
+          String newRange = m.group(4) == null ? m.group(3) : m.group(3) + "," + m.group(4);
+          diffUtilsHeader =
+              String.format("@@ -%d,0 +%s @@", Integer.parseInt(m.group(1)) + 1, newRange);
+        } else {
+          diffUtilsHeader = header;
+        }
       } else {
         throw new PatchFailedException("Wrong chunk header: " + header);
       }
+    }
+
+    /** Returns the header in the form java-diff-utils expects. */
+    String forDiffUtils() {
+      return diffUtilsHeader;
     }
   }
 
@@ -612,9 +628,8 @@ public class PatchUtil {
         }
         case CHUNK_HEAD -> {
           int pos = line.indexOf("@@", 2);
-          String headerStr = line.substring(0, pos + 2);
-          patchContent.add(headerStr);
-          header = new ChunkHeader(headerStr);
+          header = new ChunkHeader(line.substring(0, pos + 2));
+          patchContent.add(header.forDiffUtils());
           oldLineCount = 0;
           newLineCount = 0;
           isReadingChunk = true;
