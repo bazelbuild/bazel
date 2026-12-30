@@ -239,6 +239,8 @@ def fail_impl(name, visibility, **kwargs):
             /* noImplicitFileExport= */ true,
             /* simplifyUnconditionalSelectsInRuleAttrs= */ StarlarkSemantics.DEFAULT.getBool(
                 BuildLanguageOptions.INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS),
+            /* unconditionalSelectNoneUsesAttrDefault= */ StarlarkSemantics.DEFAULT.getBool(
+                BuildLanguageOptions.INCOMPATIBLE_UNCONDITIONAL_SELECT_NONE_USES_ATTR_DEFAULT),
             /* symbolicMacroStrictAttrs= */ StarlarkSemantics.DEFAULT.getBool(
                 BuildLanguageOptions.INCOMPATIBLE_SYMBOLIC_MACRO_STRICT_ATTRS),
             /* repositoryMapping= */ RepositoryMapping.EMPTY,
@@ -265,6 +267,8 @@ def fail_impl(name, visibility, **kwargs):
         parentIdentifier,
         /* simplifyUnconditionalSelectsInRuleAttrs= */ StarlarkSemantics.DEFAULT.getBool(
             BuildLanguageOptions.INCOMPATIBLE_SIMPLIFY_UNCONDITIONAL_SELECTS_IN_RULE_ATTRS),
+        /* unconditionalSelectNoneUsesAttrDefault= */ StarlarkSemantics.DEFAULT.getBool(
+            BuildLanguageOptions.INCOMPATIBLE_UNCONDITIONAL_SELECT_NONE_USES_ATTR_DEFAULT),
         /* symbolicMacroStrictAttrs= */ StarlarkSemantics.DEFAULT.getBool(
             BuildLanguageOptions.INCOMPATIBLE_SYMBOLIC_MACRO_STRICT_ATTRS),
         /* cpuBoundSemaphore= */ null,

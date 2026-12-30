@@ -494,7 +494,8 @@ public final class BuildTypeTest {
             result,
             null,
             labelConverter,
-            /* simplifyUnconditionalSelects= */ true);
+            /* simplifyUnconditionalSelects= */ true,
+            /* unconditionalSelectNoneUsesAttrDefault= */ false);
     assertThat(converted).isInstanceOf(Map.class);
     assertThat((Map<String, String>) converted)
         .containsExactly("a", "//a:a", "b", "//b:b", "c", "//c:c");
@@ -530,7 +531,8 @@ public final class BuildTypeTest {
             nativeInput,
             null,
             labelConverter,
-            /* simplifyUnconditionalSelects= */ false);
+            /* simplifyUnconditionalSelects= */ false,
+            /* unconditionalSelectNoneUsesAttrDefault= */ false);
     assertThat(converted instanceof List<?>).isTrue();
     assertThat((List<Label>) converted).containsExactlyElementsIn(expectedLabels);
 
@@ -541,7 +543,8 @@ public final class BuildTypeTest {
             selectableInput,
             null,
             labelConverter,
-            /* simplifyUnconditionalSelects= */ false);
+            /* simplifyUnconditionalSelects= */ false,
+            /* unconditionalSelectNoneUsesAttrDefault= */ false);
     BuildType.SelectorList<?> selectorList = (BuildType.SelectorList<?>) converted;
     assertThat(((Selector<Label>) selectorList.getSelectors().get(0)).mapCopy())
         .containsExactly(
@@ -580,7 +583,8 @@ public final class BuildTypeTest {
                 SelectorList.of(unconditionalSelectorX),
                 null,
                 labelConverter,
-                /* simplifyUnconditionalSelects= */ true))
+                /* simplifyUnconditionalSelects= */ true,
+                /* unconditionalSelectNoneUsesAttrDefault= */ false))
         .isEqualTo(ImmutableList.of(labelX));
 
     // ["//a"] + select({"//conditions:default": ["//x"]}) simplified to ["//a", "//x"]
@@ -590,7 +594,8 @@ public final class BuildTypeTest {
                 SelectorList.of(ImmutableList.of(valueA, unconditionalSelectorX)),
                 null,
                 labelConverter,
-                /* simplifyUnconditionalSelects= */ true))
+                /* simplifyUnconditionalSelects= */ true,
+                /* unconditionalSelectNoneUsesAttrDefault= */ false))
         .isEqualTo(ImmutableList.of(labelA, labelX));
 
     // ["//a"] + select({"//conditions:a": ["//y"], "//conditions:default": ["//z"]}) cannot be
@@ -601,7 +606,8 @@ public final class BuildTypeTest {
             SelectorList.of(ImmutableList.of(valueA, conditionalSelectorYz)),
             null,
             labelConverter,
-            /* simplifyUnconditionalSelects= */ true);
+            /* simplifyUnconditionalSelects= */ true,
+            /* unconditionalSelectNoneUsesAttrDefault= */ false);
     assertThat(unsimplified).isInstanceOf(BuildType.SelectorList.class);
     assertThat(
             ((BuildType.SelectorList<?>) unsimplified)
@@ -613,7 +619,8 @@ public final class BuildTypeTest {
                         SelectorList.of(ImmutableList.of(valueA, conditionalSelectorYz)),
                         null,
                         labelConverter,
-                        /* simplifyUnconditionalSelects= */ false))
+                        /* simplifyUnconditionalSelects= */ false,
+                        /* unconditionalSelectNoneUsesAttrDefault= */ false))
                 .getSelectors().stream().map(Selector::mapCopy).collect(toImmutableList()))
         .inOrder();
   }
@@ -638,7 +645,8 @@ public final class BuildTypeTest {
                   SelectorList.of(unconditionalSelectorNone),
                   null,
                   labelConverter,
-                  /* simplifyUnconditionalSelects= */ true))
+                  /* simplifyUnconditionalSelects= */ true,
+                  /* unconditionalSelectNoneUsesAttrDefault= */ false))
           .isEqualTo(type.getDefaultValue());
 
       // select({"//conditions:default": None}) + select({"//conditions:default": None}) either
@@ -651,7 +659,8 @@ public final class BuildTypeTest {
                     ImmutableList.of(unconditionalSelectorNone, unconditionalSelectorNone)),
                 null,
                 labelConverter,
-                /* simplifyUnconditionalSelects= */ true);
+                /* simplifyUnconditionalSelects= */ true,
+                /* unconditionalSelectNoneUsesAttrDefault= */ false);
         assertThat(concatenation).isEqualTo(type.getDefaultValue());
         assertThat(concatenation).isNotNull();
       } else {
@@ -665,8 +674,44 @@ public final class BuildTypeTest {
                             ImmutableList.of(unconditionalSelectorNone, unconditionalSelectorNone)),
                         null,
                         labelConverter,
-                        /* simplifyUnconditionalSelects= */ true));
+                        /* simplifyUnconditionalSelects= */ true,
+                        /* unconditionalSelectNoneUsesAttrDefault= */ false));
         assertThat(exception).hasMessageThat().contains("doesn't support select concatenation");
+      }
+    }
+  }
+
+  @Test
+  public void selectableConvert_unconditionalNoneUsesAttrDefault_leavesNoneUnsimplified()
+      throws Exception {
+    SelectorValue unconditionalSelectorNone =
+        new SelectorValue(
+            ImmutableMap.of(BuildType.Selector.DEFAULT_CONDITION_KEY, Starlark.NONE), "");
+
+    for (Type<?> type : BuildTypeTestHelper.getAllBuildTypes(/* publicOnly= */ false)) {
+      // select({"//conditions:default": None}) converts to null, i.e. the attribute is unset.
+      assertThat(
+              BuildType.selectableConvert(
+                  type,
+                  SelectorList.of(unconditionalSelectorNone),
+                  null,
+                  labelConverter,
+                  /* simplifyUnconditionalSelects= */ true,
+                  /* unconditionalSelectNoneUsesAttrDefault= */ true))
+          .isNull();
+
+      // A concatenation containing such a select is not simplified.
+      if (type.concat(ImmutableList.of()) != null) {
+        assertThat(
+                BuildType.selectableConvert(
+                    type,
+                    SelectorList.of(
+                        ImmutableList.of(unconditionalSelectorNone, unconditionalSelectorNone)),
+                    null,
+                    labelConverter,
+                    /* simplifyUnconditionalSelects= */ true,
+                    /* unconditionalSelectNoneUsesAttrDefault= */ true))
+            .isInstanceOf(BuildType.SelectorList.class);
       }
     }
   }
@@ -687,7 +732,8 @@ public final class BuildTypeTest {
             SelectorList.of(selectorWithNone),
             null,
             labelConverter,
-            /* simplifyUnconditionalSelects= */ false);
+            /* simplifyUnconditionalSelects= */ false,
+            /* unconditionalSelectNoneUsesAttrDefault= */ false);
     BuildType.SelectorList<?> selectorList = (BuildType.SelectorList<?>) converted;
     BuildType.Selector<?> selector = selectorList.getSelectors().get(0);
 
@@ -708,7 +754,8 @@ public final class BuildTypeTest {
             SelectorList.of(unconditionalSelectorNone),
             null,
             labelConverter,
-            /* simplifyUnconditionalSelects= */ false);
+            /* simplifyUnconditionalSelects= */ false,
+            /* unconditionalSelectNoneUsesAttrDefault= */ false);
     BuildType.Selector<?> unconditionalSelector =
         ((BuildType.SelectorList<?>) unconditionalConverted).getSelectors().get(0);
     assertThat(unconditionalSelector.getStarlarkDefault()).isEqualTo(Starlark.NONE);
@@ -729,7 +776,8 @@ public final class BuildTypeTest {
                             new SelectorValue(ImmutableMap.of("//conditions:default", "//b"), ""))),
                     null,
                     labelConverter,
-                    /* simplifyUnconditionalSelects= */ true));
+                    /* simplifyUnconditionalSelects= */ true,
+                    /* unconditionalSelectNoneUsesAttrDefault= */ false));
     assertThat(exception)
         .hasMessageThat()
         .contains("type 'label' doesn't support select concatenation");
