@@ -11,6 +11,18 @@ filegroup(
 )
 
 java_test(
+    name = "ModuleSourcePathTest",
+    srcs = ["javac/ModuleSourcePathTest.java"],
+    test_class = "com.google.devtools.build.buildjar.javac.ModuleSourcePathTest",
+    deps = [
+        "//src/java_tools/buildjar/java/com/google/devtools/build/buildjar:javac",
+        "//third_party/java/guava:collect",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)
+
+java_test(
     name = "VanillaJavaBuilderTest",
     srcs = ["VanillaJavaBuilderTest.java"],
     deps = [
