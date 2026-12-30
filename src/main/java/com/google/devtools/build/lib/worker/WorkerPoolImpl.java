@@ -253,6 +253,8 @@ public class WorkerPoolImpl implements WorkerPool {
 
     private synchronized void retireWorkers() {
       for (Worker worker : idleWorkers) {
+        // A multiplex worker that is being created may share its process.
+        worker.retire();
         invalidateWorker(worker, /* shouldShrinkPool= */ false);
         logger.atInfo().log(
             "Destroyed idle %s worker (id %d, key hash %d).",
@@ -296,6 +298,7 @@ public class WorkerPoolImpl implements WorkerPool {
           if (factory.validateWorker(key, worker)) {
             acquired.incrementAndGet();
             idleWorkers.remove(worker);
+            activeSet.add(worker);
             break;
           }
           invalidateWorker(worker, /* shouldShrinkPool= */ false);
@@ -323,10 +326,13 @@ public class WorkerPoolImpl implements WorkerPool {
 
       if (worker == null) {
         worker = factory.create(key);
-      }
-
-      synchronized (this) {
-        activeSet.add(worker);
+        synchronized (this) {
+          activeSet.add(worker);
+          // A new multiplex worker can share a process that was retired in the meantime.
+          if (worker.getStatus().get() == Status.PENDING_KILL_DUE_TO_UNKNOWN) {
+            retiredWorkers.add(worker);
+          }
+        }
       }
       return worker;
     }
@@ -337,9 +343,7 @@ public class WorkerPoolImpl implements WorkerPool {
         return;
       }
 
-      if (activeSet.contains(worker)) {
-        activeSet.remove(worker);
-      } else {
+      if (!activeSet.contains(worker)) {
         throw new IllegalStateException(
             String.format(
                 "Worker %s (id %d) is not in the active set",
@@ -348,9 +352,10 @@ public class WorkerPoolImpl implements WorkerPool {
 
       PendingWorkerRequest pendingReq = waitingQueue.poll();
       if (pendingReq != null) {
-        // Pass the worker directly to the waiting thread.
+        // Pass the worker directly to the waiting thread. It stays active.
         pendingReq.signal(worker);
       } else {
+        activeSet.remove(worker);
         acquired.decrementAndGet();
         idleWorkers.addLast(worker);
       }
