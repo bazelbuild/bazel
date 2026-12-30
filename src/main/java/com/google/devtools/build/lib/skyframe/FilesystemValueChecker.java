@@ -34,7 +34,8 @@ import com.google.devtools.build.lib.actions.Artifact.TreeFileArtifact;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.FileStateType;
 import com.google.devtools.build.lib.actions.OutputChecker;
-import com.google.devtools.build.lib.concurrent.ExecutorUtil;
+import com.google.devtools.build.lib.concurrent.AbstractQueueVisitor;
+import com.google.devtools.build.lib.concurrent.ErrorClassifier;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.profiler.AutoProfiler;
 import com.google.devtools.build.lib.profiler.AutoProfiler.ElapsedTimeReceiver;
@@ -64,6 +65,7 @@ import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.Version;
 import com.google.devtools.build.skyframe.WalkableGraph;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -73,8 +75,10 @@ import java.util.NavigableSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
 
@@ -97,6 +101,28 @@ public class FilesystemValueChecker {
 
   private static final Predicate<SkyKey> ACTION_FILTER =
       SkyFunctionName.functionIs(SkyFunctions.ACTION_EXECUTION);
+
+  /** How many keys a worker of {@link #getDirtyValues} takes from the shared cursor at a time. */
+  private static final int KEYS_PER_CHUNK = 64;
+
+  /**
+   * The threads that run the checks of every instance. A command checks the source files and then
+   * the outputs, and both used to start a pool of their own, so a no-op build spent much of its
+   * checking time starting a few hundred threads. Each check still runs at most as many tasks at a
+   * time as it did threads before. Idle threads stay for a few minutes, about the time between two
+   * builds of an edit-build loop, and then exit.
+   */
+  private static final ExecutorService CHECKER_POOL =
+      new ThreadPoolExecutor(
+          /* corePoolSize= */ 0,
+          /* maximumPoolSize= */ Integer.MAX_VALUE,
+          /* keepAliveTime= */ 5,
+          MINUTES,
+          new SynchronousQueue<>(),
+          new ThreadFactoryBuilder()
+              .setNameFormat("FileSystem Value Checker %d")
+              .setDaemon(true)
+              .build());
 
   @Nullable private final TimestampGranularityMonitor tsgm;
   private final SyscallCache syscallCache;
@@ -232,13 +258,6 @@ public class FilesystemValueChecker {
       actionKeyShards = batchActionKeysIntoShards(numShards, valuesMap);
     }
 
-    ExecutorService executor =
-        Executors.newFixedThreadPool(
-            numShards,
-            new ThreadFactoryBuilder()
-                .setNameFormat("FileSystem Output File Invalidator %d")
-                .build());
-
     Collection<SkyKey> dirtyKeys = Sets.newConcurrentHashSet();
 
     final ImmutableSet<PathFragment> knownModifiedOutputFiles =
@@ -262,30 +281,31 @@ public class FilesystemValueChecker {
               }
             });
 
-    boolean interrupted;
+    List<Runnable> jobs = new ArrayList<>(actionKeyShards.size());
+    for (List<Map.Entry<SkyKey, ActionExecutionValue>> shard : actionKeyShards) {
+      jobs.add(
+          (batchStatter == null)
+              ? outputStatJob(
+                  dirtyKeys,
+                  shard,
+                  knownModifiedOutputFiles,
+                  sortedKnownModifiedOutputFiles,
+                  outputChecker,
+                  modifiedOutputsReceiver)
+              : batchStatJob(
+                  dirtyKeys,
+                  shard,
+                  batchStatter,
+                  knownModifiedOutputFiles,
+                  sortedKnownModifiedOutputFiles,
+                  outputChecker,
+                  modifiedOutputsReceiver));
+    }
+    boolean interrupted = false;
     try (SilentCloseable c = Profiler.instance().profile("getDirtyActionValues/statFiles")) {
-      for (List<Map.Entry<SkyKey, ActionExecutionValue>> shard : actionKeyShards) {
-        Runnable job =
-            (batchStatter == null)
-                ? outputStatJob(
-                    dirtyKeys,
-                    shard,
-                    knownModifiedOutputFiles,
-                    sortedKnownModifiedOutputFiles,
-                    outputChecker,
-                    modifiedOutputsReceiver)
-                : batchStatJob(
-                    dirtyKeys,
-                    shard,
-                    batchStatter,
-                    knownModifiedOutputFiles,
-                    sortedKnownModifiedOutputFiles,
-                    outputChecker,
-                    modifiedOutputsReceiver);
-        executor.execute(job);
-      }
-
-      interrupted = ExecutorUtil.interruptibleShutdown(executor);
+      runInParallel(jobs);
+    } catch (InterruptedException e) {
+      interrupted = true;
     }
     if (dirtyKeys.isEmpty()) {
       logger.atInfo().log("Completed output file stat checks, no modified outputs found");
@@ -664,76 +684,132 @@ public class FilesystemValueChecker {
       boolean checkMissingValues,
       @Nullable InMemoryGraph inMemoryGraph)
       throws InterruptedException {
-    ExecutorService executor =
-        Executors.newFixedThreadPool(
-            numThreads,
-            new ThreadFactoryBuilder().setNameFormat("FileSystem Value Invalidator %d").build());
-
+    // The workers take chunks of keys from a shared cursor rather than one task per key: a key
+    // costs about one stat, so submitting the keys one by one, after deciding on the calling thread
+    // which of them to check, made the calling thread the bottleneck of the scan.
+    SkyKey[] keyArray = keys.toArray(SkyKey[]::new);
+    AtomicInteger nextKeyIndex = new AtomicInteger();
     final AtomicInteger numKeysChecked = new AtomicInteger(0);
-    // A lazy filtered collection would traverse its keys again to compute size().
-    final int[] numKeysScanned = {0};
     MutableBatchDirtyResult batchResult = new MutableBatchDirtyResult(numKeysChecked);
     ElapsedTimeReceiver elapsedTimeReceiver =
         elapsedTimeNanos -> {
           if (elapsedTimeNanos > 0) {
             logger.atInfo().log(
                 "Spent %d nanoseconds checking %d filesystem nodes (%d scanned)",
-                elapsedTimeNanos, numKeysChecked.get(), numKeysScanned[0]);
+                elapsedTimeNanos, numKeysChecked.get(), keyArray.length);
+          }
+        };
+    Runnable worker =
+        () -> {
+          int start;
+          while ((start = nextKeyIndex.getAndAdd(KEYS_PER_CHUNK)) < keyArray.length) {
+            int end = Math.min(start + KEYS_PER_CHUNK, keyArray.length);
+            for (int i = start; i < end; i++) {
+              try {
+                if (Thread.interrupted()) {
+                  throw new InterruptedException();
+                }
+                checkKey(
+                    keyArray[i],
+                    fetcher,
+                    checker,
+                    checkMissingValues,
+                    inMemoryGraph,
+                    numKeysChecked,
+                    batchResult);
+              } catch (InterruptedException e) {
+                // Exit fast; runInParallel throws because of the interrupt bit.
+                Thread.currentThread().interrupt();
+                return;
+              }
+            }
           }
         };
     try (AutoProfiler prof = AutoProfiler.create(elapsedTimeReceiver)) {
-      for (final SkyKey key : keys) {
-        numKeysScanned[0]++;
-        if (!checker.applies(key)) {
-          continue;
-        }
-        Preconditions.checkState(
-            key.functionName().getHermeticity() == FunctionHermeticity.NONHERMETIC,
-            "Only non-hermetic keys can be dirty roots: %s",
-            key);
-        executor.execute(
-            () -> {
-              SkyValue value;
-              try {
-                value = fetcher.get(key);
-              } catch (InterruptedException e) {
-                // Exit fast. Interrupt is handled below on the main thread.
-                return;
-              }
-              if (!checkMissingValues && value == null) {
-                return;
-              }
-              @Nullable
-              Version oldMtsv =
-                  inMemoryGraph != null
-                      ? inMemoryGraph
-                          .get(/* requestor= */ null, Reason.OTHER, key)
-                          .getMaxTransitiveSourceVersion()
-                      : null;
-              numKeysChecked.incrementAndGet();
-              DirtyResult result;
-              try {
-                result = checker.check(key, value, oldMtsv, syscallCache, tsgm);
-              } catch (IOException e) {
-                // Treat IOException as dirty with an unknown value. If this key is requested during
-                // an evaluation, we'll attempt to evaluate it - the error may turn out to be
-                // permanent or transient.
-                result = DirtyResult.dirty();
-              }
-              if (result.isDirty()) {
-                batchResult.add(
-                    key, value, result.getNewValue(), result.getNewMaxTransitiveSourceVersion());
-              }
-            });
-      }
-
-      // If a Runnable above crashes, this shutdown can still succeed but the whole server will come
-      // down shortly.
-      if (ExecutorUtil.interruptibleShutdown(executor)) {
-        throw new InterruptedException();
-      }
+      runInParallel(
+          Collections.nCopies(
+              Math.min(numThreads, Math.ceilDiv(keyArray.length, KEYS_PER_CHUNK)), worker));
     }
     return batchResult.toImmutable();
+  }
+
+  private void checkKey(
+      SkyKey key,
+      ValueFetcher fetcher,
+      SkyValueDirtinessChecker checker,
+      boolean checkMissingValues,
+      @Nullable InMemoryGraph inMemoryGraph,
+      AtomicInteger numKeysChecked,
+      MutableBatchDirtyResult batchResult)
+      throws InterruptedException {
+    if (!checker.applies(key)) {
+      return;
+    }
+    Preconditions.checkState(
+        key.functionName().getHermeticity() == FunctionHermeticity.NONHERMETIC,
+        "Only non-hermetic keys can be dirty roots: %s",
+        key);
+    SkyValue value = fetcher.get(key);
+    if (!checkMissingValues && value == null) {
+      return;
+    }
+    @Nullable
+    Version oldMtsv =
+        inMemoryGraph != null
+            ? inMemoryGraph
+                .get(/* requestor= */ null, Reason.OTHER, key)
+                .getMaxTransitiveSourceVersion()
+            : null;
+    numKeysChecked.incrementAndGet();
+    DirtyResult result;
+    try {
+      result = checker.check(key, value, oldMtsv, syscallCache, tsgm);
+    } catch (IOException e) {
+      // Treat IOException as dirty with an unknown value. If this key is requested during an
+      // evaluation, we'll attempt to evaluate it - the error may turn out to be permanent or
+      // transient.
+      result = DirtyResult.dirty();
+    }
+    if (result.isDirty()) {
+      batchResult.add(key, value, result.getNewValue(), result.getNewMaxTransitiveSourceVersion());
+    }
+  }
+
+  /**
+   * Runs the tasks on {@link #CHECKER_POOL} and waits for all of them.
+   *
+   * <p>On an interrupt, the running tasks are interrupted and waited for before this throws.
+   *
+   * <p>The tasks stop early when interrupted and return with the interrupt bit set. This throws if
+   * any task did so, even if the calling thread wasn't interrupted, because the tasks that stopped
+   * early leave the result incomplete.
+   */
+  private static void runInParallel(Collection<Runnable> tasks) throws InterruptedException {
+    CheckerVisitor visitor = new CheckerVisitor();
+    AtomicBoolean taskInterrupted = new AtomicBoolean();
+    for (Runnable task : tasks) {
+      visitor.execute(
+          () -> {
+            task.run();
+            if (Thread.currentThread().isInterrupted()) {
+              taskInterrupted.set(true);
+            }
+          });
+    }
+    visitor.awaitQuiescence(/* interruptWorkers= */ true);
+    if (taskInterrupted.get()) {
+      throw new InterruptedException();
+    }
+  }
+
+  private static final class CheckerVisitor extends AbstractQueueVisitor {
+    CheckerVisitor() {
+      super(
+          CHECKER_POOL,
+          ExecutorOwnership.SHARED,
+          ExceptionHandlingMode.FAIL_FAST,
+          ErrorClassifier.DEFAULT);
+    }
   }
 
   /** An immutable {@link com.google.devtools.build.skyframe.Differencer.DiffWithDelta}. */
