@@ -1484,6 +1484,78 @@ EOF
   do_test_prefetcher_recreate_dir
 }
 
+function test_prefetcher_recreate_symlink_parent_dir() {
+  # Regression test for https://github.com/bazelbuild/bazel/issues/32451.
+  # Test that the prefetcher recreates the parent directory of a symlink output
+  # when the output tree was externally modified after the symlink action ran.
+  cat > defs.bzl <<'EOF'
+def _symlink_impl(ctx):
+  out = ctx.actions.declare_file(ctx.label.name)
+  ctx.actions.symlink(output = out, target_file = ctx.file.src)
+  return DefaultInfo(files = depset([out]))
+
+symlink = rule(
+  implementation = _symlink_impl,
+  attrs = {"src": attr.label(allow_single_file = True)},
+)
+EOF
+  cat > BUILD <<'EOF'
+genrule(
+  name = "gen",
+  outs = ["gen.txt"],
+  cmd = "echo hello > $@",
+  visibility = ["//pkg:__pkg__"],
+)
+
+genrule(
+  name = "consumer",
+  srcs = ["//pkg:link.txt"],
+  outs = ["consumer.txt"],
+  cmd = "cat $< > $@",
+  # Runs locally, so the symlink has to be prefetched.
+  tags = ["no-remote"],
+)
+EOF
+  # The symlink lives in its own package, so that nothing else creates its
+  # parent directory.
+  mkdir -p pkg
+  cat > pkg/BUILD <<'EOF'
+load("//:defs.bzl", "symlink")
+
+symlink(
+  name = "link.txt",
+  src = "//:gen",
+  visibility = ["//visibility:public"],
+)
+EOF
+
+  # Populate the remote cache.
+  bazel build \
+    --remote_cache=grpc://localhost:${worker_port} \
+    //:consumer >& $TEST_log || fail "Failed to build //:consumer"
+
+  # Rebuild from remote cache hits, so that the target of the symlink is only
+  # stored remotely.
+  bazel clean >& $TEST_log
+  bazel build \
+    --remote_cache=grpc://localhost:${worker_port} \
+    //:consumer >& $TEST_log || fail "Failed to build //:consumer"
+
+  # Delete the output tree, but keep the action cache.
+  local output_path
+  output_path=$(bazel info output_path)
+  chmod -R +w "$output_path"
+  rm -rf "$output_path"
+
+  bazel build \
+    --remote_cache=grpc://localhost:${worker_port} \
+    //:consumer >& $TEST_log || fail "Failed to build //:consumer"
+
+  [[ -L bazel-bin/pkg/link.txt ]] \
+      || fail "Expected bazel-bin/pkg/link.txt to be a symlink"
+  assert_equals "hello" "$(cat bazel-bin/consumer.txt)"
+}
+
 function test_remote_cache_intermediate_outputs_toplevel() {
   # test that remote cache is hit when intermediate output is not executable in remote download toplevel mode
   touch WORKSPACE
