@@ -743,6 +743,71 @@ public final class BuildConfigurationFunctionTest extends BuildViewTestCase {
   }
 
   @Test
+  public void testPlatformInOutputDir_sameNameInOtherRepo() throws Exception {
+    writeAllowlistFile();
+    scratch.appendFile(
+        "MODULE.bazel",
+        "bazel_dep(name = 'r')",
+        "local_path_override(module_name = 'r', path = '/r')");
+    scratch.file("/r/MODULE.bazel", "module(name = 'r')");
+    scratch.file("/r/platforms/BUILD", "platform(name = 'linux_x86_64')");
+    scratch.file("platforms/BUILD", "platform(name = 'linux_x86_64')");
+    scratch.file(
+        "test/rules.bzl",
+        """
+        load("//myinfo:myinfo.bzl", "MyInfo")
+
+        def _other_repo_transition_impl(settings, attr):
+            return {"//command_line_option:platforms": ["@r//platforms:linux_x86_64"]}
+
+        other_repo_transition = transition(
+            implementation = _other_repo_transition_impl,
+            inputs = [],
+            outputs = ["//command_line_option:platforms"],
+        )
+
+        def _impl(ctx):
+            on_other_repo = ctx.attr.on_other_repo[0] if ctx.attr.on_other_repo else None
+            return MyInfo(on_exec = ctx.attr.on_exec, on_other_repo = on_other_repo)
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "on_exec": attr.label(cfg = "exec"),
+                "on_other_repo": attr.label(cfg = other_repo_transition),
+            },
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//test:rules.bzl", "my_rule")
+
+        my_rule(
+            name = "test",
+            on_exec = ":dep",
+            on_other_repo = ":dep",
+        )
+
+        my_rule(name = "dep")
+        """);
+    invalidatePackages();
+    useConfiguration(
+        "--compilation_mode=fastbuild",
+        "--platforms=//platforms:linux_x86_64",
+        "--host_platform=@r//platforms:linux_x86_64");
+
+    var test = getConfiguredTarget("//test");
+    assertThat(getMnemonic(test)).isEqualTo("linux_x86_64-fastbuild");
+
+    var onOtherRepo = (ConfiguredTarget) getMyInfoFromTarget(test).getValue("on_other_repo");
+    assertThat(getMnemonic(onOtherRepo)).isEqualTo("r+_linux_x86_64-fastbuild");
+
+    var onExec = (ConfiguredTarget) getMyInfoFromTarget(test).getValue("on_exec");
+    assertThat(getMnemonic(onExec)).isEqualTo("r+_linux_x86_64-opt-exec");
+  }
+
+  @Test
   public void testPlatformWithNoCPUConstraint_emptyTargetCpu() throws Exception {
     scratch.file(
         "platforms/BUILD",
