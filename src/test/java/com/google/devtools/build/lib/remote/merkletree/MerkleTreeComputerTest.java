@@ -704,6 +704,362 @@ public class MerkleTreeComputerTest {
             MerkleTreeComputer.BlobPolicy.KEEP);
   }
 
+  @Test
+  public void externalSubtree_reusesDirectoryDigestsAndInvalidatesChangedMetadata()
+      throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var first = createSourceFile(metadata, "external/repo/include/a.h", "first");
+    var second = createSourceFile(metadata, "external/repo/include/b.h", "second");
+    var spawn = new SpawnBuilder().withInputs(first, second).build();
+    var digestUtil = new CountingDigestUtil();
+    var computer = new MerkleTreeComputer(digestUtil, null, "request", "command");
+
+    var original = buildDiscarded(computer, spawn, metadata);
+    assertThat(digestUtil.directoryHashes.getAndSet(0)).isEqualTo(4);
+    var cached =
+        buildDiscarded(computer, new SpawnBuilder().withInputs(first, second).build(), metadata);
+    assertThat(cached).isEqualTo(original);
+    // Only the execroot and external directory need hashing after the repository cache hit.
+    assertThat(digestUtil.directoryHashes.getAndSet(0)).isEqualTo(2);
+
+    FileSystemUtils.writeContentAsLatin1(first.getPath(), "other");
+    metadata.put(first, FileArtifactValue.createForTesting(first));
+    var changed = buildDiscarded(computer, spawn, metadata);
+    assertThat(digestUtil.directoryHashes.get()).isEqualTo(4);
+    assertThat(changed.digest()).isNotEqualTo(original.digest());
+    assertMatchesRetained(computer, spawn, metadata, changed);
+  }
+
+  @Test
+  public void externalSubtree_differentInputSetsAndRepositories() throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var first = createSourceFile(metadata, "external/repo/a", "a");
+    var second = createSourceFile(metadata, "external/repo/b", "b");
+    var other = createSourceFile(metadata, "external/repository/a", "a");
+    var local = createSourceFile(metadata, "local/file", "local");
+    var computer = createMerkleTreeComputer(null);
+
+    for (var inputs :
+        ImmutableList.of(
+            ImmutableList.of(first, second, other, local),
+            ImmutableList.of(first, other, local),
+            ImmutableList.of(second, local),
+            ImmutableList.of(first, second, other, local))) {
+      var spawn = new SpawnBuilder().withInputs(inputs).build();
+      assertMatchesRetained(computer, spawn, metadata, buildDiscarded(computer, spawn, metadata));
+    }
+  }
+
+  @Test
+  public void externalSubtree_duplicateInputsAreStagedOnce() throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var input = createSourceFile(metadata, "external/repo/dir/file", "content");
+    var spawn =
+        new SimpleSpawn(
+            new FakeOwner("Mnemonic", "progress message", "//dummy:label"),
+            ImmutableList.of("cmd"),
+            ImmutableMap.of(),
+            ImmutableMap.of(),
+            SpawnInputs.of(
+                NestedSetBuilder.<ActionInput>create(Order.STABLE_ORDER, input),
+                NestedSetBuilder.<ActionInput>create(Order.STABLE_ORDER, input),
+                ImmutableList.of()),
+            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+            ImmutableSet.of(),
+            /* mandatoryOutputs= */ null,
+            ResourceSet.ZERO);
+    var computer = createMerkleTreeComputer(null);
+    var tree = buildDiscarded(computer, spawn, metadata);
+
+    assertThat(tree.inputFiles()).isEqualTo(1);
+    assertMatchesRetained(computer, spawn, metadata, tree);
+  }
+
+  @Test
+  public void externalSubtree_mixedSourceAndGeneratedFilesAreNotCollapsed() throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var source = createSourceFile(metadata, "external/repo/include/source.h", "source");
+    var root =
+        ArtifactRoot.asDerivedRoot(execRoot, ArtifactRoot.RootType.OUTPUT, "external", "repo");
+    var generated = ActionsTestUtil.createArtifact(root, "include/generated.h");
+    generated.getPath().getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(generated.getPath(), "generated");
+    metadata.put(generated, FileArtifactValue.createForTesting(generated));
+    var spawn = new SpawnBuilder().withInputs(source, generated).build();
+    var digestUtil = new CountingDigestUtil();
+    var computer = new MerkleTreeComputer(digestUtil, null, "request", "command");
+
+    var first = buildDiscarded(computer, spawn, metadata);
+    int hashes = digestUtil.directoryHashes.getAndSet(0);
+    assertThat(buildDiscarded(computer, spawn, metadata)).isEqualTo(first);
+    assertThat(digestUtil.directoryHashes.get()).isEqualTo(hashes);
+    assertMatchesRetained(computer, spawn, metadata, first);
+  }
+
+  @Test
+  public void externalSubtree_sourceDirectoriesSubsumeExplicitChildren() throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var child = createSourceFile(metadata, "external/repo/include/file", "child");
+    var directory =
+        ActionsTestUtil.createArtifactWithExecPath(
+            ArtifactRoot.asSourceRoot(Root.fromPath(execRoot)),
+            PathFragment.create("external/repo/include"));
+    metadata.put(directory, FileArtifactValue.createForTesting(directory));
+    var computer = createMerkleTreeComputer(null);
+    var spawn = new SpawnBuilder().withInputs(directory, child).build();
+    var tree = buildDiscarded(computer, spawn, metadata);
+
+    assertThat(tree.inputFiles()).isEqualTo(1);
+    assertMatchesRetained(computer, spawn, metadata, tree);
+  }
+
+  @Test
+  public void externalSubtree_respectsToolInputs() throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var input = createSourceFile(metadata, "external/repo/include/tool", "tool");
+    var spawn = new SpawnBuilder().withInputs(input).build();
+    var computer = createMerkleTreeComputer(null);
+    var nonTool = buildDiscarded(computer, spawn, metadata);
+    var tools = ImmutableSet.of(input.getExecPath());
+    var tree =
+        computer.buildForSpawn(
+            spawn,
+            tools,
+            null,
+            createSpawnExecutionContext(spawn, metadata),
+            MerkleTreeComputer.BlobPolicy.DISCARD);
+    var retained =
+        computer.buildForSpawn(
+            spawn,
+            tools,
+            null,
+            createSpawnExecutionContext(spawn, metadata),
+            MerkleTreeComputer.BlobPolicy.KEEP);
+
+    assertThat(tree.digest()).isNotEqualTo(nonTool.digest());
+    assertThat(tree.digest()).isEqualTo(retained.digest());
+    assertThat(tree.inputFiles()).isEqualTo(retained.inputFiles());
+    assertThat(tree.inputBytes()).isEqualTo(retained.inputBytes());
+  }
+
+  @Test
+  public void externalSubtree_respectsPathMapping() throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var input = createSourceFile(metadata, "external/repo/include/file", "content");
+    PathMapper mapper = path -> PathFragment.create("mapped").getRelative(path);
+    var spawn = new SpawnBuilder().withInputs(input).setPathMapper(mapper).build();
+    var computer = createMerkleTreeComputer(null);
+    assertMatchesRetained(computer, spawn, metadata, buildDiscarded(computer, spawn, metadata));
+  }
+
+  @Test
+  public void externalSubtree_pathMappedSpawnsReuseDirectoryDigests() throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var first = createSourceFile(metadata, "external/repo/include/a.h", "first");
+    var second = createSourceFile(metadata, "external/repo/include/b.h", "second");
+    var spawn =
+        new SpawnBuilder()
+            .withInputs(first, second)
+            .setPathMapper(MerkleTreeComputerTest::stripConfig)
+            .build();
+    var digestUtil = new CountingDigestUtil();
+    var computer = createCountingMerkleTreeComputer(digestUtil);
+
+    var original = buildDiscarded(computer, spawn, metadata);
+    assertThat(digestUtil.directoryHashes.getAndSet(0)).isEqualTo(4);
+    assertThat(buildDiscarded(computer, spawn, metadata)).isEqualTo(original);
+    // Only the execroot and external directory need hashing after the repository cache hit.
+    assertThat(digestUtil.directoryHashes.getAndSet(0)).isEqualTo(2);
+
+    // The subtree is unaffected by path mapping and thus also shared with unmapped spawns.
+    var unmappedSpawn = new SpawnBuilder().withInputs(first, second).build();
+    assertThat(buildDiscarded(computer, unmappedSpawn, metadata)).isEqualTo(original);
+    assertThat(digestUtil.directoryHashes.getAndSet(0)).isEqualTo(2);
+
+    FileSystemUtils.writeContentAsLatin1(first.getPath(), "other");
+    metadata.put(first, FileArtifactValue.createForTesting(first));
+    var changed = buildDiscarded(computer, spawn, metadata);
+    assertThat(digestUtil.directoryHashes.get()).isEqualTo(4);
+    assertThat(changed.digest()).isNotEqualTo(original.digest());
+    assertMatchesRetained(computer, spawn, metadata, changed);
+  }
+
+  @Test
+  public void externalSubtree_pathMappedSpawnWithMixedInputs() throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var treeFile = addTreeArtifactWithFile(metadata, "tree", "tree");
+    var inputs =
+        ImmutableList.<ActionInput>of(
+            createSourceFile(metadata, "a/local.h", "local"),
+            createSourceFile(metadata, "external-sibling/a.h", "sibling"),
+            createSourceFile(metadata, "external/repo/include/a.h", "a"),
+            createSourceFile(metadata, "external/repo/include/z.h", "z"),
+            createSourceFile(metadata, "external/repo-2/a.h", "a"),
+            createSourceFile(metadata, "z/local.h", "local"),
+            // Mapping reverses the order of these two.
+            createGeneratedFile(metadata, "arm", "z.h", "z"),
+            createGeneratedFile(metadata, "k8", "a.h", "a"),
+            // Mapping makes these two collide.
+            createGeneratedFile(metadata, "arm", "external/repo/include/m.h", "m"),
+            createGeneratedFile(metadata, "k8", "external/repo/include/m.h", "m"),
+            treeFile.getParent(),
+            ActionsTestUtil.createVirtualActionInput("outputs/k8/bin/tool.params", "--flag"));
+    var output =
+        ActionsTestUtil.createTreeArtifactWithGeneratingAction(
+            generatedRoot("k8"), "external/repo/output_dir");
+    var spawn =
+        new SpawnBuilder()
+            .withInputs(inputs)
+            .withOutput(output)
+            .setPathMapper(MerkleTreeComputerTest::stripConfig)
+            .build();
+    var digestUtil = new CountingDigestUtil();
+    var computer = createCountingMerkleTreeComputer(digestUtil);
+
+    var first = buildDiscarded(computer, spawn, metadata);
+    int hashes = digestUtil.directoryHashes.getAndSet(0);
+    var second = buildDiscarded(computer, spawn, metadata);
+    // external/repo, external/repo/include, external/repo-2 and the subtree of the tree artifact.
+    assertThat(digestUtil.directoryHashes.get()).isEqualTo(hashes - 4);
+    assertMatchesRetained(computer, spawn, metadata, first);
+    assertMatchesRetained(computer, spawn, metadata, second);
+  }
+
+  @Test
+  public void externalSubtree_filesMappedIntoOrOutOfRepositoryAreNotCollapsed() throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var before = createSourceFile(metadata, "external/interleaved/a.h", "a");
+    var after = createSourceFile(metadata, "external/interleaved/z.h", "z");
+    var generated = createGeneratedFile(metadata, "k8", "m.h", "m");
+    var stays = createSourceFile(metadata, "external/moved/a.h", "a");
+    var moves = createSourceFile(metadata, "external/moved/b.h", "b");
+    var renamed = createSourceFile(metadata, "external/renamed/a.h", "a");
+    var reused = createSourceFile(metadata, "external/reused/a.h", "a");
+    var mapping =
+        ImmutableMap.of(
+            generated.getExecPath(), PathFragment.create("external/interleaved/m.h"),
+            moves.getExecPath(), PathFragment.create("local/b.h"),
+            renamed.getExecPath(), PathFragment.create("external/renamed/b.h"));
+    var inputs = ImmutableList.of(before, after, generated, stays, moves, renamed, reused);
+    var unmappedSpawn = new SpawnBuilder().withInputs(inputs).build();
+    var spawn =
+        new SpawnBuilder()
+            .withInputs(inputs)
+            .setPathMapper(path -> mapping.getOrDefault(path, path))
+            .build();
+    var digestUtil = new CountingDigestUtil();
+    var computer = createCountingMerkleTreeComputer(digestUtil);
+
+    // Fill the cache with the unmapped subtrees, none of which may be used for a changed one.
+    assertMatchesRetained(
+        computer, unmappedSpawn, metadata, buildDiscarded(computer, unmappedSpawn, metadata));
+    var first = buildDiscarded(computer, spawn, metadata);
+    digestUtil.directoryHashes.set(0);
+    var second = buildDiscarded(computer, spawn, metadata);
+    // The execroot, local, external, external/interleaved and external/renamed. The remaining
+    // files of external/moved and external/reused are reused.
+    assertThat(digestUtil.directoryHashes.get()).isEqualTo(5);
+    assertMatchesRetained(computer, spawn, metadata, first);
+    assertMatchesRetained(computer, spawn, metadata, second);
+  }
+
+  @Test
+  public void externalSubtree_collapsedDirectoryIsNotMapped() throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var input = createSourceFile(metadata, "external/repo/include/file", "content");
+    PathMapper mapper =
+        path ->
+            path.equals(input.getExecPath())
+                ? path
+                : PathFragment.create("mapped").getRelative(path);
+    var spawn = new SpawnBuilder().withInputs(input).setPathMapper(mapper).build();
+    var computer = createMerkleTreeComputer(/* uploader= */ null);
+    assertMatchesRetained(computer, spawn, metadata, buildDiscarded(computer, spawn, metadata));
+  }
+
+  /** Replaces the configuration segment of paths below the output root. */
+  private static PathFragment stripConfig(PathFragment path) {
+    return path.segmentCount() > 2 && path.getSegment(0).equals("outputs")
+        ? PathFragment.create("outputs/cfg").getRelative(path.subFragment(2))
+        : path;
+  }
+
+  private ArtifactRoot generatedRoot(String config) {
+    return ArtifactRoot.asDerivedRoot(
+        execRoot, ArtifactRoot.RootType.OUTPUT, "outputs", config, "bin");
+  }
+
+  private Artifact createGeneratedFile(
+      FakeActionInputFileCache metadata, String config, String path, String content)
+      throws IOException {
+    var artifact = ActionsTestUtil.createArtifact(generatedRoot(config), path);
+    artifact.getPath().getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(artifact.getPath(), content);
+    metadata.put(artifact, FileArtifactValue.createForTesting(artifact));
+    return artifact;
+  }
+
+  private static MerkleTreeComputer createCountingMerkleTreeComputer(
+      CountingDigestUtil digestUtil) {
+    var computer =
+        new MerkleTreeComputer(
+            digestUtil, /* remoteExecutionCache= */ null, "request", "command");
+    // Discard the digest of the empty blob computed by the constructor.
+    digestUtil.directoryHashes.set(0);
+    return computer;
+  }
+
+  private Artifact createSourceFile(FakeActionInputFileCache metadata, String path, String content)
+      throws IOException {
+    var artifact =
+        ActionsTestUtil.createArtifactWithExecPath(
+            ArtifactRoot.asSourceRoot(Root.fromPath(execRoot)),
+            PathFragment.create(unicodeToInternal(path)));
+    artifact.getPath().getParentDirectory().createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(artifact.getPath(), content);
+    metadata.put(artifact, FileArtifactValue.createForTesting(artifact));
+    return artifact;
+  }
+
+  private MerkleTree buildDiscarded(
+      MerkleTreeComputer computer, Spawn spawn, InputMetadataProvider metadata) throws Exception {
+    return computer.buildForSpawn(
+        spawn,
+        ImmutableSet.of(),
+        null,
+        createSpawnExecutionContext(spawn, metadata),
+        MerkleTreeComputer.BlobPolicy.DISCARD);
+  }
+
+  private void assertMatchesRetained(
+      MerkleTreeComputer computer, Spawn spawn, InputMetadataProvider metadata, MerkleTree tree)
+      throws Exception {
+    var retained =
+        computer.buildForSpawn(
+            spawn,
+            ImmutableSet.of(),
+            null,
+            createSpawnExecutionContext(spawn, metadata),
+            MerkleTreeComputer.BlobPolicy.KEEP_AND_REUPLOAD);
+    assertThat(tree.digest()).isEqualTo(retained.digest());
+    assertThat(tree.inputFiles()).isEqualTo(retained.inputFiles());
+    assertThat(tree.inputBytes()).isEqualTo(retained.inputBytes());
+  }
+
+  private static final class CountingDigestUtil extends DigestUtil {
+    final AtomicInteger directoryHashes = new AtomicInteger();
+
+    CountingDigestUtil() {
+      super(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
+    }
+
+    @Override
+    public Digest compute(byte[] data, int offset, int length) {
+      directoryHashes.incrementAndGet();
+      return super.compute(data, offset, length);
+    }
+  }
+
   /** Relative paths covering the empty path, nesting, siblings and segments sharing a prefix. */
   private static final class PathProvider extends TestParameterValuesProvider {
     @Override
@@ -733,13 +1089,15 @@ public class MerkleTreeComputerTest {
   @Test
   public void buildForSpawn_directoryTransitions(
       @TestParameter(valuesProvider = DirectoryProvider.class) String firstDirectory,
-      @TestParameter(valuesProvider = DirectoryProvider.class) String secondDirectory)
+      @TestParameter(valuesProvider = DirectoryProvider.class) String secondDirectory,
+      @TestParameter boolean external)
       throws Exception {
     var sourceRoot = ArtifactRoot.asSourceRoot(Root.fromPath(execRoot));
     var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
     var fakeFileCache = new FakeActionInputFileCache();
     var spawnBuilder = new SpawnBuilder();
-    var directories = ImmutableList.of(firstDirectory, secondDirectory);
+    var prefix = external ? "external/repo/" : "";
+    var directories = ImmutableList.of(prefix + firstDirectory, prefix + secondDirectory);
     for (int i = 0; i < directories.size(); i++) {
       var execPath =
           PathFragment.create(unicodeToInternal(directories.get(i))).getRelative("file" + i);
@@ -834,9 +1192,15 @@ public class MerkleTreeComputerTest {
   }
 
   @Test
-  public void allInputsScrubbed_producesEmptyTree() throws Exception {
+  public void allInputsScrubbed_producesEmptyTree(@TestParameter boolean external)
+      throws Exception {
     var fakeFileCache = new FakeActionInputFileCache();
-    var artifact = ActionsTestUtil.createArtifact(artifactRoot, "dir/file");
+    var artifact =
+        external
+            ? ActionsTestUtil.createArtifactWithExecPath(
+                ArtifactRoot.asSourceRoot(Root.fromPath(execRoot)),
+                PathFragment.create("external/repo/dir/file"))
+            : ActionsTestUtil.createArtifact(artifactRoot, "dir/file");
     artifact.getPath().getParentDirectory().createDirectoryAndParents();
     FileSystemUtils.writeContentAsLatin1(artifact.getPath(), "content");
     fakeFileCache.put(artifact, FileArtifactValue.createForTesting(artifact));
