@@ -235,6 +235,9 @@ public final class TargetPatternPhaseValue implements SkyValue {
     @Nullable private final TestFilter testFilter;
     private final boolean keepGoing;
 
+    // TestFilter hashes enum values, so the cached hash must stay local to this JVM.
+    private transient int hashCode;
+
     private TargetPatternPhaseKey(
         ImmutableList<String> targetPatterns,
         PathFragment offset,
@@ -324,6 +327,18 @@ public final class TargetPatternPhaseValue implements SkyValue {
 
     @Override
     public int hashCode() {
+      int h = hashCode;
+      if (h == 0) {
+        h = computeHashCode();
+        if (h == 0) {
+          h = 1; // Reserve zero for an uncomputed hash.
+        }
+        hashCode = h;
+      }
+      return h;
+    }
+
+    private int computeHashCode() {
       return Objects.hash(
           targetPatterns,
           offset,
