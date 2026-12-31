@@ -979,7 +979,7 @@ public abstract class CoreOptions extends FragmentOptions implements Cloneable {
       documentationCategory = OptionDocumentationCategory.EXECUTION_STRATEGY,
       metadataTags = OptionMetadataTag.EXPERIMENTAL,
       effectTags = {OptionEffectTag.LOADING_AND_ANALYSIS, OptionEffectTag.EXECUTION},
-      help = "Whether to make source manifest actions remotable")
+      help = "Allow remote writes for source manifests unless needed to stage local runfiles.")
   public abstract boolean getRemotableSourceManifestActions();
 
   @Option(
