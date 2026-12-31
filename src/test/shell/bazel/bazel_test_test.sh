@@ -1343,7 +1343,7 @@ function test_test_with_nobuild_runfile_manifests() {
   mkdir -p dir
   add_rules_shell "MODULE.bazel"
 
-  touch dir/test.sh
+  echo '#!/bin/sh' > dir/test.sh
   chmod u+x dir/test.sh
   cat <<'EOF' > dir/BUILD
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
@@ -1352,11 +1352,18 @@ sh_test(
     srcs = ['test.sh'],
 )
 EOF
-  bazel test --nobuild_runfile_manifests --spawn_strategy=local --test_output=errors //dir:test >& $TEST_log && fail "should have failed"
-  expect_log "ERROR: RUNFILES_DIR does not exist. This can happen when using --nobuild_runfile_manifests with local execution."
-  bazel test --nobuild_runfile_manifests --spawn_strategy=standalone --test_output=errors //dir:test >& $TEST_log && fail "should have failed"
-  expect_log "ERROR: RUNFILES_DIR does not exist. This can happen when using --nobuild_runfile_manifests with local execution."
-  bazel test --nobuild_runfile_manifests --spawn_strategy=sandboxed //dir:test >& $TEST_log || fail "should have succeeded"
+  local -a args=(test --nobuild_runfile_manifests //dir:test)
+  bazel "${args[@]}" --spawn_strategy=local >& "$TEST_log" && fail "ran without a manifest"
+  expect_log "Unsandboxed execution requires --build_runfile_manifests"
+
+  bazel build //dir:test || fail "could not stage the initial tree"
+  [[ -f bazel-bin/dir/test.runfiles/MANIFEST ]] || fail "expected a manifest"
+  bazel "${args[@]}" --spawn_strategy=standalone >& "$TEST_log" && fail "reused a leftover tree"
+  expect_log "Unsandboxed execution requires --build_runfile_manifests"
+
+  bazel "${args[@]}" --spawn_strategy=sandboxed || fail "sandboxed test failed"
+  bazel "${args[@]}" --spawn_strategy=local >& "$TEST_log" || fail "cache hit required staging"
+  expect_log "(cached) PASSED"
 }
 
 function test_test_with_reserved_env_variable() {

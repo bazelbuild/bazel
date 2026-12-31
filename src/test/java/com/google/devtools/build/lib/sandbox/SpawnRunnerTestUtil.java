@@ -94,7 +94,7 @@ public final class SpawnRunnerTestUtil {
     }
 
     @Override
-    public ListenableFuture<Void> prefetchInputs() {
+    public ListenableFuture<Void> prefetchInputs(@Nullable Iterable<? extends ActionInput> inputs) {
       prefetchCalled = true;
       return immediateVoidFuture();
     }

@@ -801,8 +801,9 @@ This option, which is enabled by default, specifies whether runfiles manifests
 should be written to the output tree.
 Disabling it implies `--nobuild_runfile_links`.
 
-It can be disabled when executing tests remotely, as runfiles trees will
-be created remotely from in-memory manifests.
+Remote and sandboxed execution can stage runfiles without a manifest file.
+If an action with runfiles needs to execute locally outside a sandbox, enable
+this option so Bazel can refresh any runfiles left by earlier builds.
 
 #### `--[no]discard_analysis_cache` {#discard-analysis-cache}
 
