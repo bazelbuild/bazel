@@ -31,6 +31,7 @@ import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.rules.repository.RepositoryDirectoryValue;
 import com.google.devtools.build.lib.util.TestType;
+import com.google.devtools.build.lib.vfs.OsPathPolicy;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.RootedPath;
@@ -295,8 +296,21 @@ public class ExternalFilesHelper {
     if (packageLocator.getPathEntries().contains(rootedPath.getRoot())) {
       return FileType.INTERNAL;
     }
-    Path path = rootedPath.asPath();
+    Path root = rootedPath.getRoot().asPath();
     var repoContentsCachePath = repoContentsCachePathSupplier.get();
+    // Skip the join when every descendant of root is an EXTERNAL_REPO path. As in
+    // PathFragment.getRelative, normalization can change the root itself on Windows.
+    var suffix = rootedPath.getRootRelativePath();
+    if (root != null
+        && packageLocator.isUnderExternalRepoDir(root)
+        && OsPathPolicy.HOST_POLICY.needsToNormalizeSuffix(suffix.getPathString())
+            == OsPathPolicy.NORMALIZED
+        && (repoContentsCachePath == null
+            || (!root.startsWith(repoContentsCachePath)
+                && !repoContentsCachePath.startsWith(root)))) {
+      return FileType.EXTERNAL_REPO;
+    }
+    Path path = rootedPath.asPath();
     if (repoContentsCachePath != null
         && path.startsWith(repoContentsCachePath)
         && !path.relativeTo(repoContentsCachePath).isMultiSegment()) {

@@ -30,9 +30,11 @@ import com.google.devtools.build.lib.cmdline.LabelConstants;
 import com.google.devtools.build.lib.pkgcache.PathPackageLocator;
 import com.google.devtools.build.lib.skyframe.DirtinessCheckerUtils.UnionDirtinessChecker;
 import com.google.devtools.build.lib.skyframe.ExternalFilesHelper.ExternalFileAction;
+import com.google.devtools.build.lib.skyframe.ExternalFilesHelper.FileType;
 import com.google.devtools.build.lib.skyframe.SkyValueDirtinessChecker.DirtyResult;
 import com.google.devtools.build.lib.testutil.ManualClock;
 import com.google.devtools.build.lib.testutil.TestConstants;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.DigestUtils;
 import com.google.devtools.build.lib.vfs.FileSystem;
@@ -107,6 +109,66 @@ public final class DirtinessCheckerUtilsTest {
             createMissingDiffChecker()
                 .applies(RootedPath.toRootedPath(Root.absoluteRoot(fs), pkgRoot.asFragment())))
         .isFalse();
+  }
+
+  private static FileType classify(ExternalFilesHelper helper, Root root, String suffix) {
+    return helper.getAndNoteFileType(RootedPath.toRootedPath(root, PathFragment.create(suffix)));
+  }
+
+  @Test
+  public void externalRepoRoot_classifiesNormalizedPaths() {
+    Path external = outputBase.getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION);
+    Root repo = Root.fromPath(external.getChild("a"));
+    assertThat(classify(externalFilesHelper, repo, "pkg/source")).isEqualTo(FileType.EXTERNAL_REPO);
+    assertThat(classify(externalFilesHelper, repo, "../b/source"))
+        .isEqualTo(FileType.EXTERNAL_REPO);
+    assertThat(classify(externalFilesHelper, repo, "../../out")).isEqualTo(FileType.OUTPUT);
+    assertThat(classify(externalFilesHelper, repo, "../../../outside"))
+        .isEqualTo(FileType.EXTERNAL_OTHER);
+
+    pkgLocator.set(
+        new PathPackageLocator(
+            outputBase,
+            ImmutableList.of(repo),
+            BazelSkyframeExecutorConstants.BUILD_FILES_BY_PRIORITY));
+    assertThat(classify(externalFilesHelper, repo, "pkg/source")).isEqualTo(FileType.INTERNAL);
+  }
+
+  @Test
+  public void externalRepoRoot_honorsHostPathNormalization() {
+    Path external = outputBase.getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION);
+    Root repo = Root.fromPath(external.getChild("a"));
+    // Joining this Linux filename on Windows resolves ".." twice.
+    var suffix = PathFragment.createForOs("..\\..\\out", OS.LINUX);
+    var file = RootedPath.toRootedPath(repo, suffix);
+    var absolute = RootedPath.toRootedPath(Root.absoluteRoot(fs), file.asPath());
+    assertThat(externalFilesHelper.getAndNoteFileType(file))
+        .isEqualTo(externalFilesHelper.getAndNoteFileType(absolute));
+  }
+
+  private ExternalFilesHelper helperWithRepoCache(Path cache) {
+    return ExternalFilesHelper.createForTesting(
+        pkgLocator,
+        ExternalFileAction.DEPEND_ON_EXTERNAL_PKG_FOR_EXTERNAL_REPO_PATHS,
+        directories,
+        () -> cache);
+  }
+
+  @Test
+  public void externalRepoRoot_preservesCacheDirectoryClassification() {
+    Path external = outputBase.getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION);
+    Path repository = external.getChild("repo");
+    Root repo = Root.fromPath(repository);
+
+    var cacheInRepo = helperWithRepoCache(repository.getChild("cache"));
+    assertThat(classify(cacheInRepo, repo, "cache")).isEqualTo(FileType.REPO_CONTENTS_CACHE_DIRS);
+    assertThat(classify(cacheInRepo, repo, "cache/key"))
+        .isEqualTo(FileType.REPO_CONTENTS_CACHE_DIRS);
+    assertThat(classify(cacheInRepo, repo, "cache/key/file")).isEqualTo(FileType.EXTERNAL_REPO);
+
+    var repoInCache = helperWithRepoCache(external);
+    assertThat(classify(repoInCache, repo, "")).isEqualTo(FileType.REPO_CONTENTS_CACHE_DIRS);
+    assertThat(classify(repoInCache, repo, "file")).isEqualTo(FileType.EXTERNAL_REPO);
   }
 
   @Test

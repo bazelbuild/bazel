@@ -1516,6 +1516,7 @@ java_test(
         "//src/main/java/com/google/devtools/build/lib/skyframe:dirtiness_checker_utils",
         "//src/main/java/com/google/devtools/build/lib/skyframe:external_files_helper",
         "//src/main/java/com/google/devtools/build/lib/skyframe:sky_value_dirtiness_checker",
+        "//src/main/java/com/google/devtools/build/lib/util:os",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/build/lib/vfs:pathfragment",
         "//src/main/java/com/google/devtools/build/lib/vfs/inmemoryfs",
