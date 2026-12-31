@@ -51,6 +51,31 @@ public class NestedSetFingerprintCacheTest {
     cache = new TestNestedSetFingerprintCache();
   }
 
+  private record Leaf(String name) implements NestedSetsShouldBeInternedByEquality {}
+
+  private static NestedSet<Leaf> child() {
+    return NestedSetInterner.internUnowned(
+        NestedSetBuilder.<Leaf>stableOrder().add(new Leaf("a")).add(new Leaf("b")).buildUnowned());
+  }
+
+  private String fingerprintOfUnion(NestedSet<Leaf> first, NestedSet<Leaf> second) {
+    Fingerprint fp = new Fingerprint();
+    cache.addNestedSetToFingerprint(
+        fp,
+        NestedSetBuilder.<Leaf>stableOrder().addTransitive(first).addTransitive(second).build());
+    return fp.hexDigestAndReset();
+  }
+
+  @Test
+  public void fingerprintOfUnownedUnion_survivesInternerEviction() {
+    NestedSet<Leaf> first = child();
+    String before = fingerprintOfUnion(first, child());
+
+    NestedSetInterner.clear();
+
+    assertThat(fingerprintOfUnion(first, child())).isEqualTo(before);
+  }
+
   @Test
   public void testBasic() throws Exception {
     NestedSet<String> nestedSet = NestedSetBuilder.<String>stableOrder().add("a").add("b").build();
