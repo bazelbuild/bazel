@@ -70,7 +70,6 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -195,17 +194,6 @@ final class WorkerSpawnRunner implements SpawnRunner {
                 String.format(
                     "%s worker %s", spawn.getMnemonic(), spawn.getResourceOwner().describe()))) {
 
-      try (var s = Profiler.instance().profile("updateRunfiles")) {
-        List<RunfilesTree> runfilesTrees = new ArrayList<>();
-        for (ActionInput toolFile : spawn.getToolFiles().toList()) {
-          if ((toolFile instanceof Artifact) && ((Artifact) toolFile).isRunfilesTree()) {
-            runfilesTrees.add(
-                context.getInputMetadataProvider().getRunfilesMetadata(toolFile).getRunfilesTree());
-          }
-        }
-        runfilesTreeUpdater.updateRunfiles(runfilesTrees);
-      }
-
       InputMetadataProvider inputFileCache = context.getInputMetadataProvider();
 
       SandboxInputs inputFiles;
@@ -262,7 +250,7 @@ final class WorkerSpawnRunner implements SpawnRunner {
       Map<VirtualActionInput, byte[]> virtualInputDigests,
       InputMetadataProvider inputFileCache,
       WorkerKey key)
-      throws IOException, InterruptedException {
+      throws ExecException, IOException, InterruptedException {
     WorkRequest.Builder requestBuilder = WorkRequest.newBuilder();
     for (String flagfile : flagfiles) {
       expandArgument(inputFiles, flagfile, requestBuilder);
@@ -273,9 +261,17 @@ final class WorkerSpawnRunner implements SpawnRunner {
             context.getInputMetadataProvider(),
             spawn.getInputFiles().flatten(),
             /* keepEmptyTreeArtifacts= */ false,
-            /* keepRunfilesTrees= */ false);
+            /* keepRunfilesTrees= */ !key.isSandboxed());
 
     for (ActionInput input : inputs) {
+      if (input instanceof Artifact artifact && artifact.isRunfilesTree()) {
+        // An unsandboxed worker reads this tree directly from the execroot.
+        RunfilesTree tree = inputFileCache.getRunfilesMetadata(artifact).getRunfilesTree();
+        try (var s = Profiler.instance().profile("updateRunfiles")) {
+          runfilesTreeUpdater.updateRunfiles(List.of(tree));
+        }
+        continue;
+      }
       byte[] digestBytes;
       if (input instanceof VirtualActionInput) {
         digestBytes =
@@ -436,11 +432,11 @@ final class WorkerSpawnRunner implements SpawnRunner {
               owner,
               resourceSet,
               context.speculating() ? ResourcePriority.DYNAMIC_WORKER : ResourcePriority.LOCAL);
-      workerOwner = new WorkerOwner(handle.getWorker());
-      workerOwner.getWorker().setReporter(workerOptions.getWorkerVerbose() ? reporter : null);
       request =
           createWorkRequest(
               spawn, context, inputFiles, flagFiles, virtualInputDigests, inputFileCache, key);
+      workerOwner = new WorkerOwner(handle.getWorker());
+      workerOwner.getWorker().setReporter(workerOptions.getWorkerVerbose() ? reporter : null);
 
       // We acquired a worker and resources -- mark that as queuing time.
       spawnMetrics.setQueueTime(queueStopwatch.elapsed());

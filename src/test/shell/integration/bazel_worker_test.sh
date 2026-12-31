@@ -118,11 +118,24 @@ def _impl(ctx):
 
   argfile_inputs = []
   argfile_arguments = []
+  args = ctx.attr.args
+  if ctx.attr.request_binary:
+    files, _, _ = ctx.resolve_command(tools=[ctx.attr.request_binary])
+    argfile_inputs.extend(files)
+    data_path = "/".join([
+        ctx.executable.request_binary.path + ".runfiles",
+        ctx.workspace_name,
+        ctx.attr.request_binary.label.package,
+        "worker_data.txt",
+    ])
+    # --flagfile makes ExampleWorker read the file itself. A leading @
+    # would ask Bazel to read it on the worker's behalf.
+    args = args + ["--flagfile=" + data_path]
   if ctx.attr.multiflagfiles:
     # Generate one flagfile per command-line arg, alternate between @ and --flagfile= style.
     # This is used to test the code that handles multiple flagfiles and the --flagfile= style.
     idx = 1
-    for arg in ["--output_file=" + output.path] + ctx.attr.args:
+    for arg in ["--output_file=" + output.path] + args:
       argfile = ctx.actions.declare_file("%s_worker_input_%s" % (ctx.label.name, idx))
       ctx.actions.write(output=argfile, content=arg)
       argfile_inputs.append(argfile)
@@ -132,7 +145,7 @@ def _impl(ctx):
   else:
     # Generate the "@"-file containing the command-line args for the unit of work.
     argfile = ctx.actions.declare_file("%s_worker_input" % ctx.label.name)
-    argfile_contents = "\n".join(["--output_file=" + output.path] + ctx.attr.args)
+    argfile_contents = "\n".join(["--output_file=" + output.path] + args)
     ctx.actions.write(output=argfile, content=argfile_contents)
     argfile_inputs.append(argfile)
     argfile_arguments.append("@" + argfile.path)
@@ -156,6 +169,7 @@ work = rule(
     attrs={
         "worker": attr.label(cfg="exec", mandatory=True, allow_files=True, executable=True),
         "worker_args": attr.string_list(),
+        "request_binary": attr.label(executable=True, cfg="target"),
         "worker_key_mnemonic": attr.string(),
         "action_mnemonic": attr.string(default = "Work"),
         "args": attr.string_list(),
@@ -477,6 +491,22 @@ EOF
 
   # Check that we used a new worker.
   assert_not_equals "$worker_uuid_2" "$worker_uuid_3"
+}
+
+function test_worker_reads_runfile_from_request_input() {
+  prepare_example_worker
+  cat >>BUILD <<EOF
+work(
+    name = "read",
+    worker = ":worker",
+    worker_args = ["--worker_protocol=${WORKER_PROTOCOL}"],
+    request_binary = ":worker",
+)
+EOF
+  # Only the exec configuration's binary is a worker tool. The request
+  # reads from the target configuration's runfiles tree.
+  bazel build --nobuild_runfile_links :read &> "$TEST_log" || fail "build failed"
+  grep -q exampledata "$BINS/read.out" || fail "worker did not read the runfile"
 }
 
 function test_worker_restarts_when_worker_runfiles_change() {
