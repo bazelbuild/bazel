@@ -4,6 +4,13 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 # Scripts for IDE / Environment support for Bazel
 package(default_visibility = ["//visibility:private"])
 
+sh_test(
+    name = "bootstrap_buildenv_test",
+    size = "small",
+    srcs = ["bootstrap/buildenv_test.sh"],
+    data = ["bootstrap/buildenv.sh"],
+)
+
 # The master copy of the completion logic lives in bazel-complete-header.bash
 # and bazel-complete-template.bash. You should make edits in those files.
 genrule(
