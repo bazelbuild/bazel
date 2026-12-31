@@ -61,17 +61,17 @@ tokens:
   language, and each of them is described below. The complete set
   of keywords is:
 
-   * [`except`](#set-operations)
+   * [`except`](#algebraic-set-operations)
 
    * [`in`](#variables)
 
-   * [`intersect`](#set-operations)
+   * [`intersect`](#algebraic-set-operations)
 
    * [`let`](#variables)
 
    * [`set`](#set)
 
-   * [`union`](#set-operations)
+   * [`union`](#algebraic-set-operations)
 
 * **Words**, such as "`foo/...`" or "`.*test rule`" or "`//bar/baz:all`". If a
   character sequence is "quoted" (begins and ends with a single-quote ' or
@@ -210,7 +210,7 @@ these pairs is actually directly connected in the original graph.
 (There are no file-file edges in the build dependency graph).
 
 However, while all operators _preserve_ order, some
-operations, such as the [set operations](#set-operations)
+operations, such as the [set operations](#algebraic-set-operations)
 don't _introduce_ any ordering constraints of their own.
 Consider this expression:
 
@@ -543,7 +543,7 @@ literal specifying an upper bound on the depth of the search. So
 `deps(foo:*, 1)` further includes the direct prerequisites of any target in the
 `foo` package, and `deps(foo:*, 2)` further includes the nodes directly
 reachable from the nodes in `deps(foo:*, 1)`, and so on. (These numbers
-correspond to the ranks shown in the [`minrank`](#output-ranked) output format.)
+correspond to the ranks shown in the [`minrank`](#print-target-label-rank-order) output format.)
 If the depth parameter is omitted, the search is
 unbounded: it computes the reflexive transitive closure of prerequisites.
 
@@ -567,7 +567,7 @@ literal specifying an upper bound on the depth of the search. The resulting
 graph only includes nodes within a distance of the specified depth from any
 node in the argument set. So `rdeps(//foo, //common, 1)` evaluates to all nodes
 in the transitive closure of `//foo` that directly depend on `//common`. (These
-numbers correspond to the ranks shown in the [`minrank`](#output-ranked) output
+numbers correspond to the ranks shown in the [`minrank`](#print-target-label-rank-order) output
 format.) If the depth parameter is omitted, the
 search is unbounded.
 
@@ -805,7 +805,7 @@ evaluates to the set of all source files in the transitive closure
 of dependencies of the `//foo` target.
 
 Quotation of the pattern argument is often required
-because without it, many [regular expressions](#regex), such as `source
+because without it, many [regular expressions](#regular-expressions), such as `source
 file` and `.*_test`, are not considered words by the parser.
 
 When matching for `package group`, targets ending in
@@ -823,7 +823,7 @@ labels (in absolute form) do not match the pattern; it
 evaluates to a subset of its input.
 
 The first argument, pattern is a word containing a
-[regular expression](#regex) over target names. A `filter` expression
+[regular expression](#regular-expressions) over target names. A `filter` expression
 evaluates to the set containing all targets x such that
 x is a member of the set input and the
 label (in absolute form, such as `//foo:bar`)
@@ -874,12 +874,12 @@ The
 operator applies a filter to a set of targets, and discards targets that aren't
 rules, rule targets that do not have attribute name
 defined or rule targets where the attribute value does not match the provided
-[regular expression](#regex) pattern; it evaluates
+[regular expression](#regular-expressions) pattern; it evaluates
 to a subset of its input.
 
 The first argument, name is the name of the rule
 attribute that should be matched against the provided
-[regular expression](#regex) pattern. The second argument,
+[regular expression](#regular-expressions) pattern. The second argument,
 pattern is a regular expression over the attribute
 values. An `attr` expression evaluates to the set containing all targets
 x such that  x is a
@@ -1029,7 +1029,7 @@ also returns the `BUILD` files of the packages containing these
 
 This operator is typically used when determining what files or
 packages are required to build a specified target, often in conjunction with
-the [`--output package`](#output-package) option, below). For example,
+the [`--output package`](#print-package-set) option, below). For example,
 
 ```posix-terminal
 bazel query 'buildfiles(deps(//foo))' --output package
@@ -1180,7 +1180,7 @@ guaranteed to produce a valid `BUILD` file.
 With this option, the set of names (or _labels_) of each target
 in the resulting graph is printed, one label per line, in
 topological order (unless `--noorder_results` is specified, see
-[notes on the ordering of results](#result-order)).
+[notes on the ordering of results](#results-ordering)).
 (A topological ordering is one in which a graph
 node appears earlier than all of its successors.)  Of course there
 are many possible topological orderings of a graph (_reverse
@@ -1266,7 +1266,7 @@ and `maxrank` output formats print the labels of each
 target in the resulting graph, but instead of appearing in
 topological order, they appear in rank order, preceded by their
 rank number. These are unaffected by the result ordering
-`--[no]order_results` flag (see [notes on the ordering of results](#result-order)).
+`--[no]order_results` flag (see [notes on the ordering of results](#results-ordering)).
 
 There are two variants of this format: `minrank` ranks
 each node by the length of the shortest path from a root node to it.
@@ -1414,7 +1414,7 @@ of this option. This option has no effect unless
 #### `--[no]graph:factored` {#graph-factored}
 
 By default, graphs are displayed in factored form, as explained
-[above](#output-graph).
+[above](#display-result-graph).
 When `--nograph:factored` is specified, graphs are
 printed without factoring. This makes visualization using GraphViz
 impractical, but the simpler format may ease processing by other
@@ -1440,7 +1440,7 @@ form. The output starts with an XML header such as this
 
 and then continues with an XML element for each target
 in the result graph, in topological order (unless
-[unordered results](#result-order) are requested),
+[unordered results](#results-ordering) are requested),
 and then finishes with a terminating
 
 ```
@@ -1465,7 +1465,7 @@ for example, the elements of the `srcs` attribute are
 forward dependencies (prerequisites) and the contents of the
 `outs` attribute are backward dependencies (consumers).
 
-`rule-input` elements for [implicit dependencies](#implicit_deps) are suppressed if
+`rule-input` elements for [implicit dependencies](#implicit-dependencies) are suppressed if
 `--noimplicit_deps` is specified.
 
 ```
