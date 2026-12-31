@@ -59,17 +59,30 @@ public final class RunfilesTreeAction extends AbstractAction implements RichData
   private RunfilesArtifactValue createRunfilesArtifactValue(
       InputMetadataProvider inputMetadataProvider)
       throws IOException {
-    ImmutableList<Artifact> inputs = getInputs().toList();
-    ImmutableList.Builder<Artifact> files = ImmutableList.builder();
-    ImmutableList.Builder<FileArtifactValue> fileValues = ImmutableList.builder();
-    ImmutableList.Builder<Artifact> trees = ImmutableList.builder();
-    ImmutableList.Builder<TreeArtifactValue> treeValues = ImmutableList.builder();
-    ImmutableList.Builder<Artifact> filesets = ImmutableList.builder();
-    ImmutableList.Builder<FilesetOutputTree> filesetValues = ImmutableList.builder();
-
     // Sort for better equality in RunfilesArtifactValue.
-    ImmutableList<Artifact> sortedInputs =
-        ImmutableList.sortedCopyOf(Artifact.EXEC_PATH_COMPARATOR, inputs);
+    var sortedInputs =
+        ImmutableList.sortedCopyOf(Artifact.EXEC_PATH_COMPARATOR, getInputs().toList());
+    int treeCount = 0;
+    int filesetCount = 0;
+    for (Artifact input : sortedInputs) {
+      if (input.isFileset()) {
+        filesetCount++;
+      } else if (input.isTreeArtifact()) {
+        treeCount++;
+      }
+    }
+
+    int fileCount = sortedInputs.size() - treeCount - filesetCount;
+    // When all inputs are regular files, sortedInputs is already the exact artifact list.
+    var files =
+        fileCount == sortedInputs.size()
+            ? null
+            : ImmutableList.<Artifact>builderWithExpectedSize(fileCount);
+    var fileValues = ImmutableList.<FileArtifactValue>builderWithExpectedSize(fileCount);
+    var trees = ImmutableList.<Artifact>builderWithExpectedSize(treeCount);
+    var treeValues = ImmutableList.<TreeArtifactValue>builderWithExpectedSize(treeCount);
+    var filesets = ImmutableList.<Artifact>builderWithExpectedSize(filesetCount);
+    var filesetValues = ImmutableList.<FilesetOutputTree>builderWithExpectedSize(filesetCount);
     for (Artifact input : sortedInputs) {
       if (input.isFileset()) {
         filesets.add(input);
@@ -78,14 +91,16 @@ public final class RunfilesTreeAction extends AbstractAction implements RichData
         trees.add(input);
         treeValues.add(inputMetadataProvider.getTreeMetadata(input));
       } else {
-        files.add(input);
+        if (files != null) {
+          files.add(input);
+        }
         fileValues.add(inputMetadataProvider.getInputMetadata(input));
       }
     }
 
     return new RunfilesArtifactValue(
         runfilesTree,
-        files.build(),
+        files == null ? sortedInputs : files.build(),
         fileValues.build(),
         trees.build(),
         treeValues.build(),
