@@ -148,7 +148,7 @@ public class JavaSubprocessFactory implements SubprocessFactory {
   // doesn't.
   private static final ExecutorService FORK_EXECUTOR =
       switch (OS.getCurrent()) {
-        case LINUX, FREEBSD, OPENBSD, UNKNOWN ->
+        case LINUX, FREEBSD, NETBSD, OPENBSD, UNKNOWN ->
             Executors.newSingleThreadExecutor(FORK_THREAD_FACTORY);
         case DARWIN -> Executors.newCachedThreadPool(FORK_THREAD_FACTORY);
         // Windows uses WindowsSubprocessFactory instead.

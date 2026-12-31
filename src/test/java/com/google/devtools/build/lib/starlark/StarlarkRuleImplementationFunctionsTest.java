@@ -215,6 +215,7 @@ public final class StarlarkRuleImplementationFunctionsTest extends BuildViewTest
                   case LINUX -> "linux";
                   case DARWIN -> "macos";
                   case FREEBSD -> "freebsd";
+                  case NETBSD -> "netbsd";
                   case OPENBSD -> "openbsd";
                   case WINDOWS -> "windows";
                   case UNKNOWN -> "none";
