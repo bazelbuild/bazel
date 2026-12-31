@@ -32,6 +32,7 @@ import com.google.common.collect.Maps;
 import com.google.common.flogger.GoogleLogger;
 import com.google.common.io.ByteStreams;
 import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.UserExecException;
@@ -353,7 +354,7 @@ public final class SandboxHelpers {
       SandboxContents stashContents)
       throws IOException, InterruptedException {
     Preconditions.checkNotNull(stashContents);
-    for (var dirent : stashContents.fileMap().entrySet()) {
+    for (var dirent : stashContents.fileMap.entrySet()) {
       if (Thread.interrupted()) {
         throw new InterruptedException();
       }
@@ -363,15 +364,13 @@ public final class SandboxHelpers {
         continue;
       }
       PathFragment pathRelativeToWorkDir = absPath.relativeTo(workDir);
-      Path expectedTarget = inputs.getFiles().get(pathRelativeToWorkDir);
-      PathFragment stashedTarget = dirent.getValue();
+      ActionInput expectedTarget = inputs.targets.get(pathRelativeToWorkDir);
+      Object stashedTarget = dirent.getValue();
       boolean shouldKeep =
           stashedTarget == null
-              ? expectedTarget == null && inputs.getFiles().containsKey(pathRelativeToWorkDir)
+              ? expectedTarget == null && inputs.targets.containsKey(pathRelativeToWorkDir)
               : expectedTarget != null
-                  && (stashedTarget.isAbsolute()
-                      ? stashedTarget.equals(expectedTarget.asFragment())
-                      : isRelativeTo(expectedTarget, execRoot, stashedTarget));
+                  && stashContents.matchesTarget(stashedTarget, expectedTarget, execRoot);
       if (shouldKeep) {
         Preconditions.checkState(inputsToCreate.remove(pathRelativeToWorkDir));
       } else {
@@ -423,14 +422,14 @@ public final class SandboxHelpers {
     }
   }
 
-  /** Returns whether {@code path} is {@code root.getRelative(relativePath)}. */
-  private static boolean isRelativeTo(Path path, Path root, PathFragment relativePath) {
-    // This runs for every input, so it avoids allocating the joined path.
-    String pathString = path.getPathString();
-    return pathString.length()
-            == root.getPathString().length() + 1 + relativePath.getPathString().length()
-        && path.startsWith(root)
-        && path.asFragment().endsWith(relativePath);
+  private static PathFragment linkPath(ActionInput input, Path execRoot) {
+    PathFragment path = input.getExecPath();
+    if (!path.isAbsolute() && !path.containsUplevelReferences()) {
+      // Use the original path even when the input is mapped elsewhere in the sandbox.
+      return path;
+    }
+    Path full = execRoot.getRelative(path);
+    return full.startsWith(execRoot) ? full.relativeTo(execRoot) : full.asFragment();
   }
 
   /**
@@ -627,6 +626,7 @@ public final class SandboxHelpers {
   /** Wrapper class for the inputs of a sandbox. */
   public static final class SandboxInputs {
     private final Map<PathFragment, Path> files;
+    private final Map<PathFragment, ActionInput> targets;
     private final Map<VirtualActionInput, byte[]> virtualInputs;
     private final Map<PathFragment, PathFragment> symlinks;
 
@@ -637,7 +637,21 @@ public final class SandboxHelpers {
         Map<PathFragment, Path> files,
         Map<VirtualActionInput, byte[]> virtualInputs,
         Map<PathFragment, PathFragment> symlinks) {
+      this(
+          files,
+          Maps.transformValues(
+              files, p -> p == null ? null : ActionInputHelper.fromPath(p.asFragment())),
+          virtualInputs,
+          symlinks);
+    }
+
+    private SandboxInputs(
+        Map<PathFragment, Path> files,
+        Map<PathFragment, ActionInput> targets,
+        Map<VirtualActionInput, byte[]> virtualInputs,
+        Map<PathFragment, PathFragment> symlinks) {
       this.files = files;
+      this.targets = targets;
       this.virtualInputs = virtualInputs;
       this.symlinks = symlinks;
     }
@@ -665,6 +679,7 @@ public final class SandboxHelpers {
     public SandboxInputs limitedCopy(Set<PathFragment> allowed) {
       return new SandboxInputs(
           Maps.filterKeys(files, allowed::contains),
+          Maps.filterKeys(targets, allowed::contains),
           ImmutableMap.of(),
           Maps.filterKeys(symlinks, allowed::contains));
     }
@@ -698,7 +713,7 @@ public final class SandboxHelpers {
     Preconditions.checkArgument(
         Objects.equals(inputMap.comparator(), HIERARCHICAL_COMPARATOR),
         "inputMap must be sorted by PathFragment.HIERARCHICAL_COMPARATOR");
-    Map<PathFragment, Path> inputFiles = new TreeMap<>();
+    Map<PathFragment, ActionInput> inputFiles = new TreeMap<>();
     Map<PathFragment, PathFragment> inputSymlinks = new TreeMap<>();
     Map<VirtualActionInput, byte[]> virtualInputs = new HashMap<>();
 
@@ -724,14 +739,15 @@ public final class SandboxHelpers {
         inputSymlinks.put(pathFragment, inputPath.readSymbolicLink());
       } else {
         lastFile = pathFragment;
-        Path inputPath =
-            actionInput instanceof EmptyActionInput
-                ? null
-                : execRoot.getRelative(actionInput.getExecPath());
-        inputFiles.put(pathFragment, inputPath);
+        inputFiles.put(pathFragment, actionInput instanceof EmptyActionInput ? null : actionInput);
       }
     }
-    return new SandboxInputs(inputFiles, virtualInputs, inputSymlinks);
+    return new SandboxInputs(
+        Maps.transformValues(
+            inputFiles, f -> f == null ? null : execRoot.getRelative(f.getExecPath())),
+        inputFiles,
+        virtualInputs,
+        inputSymlinks);
   }
 
   /**
@@ -821,16 +837,58 @@ public final class SandboxHelpers {
    * <p>The map keys are individual path segments.
    */
   public static final class SandboxContents {
-    private final Map<String, PathFragment> fileMap = CompactHashMap.create();
+    // One directory often contains many children of the same tree. Keep their resident suffix
+    // Strings in fileMap. Other targets keep the PathFragment from linkPath. Empty files map to
+    // null in either case.
+    @Nullable private PathFragment treeRoot;
+
+    private final Map<String, Object> fileMap = CompactHashMap.create();
     // Created on first use since most directories don't contain input symlinks.
     @Nullable private Map<String, PathFragment> symlinkMap;
     private final Map<String, SandboxContents> dirMap = CompactHashMap.create();
 
-    /**
-     * Maps names of known symlinks to input files to their target paths, relative to the exec root
-     * if they are below it, and names of empty files to null.
-     */
-    public Map<String, PathFragment> fileMap() {
+    private void addFile(String name, @Nullable ActionInput target, Path execRoot) {
+      if (target instanceof Artifact.TreeFileArtifact child) {
+        PathFragment tree = child.getParent().getExecPath();
+        if (treeRoot == null
+            && !tree.isEmpty()
+            && !tree.containsUplevelReferences()
+            && !PathFragment.isAbsolute(tree.getPathString())) {
+          treeRoot = tree;
+        }
+        if (tree.equals(treeRoot)) {
+          String relative = child.getTreeRelativePathString();
+          if (!relative.isEmpty()) {
+            fileMap.put(name, relative);
+            return;
+          }
+        }
+      }
+      fileMap.put(name, target == null ? null : linkPath(target, execRoot));
+    }
+
+    private boolean matchesTarget(Object stored, ActionInput target, Path execRoot) {
+      if (stored instanceof String relative) {
+        PathFragment tree = checkNotNull(treeRoot);
+        if (target instanceof Artifact.TreeFileArtifact child
+            && tree.equals(child.getParent().getExecPath())) {
+          return relative.equals(child.getTreeRelativePathString());
+        }
+        // An ordinary input can point to the same file. Match its path without expanding
+        // the stored name or reparsing a suffix that could start with a Windows drive letter.
+        PathFragment path = linkPath(target, execRoot);
+        String pathString = path.getPathString();
+        return path.startsWith(tree)
+            && pathString.length() == tree.getPathString().length() + 1 + relative.length()
+            && pathString.endsWith(relative);
+      }
+      PathFragment path = (PathFragment) stored;
+      // Always restage links to the exec root. A subprocess may have replaced the link.
+      return !path.isEmpty() && path.equals(linkPath(target, execRoot));
+    }
+
+    @VisibleForTesting
+    Map<String, ?> fileMap() {
       return fileMap;
     }
 
@@ -856,22 +914,10 @@ public final class SandboxHelpers {
   public static SandboxContents createContentMap(
       Path workDir, Path execRoot, SandboxInputs inputs, SandboxOutputs outputs) {
     Map<PathFragment, SandboxContents> contentsMap = CompactHashMap.create();
-    for (Map.Entry<PathFragment, Path> entry : inputs.getFiles().entrySet()) {
+    for (var entry : inputs.targets.entrySet()) {
       PathFragment parent = entry.getKey().getParentDirectory();
       boolean parentWasPresent = !addParent(contentsMap, parent);
-      Path target = entry.getValue();
-      PathFragment stashedTarget;
-      if (target == null) {
-        stashedTarget = null;
-      } else if (isRelativeTo(target, execRoot, entry.getKey())) {
-        // The input's path is usually its exec path, which its artifact retains anyway.
-        stashedTarget = entry.getKey();
-      } else if (target.startsWith(execRoot)) {
-        stashedTarget = target.relativeTo(execRoot);
-      } else {
-        stashedTarget = target.asFragment();
-      }
-      contentsMap.get(parent).fileMap().put(entry.getKey().getBaseName(), stashedTarget);
+      contentsMap.get(parent).addFile(entry.getKey().getBaseName(), entry.getValue(), execRoot);
       addAllParents(contentsMap, parentWasPresent, parent);
     }
     for (Map.Entry<PathFragment, PathFragment> entry : inputs.getSymlinks().entrySet()) {
@@ -941,7 +987,7 @@ public final class SandboxHelpers {
         }
         Path absPath = root.getChild(dirent.getName());
         if (dirent.getType().equals(SYMLINK)) {
-          if (stashContents.fileMap().get(dirent.getName()) != null
+          if (stashContents.fileMap.get(dirent.getName()) != null
               || stashContents.symlinkMap().containsKey(dirent.getName())) {
             filesAndSymlinksToKeep.add(dirent.getName());
           } else {
@@ -956,8 +1002,8 @@ public final class SandboxHelpers {
             stashContents.dirMap().remove(dirent.getName());
           }
         } else if (dirent.getType().equals(FILE)) {
-          if (stashContents.fileMap().containsKey(dirent.getName())
-              && stashContents.fileMap().get(dirent.getName()) == null
+          if (stashContents.fileMap.containsKey(dirent.getName())
+              && stashContents.fileMap.get(dirent.getName()) == null
               && absPath.stat().getLastChangeTimeNanos() < timestamp) {
             filesAndSymlinksToKeep.add(dirent.getName());
           } else {
@@ -968,7 +1014,7 @@ public final class SandboxHelpers {
         }
       }
       stashContents.dirMap().keySet().retainAll(dirsToKeep);
-      stashContents.fileMap().keySet().retainAll(filesAndSymlinksToKeep);
+      stashContents.fileMap.keySet().retainAll(filesAndSymlinksToKeep);
       stashContents.symlinkMap().keySet().retainAll(filesAndSymlinksToKeep);
     } else {
       for (var entry : stashContents.dirMap().entrySet()) {
