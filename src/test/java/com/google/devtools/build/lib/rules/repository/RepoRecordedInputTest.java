@@ -121,7 +121,9 @@ public class RepoRecordedInputTest extends BuildViewTestCase {
     FileStatus status = Mockito.mock(FileStatus.class);
     when(status.getLastChangeTimeNanos()).thenReturn(100L);
     when(status.getNodeId()).thenReturn(200L);
-    fv = new RegularFileStateValueWithContentsProxy(3, FileContentsProxy.create(status));
+    fv =
+        new RegularFileStateValueWithContentsProxy(
+            path.asPath().getFileSize(), FileContentsProxy.create(status));
     String expectedDigest = BaseEncoding.base16().lowerCase().encode(path.asPath().getDigest());
     assertThat(RepoRecordedInput.File.fileValueToMarkerValue(path, fv)).isEqualTo(expectedDigest);
   }
@@ -133,9 +135,9 @@ public class RepoRecordedInputTest extends BuildViewTestCase {
     var tracingFileSystem =
         new InMemoryFileSystem(DigestHashFunction.SHA256) {
           @Override
-          public byte[] getDigest(PathFragment path) throws IOException {
+          public byte[] getDigest(PathFragment path, long size) throws IOException {
             getDigestCounter.incrementAndGet();
-            return super.getDigest(path);
+            return super.getDigest(path, size);
           }
 
           @Override

@@ -170,11 +170,11 @@ public abstract class SpawnLogContextTestBase {
 
     @Override
     public byte[] getFastDigest(PathFragment path) throws IOException {
-      return super.getDigest(path);
+      return super.getDigest(path, getFileSize(path, /* followSymlinks= */ true));
     }
 
     @Override
-    public byte[] getDigest(PathFragment path) throws IOException {
+    public byte[] getDigest(PathFragment path, long size) throws IOException {
       throw new UnsupportedOperationException();
     }
   }

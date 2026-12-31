@@ -49,9 +49,9 @@ public final class DigestUtilsTest {
           }
 
           @Override
-          public byte[] getDigest(PathFragment path) throws IOException {
+          public byte[] getDigest(PathFragment path, long size) throws IOException {
             getDigestCounter.incrementAndGet();
-            return super.getDigest(path);
+            return super.getDigest(path, size);
           }
         };
 
@@ -90,9 +90,9 @@ public final class DigestUtilsTest {
     FileSystem tracingFileSystem =
         new InMemoryFileSystem(DigestHashFunction.SHA256) {
           @Override
-          public byte[] getDigest(PathFragment path) throws IOException {
+          public byte[] getDigest(PathFragment path, long size) throws IOException {
             getDigestCounter.incrementAndGet();
-            return super.getDigest(path);
+            return super.getDigest(path, size);
           }
 
           @Override
@@ -130,9 +130,9 @@ public final class DigestUtilsTest {
     FileSystem tracingFileSystem =
         new InMemoryFileSystem(DigestHashFunction.SHA256) {
           @Override
-          public byte[] getDigest(PathFragment path) throws IOException {
+          public byte[] getDigest(PathFragment path, long size) throws IOException {
             getDigestCounter.incrementAndGet();
-            return super.getDigest(path);
+            return super.getDigest(path, size);
           }
 
           @Override
@@ -214,9 +214,9 @@ public final class DigestUtilsTest {
     FileSystem tracingFileSystem =
         new InMemoryFileSystem(DigestHashFunction.SHA256) {
           @Override
-          public byte[] getDigest(PathFragment path) throws IOException {
+          public byte[] getDigest(PathFragment path, long size) throws IOException {
             getDigestCounter.incrementAndGet();
-            return super.getDigest(path);
+            return super.getDigest(path, size);
           }
         };
 
@@ -250,9 +250,9 @@ public final class DigestUtilsTest {
     FileSystem tracingFileSystem =
         new InMemoryFileSystem(DigestHashFunction.SHA256) {
           @Override
-          public byte[] getDigest(PathFragment path) throws IOException {
+          public byte[] getDigest(PathFragment path, long size) throws IOException {
             getDigestCounter.incrementAndGet();
-            return super.getDigest(path);
+            return super.getDigest(path, size);
           }
         };
 
@@ -323,7 +323,7 @@ public final class DigestUtilsTest {
           }
 
           @Override
-          public byte[] getDigest(PathFragment path) {
+          public byte[] getDigest(PathFragment path, long size) {
             return digest;
           }
         };

@@ -220,12 +220,12 @@ public class DigestUtils {
         "digest cache key %s does not identify %s",
         cacheKey,
         path);
+    if (status == null) {
+      status = path.stat();
+    }
     // Attempt a cache lookup if the cache is enabled.
     DigestCache cache = globalCache;
     if (cache != null) {
-      if (status == null) {
-        status = path.stat();
-      }
       // Look up through the map view, which informs the eviction policy but does not record
       // statistics, so that only a usable digest counts as a hit.
       CachedDigest cached = cache.cache().asMap().get(cacheKey);
@@ -236,7 +236,7 @@ public class DigestUtils {
       cache.stats().recordMisses(1);
     }
 
-    byte[] digest = path.getDigest();
+    byte[] digest = path.getDigest(status.getSize());
 
     Preconditions.checkNotNull(digest, "Missing digest for %s", path);
     if (cache != null) {

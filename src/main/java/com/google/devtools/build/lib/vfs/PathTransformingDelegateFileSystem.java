@@ -253,8 +253,8 @@ public abstract class PathTransformingDelegateFileSystem extends FileSystem {
   }
 
   @Override
-  public byte[] getDigest(PathFragment path) throws IOException {
-    return delegateFs.getDigest(toDelegatePath(path));
+  public byte[] getDigest(PathFragment path, long size) throws IOException {
+    return delegateFs.getDigest(toDelegatePath(path), size);
   }
 
   @Override

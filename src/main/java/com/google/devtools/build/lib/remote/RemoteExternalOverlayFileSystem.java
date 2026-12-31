@@ -747,8 +747,8 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
   }
 
   @Override
-  public byte[] getDigest(PathFragment path) throws IOException {
-    return fsForPath(path).getDigest(path);
+  public byte[] getDigest(PathFragment path, long size) throws IOException {
+    return fsForPath(path).getDigest(path, size);
   }
 
   @Nullable
@@ -1098,7 +1098,7 @@ public final class RemoteExternalOverlayFileSystem extends FileSystem implements
     }
 
     @Override
-    public byte[] getDigest(PathFragment path) throws IOException {
+    public byte[] getDigest(PathFragment path, long size) throws IOException {
       // All regular files in this file system are remote files, whose digest is known in advance
       // and returned by the base implementation of getFastDigest, which also correctly reports
       // errors such as EISDIR for paths that don't resolve to regular files. The base

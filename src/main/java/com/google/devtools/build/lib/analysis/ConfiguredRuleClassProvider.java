@@ -125,15 +125,15 @@ public /*final*/ class ConfiguredRuleClassProvider
 
     @Override
     public synchronized byte[] getFastDigest(PathFragment path) {
-      return getDigest(path);
-    }
-
-    @Override
-    public synchronized byte[] getDigest(PathFragment path) {
       return getDigestFunction()
           .getHashFunction()
           .hashBytes(StringUnsafe.getInternalStringBytes(path.getPathString()))
           .asBytes();
+    }
+
+    @Override
+    public synchronized byte[] getDigest(PathFragment path, long size) {
+      return getFastDigest(path);
     }
   }
 

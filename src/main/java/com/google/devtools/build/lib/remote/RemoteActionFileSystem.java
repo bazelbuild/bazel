@@ -497,7 +497,7 @@ public class RemoteActionFileSystem extends FileSystem {
   }
 
   @Override
-  public byte[] getDigest(PathFragment path) throws IOException {
+  public byte[] getDigest(PathFragment path, long size) throws IOException {
     path = resolveSymbolicLinks(path).asFragment();
     // Try to obtain a fast digest through a stat. This is only possible for in-memory files.
     // The parent path has already been canonicalized by resolveSymbolicLinks, so FOLLOW_NONE is
@@ -506,7 +506,7 @@ public class RemoteActionFileSystem extends FileSystem {
     if (status instanceof FileStatusWithDigest fileStatusWithDigest) {
       return fileStatusWithDigest.getDigest();
     }
-    return localFs.getPath(path).getDigest();
+    return localFs.getPath(path).getDigest(size);
   }
 
   @Override
