@@ -196,6 +196,10 @@ public final class RemoteImportantOutputHandler implements ImportantOutputHandle
     // Metadata can be null during error bubbling, only download outputs that are already
     // generated. b/342188273
     if (artifact.isTreeArtifact()) {
+      // A tree in runfiles can recur at every target completion.
+      if (!remoteOutputChecker.mayDownloadTreeChildren(artifact.getExecPath())) {
+        return;
+      }
       var treeArtifactValue = metadataProvider.getTreeMetadata(artifact);
       if (treeArtifactValue == null) {
         return;
