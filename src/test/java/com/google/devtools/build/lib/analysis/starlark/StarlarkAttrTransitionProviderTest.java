@@ -58,6 +58,7 @@ import java.util.Map;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkInt;
+import net.starlark.java.eval.Tuple;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -4136,35 +4137,45 @@ public final class StarlarkAttrTransitionProviderTest extends BuildViewTestCase 
   }
 
   @Test
-  public void testTransitionPreservesAllowMultipleDefault() throws Exception {
+  public void listFlagsOmitListDefaultsAndPreserveTupleOverrides() throws Exception {
     scratch.file(
         "test/starlark/rules.bzl",
         """
-        P = provider(fields = ["value"])
-
-        def _s_impl(ctx):
-            return [P(value = ctx.build_setting_value)]
+        def _impl(ctx):
+            return []
 
         def _t_impl(settings, attr):
-            if "foo" in settings["//test/starlark:a"]:
-                return {"//test/starlark:b": ["bar"]}
-            else:
-                return {"//test/starlark:b": ["baz"]}
-
-        def _r_impl(ctx):
-            pass
+            items = settings["//test/starlark:items"]
+            value = tuple(items) if "foo" in settings["//test/starlark:a"] else items
+            return {
+                "//test/starlark:alias_b": value,
+                "//test/starlark:items": value,
+            }
 
         s = rule(
-            implementation = _s_impl,
+            implementation = _impl,
             build_setting = config.string(allow_multiple = True, flag = True),
+        )
+        string_list = rule(
+            implementation = _impl,
+            build_setting = config.string_list(flag = True),
+        )
+        read = transition(
+            implementation = lambda settings, attr: {},
+            inputs = ["//test/starlark:b", "//test/starlark:items"],
+            outputs = [],
+        )
+        reader = rule(
+            implementation = _impl,
+            attrs = {"setting": attr.label(cfg = read)},
         )
         t = transition(
             implementation = _t_impl,
-            inputs = ["//test/starlark:a"],
-            outputs = ["//test/starlark:b"],
+            inputs = ["//test/starlark:a", "//test/starlark:items"],
+            outputs = ["//test/starlark:alias_b", "//test/starlark:items"],
         )
         r = rule(
-            implementation = _r_impl,
+            implementation = _impl,
             attrs = {
                 "setting": attr.label(cfg = t),
             },
@@ -4173,30 +4184,31 @@ public final class StarlarkAttrTransitionProviderTest extends BuildViewTestCase 
     scratch.file(
         "test/starlark/BUILD",
         """
-        load(":rules.bzl", "r", "s")
+        load(":rules.bzl", "r", "reader", "s", "string_list")
 
-        s(
-            name = "a",
-            build_setting_default = "",
-        )
-
-        s(
-            name = "b",
-            build_setting_default = "",
-        )
-
-        r(
-            name = "c",
-            setting = ":b",
-        )
+        s(name = "a", build_setting_default = "")
+        s(name = "b", build_setting_default = "baz")
+        string_list(name = "items", build_setting_default = ["baz"])
+        alias(name = "alias_b", actual = ":b")
+        reader(name = "reader", setting = ":b")
+        r(name = "c", setting = ":reader")
         """);
-    update(
-        ImmutableList.of("//test/starlark:c"),
-        /* keepGoing= */ false,
-        LOADING_PHASE_THREADS,
-        /* doAnalysis= */ true,
-        new EventBus());
-    assertNoEvents();
+    var root = getConfiguredTarget("//test/starlark:c");
+    var reader = getDirectPrerequisite(root, "//test/starlark:reader");
+    var dep = getDirectPrerequisite(reader, "//test/starlark:b");
+    assertThat(dep.getConfigurationKey()).isEqualTo(root.getConfigurationKey());
+
+    for (String incoming : ImmutableList.of("custom", "baz")) {
+      useConfiguration(
+          "--//test/starlark:a=foo",
+          "--//test/starlark:b=" + incoming,
+          "--//test/starlark:items=" + incoming);
+      root = getConfiguredTarget("//test/starlark:c");
+      reader = getDirectPrerequisite(root, "//test/starlark:reader");
+      dep = getDirectPrerequisite(reader, "//test/starlark:b");
+      assertThat(getStarlarkOption(dep, "//test/starlark:b")).isInstanceOf(Tuple.class);
+      assertThat(getStarlarkOption(dep, "//test/starlark:items")).isInstanceOf(Tuple.class);
+    }
   }
 
   @Test

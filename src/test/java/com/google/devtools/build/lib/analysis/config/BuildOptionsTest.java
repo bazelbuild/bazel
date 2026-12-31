@@ -515,6 +515,19 @@ public final class BuildOptionsTest {
   }
 
   @Test
+  public void starlarkListRetainsCommandLineChecksum() {
+    Label label = Label.parseCanonicalUnchecked("//pkg:option");
+    var cli = BuildOptions.builder().addStarlarkOption(label, ImmutableList.of()).build();
+    var transitioned =
+        BuildOptions.builder().addStarlarkOption(label, StarlarkList.empty()).build();
+
+    // Checksum of the same empty list parsed from the command line on master at 1d29529.
+    assertThat(cli.checksum())
+        .isEqualTo("18cdb36a1ec08106e580576995c1d3c06bdc0cffe246d1c964c4dc533b3c3713");
+    assertThat(transitioned.checksum()).isEqualTo(cli.checksum());
+  }
+
+  @Test
   public void listAndSetAreDifferent() {
     Label label = Label.parseCanonicalUnchecked("//pkg:option");
 

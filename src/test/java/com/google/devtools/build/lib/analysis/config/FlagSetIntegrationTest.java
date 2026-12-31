@@ -16,11 +16,11 @@ package com.google.devtools.build.lib.analysis.config;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
-import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import net.starlark.java.eval.StarlarkList;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -244,6 +244,6 @@ project = project_pb2.Project.create(
     assertThat(result.getBuildConfiguration().getOptions().getStarlarkOptions())
         .containsExactly(
             Label.parseCanonicalUnchecked("//test1:flag"),
-            ImmutableList.of("set_by_project", "set_by_user"));
+            StarlarkList.immutableOf("set_by_project", "set_by_user"));
   }
 }

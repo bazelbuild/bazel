@@ -62,6 +62,7 @@ import net.starlark.java.eval.Printer;
 import net.starlark.java.eval.Sequence;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkCallable;
+import net.starlark.java.eval.StarlarkList;
 import net.starlark.java.eval.StarlarkSemantics;
 import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.syntax.Location;
@@ -442,7 +443,12 @@ public abstract sealed class StarlarkDefinedConfigTransition implements Configur
       Dict.Builder<String, Object> builder = Dict.builder();
       for (Map.Entry<String, Object> entry : settings.entrySet()) {
         try {
-          builder.put(entry.getKey(), Starlark.fromJava(entry.getValue(), entryMu));
+          // As with native list options, give this transition its own mutable list.
+          builder.put(
+              entry.getKey(),
+              entry.getValue() instanceof StarlarkList<?> list
+                  ? StarlarkList.copyOf(entryMu, list)
+                  : Starlark.fromJava(entry.getValue(), entryMu));
         } catch (Starlark.InvalidStarlarkValueException e) {
           // Starlark#frromJava doesn't know how to read this value. Try again with a special
           // allowlist of types we know how to make Starlark-compatible. This is not complete. If a

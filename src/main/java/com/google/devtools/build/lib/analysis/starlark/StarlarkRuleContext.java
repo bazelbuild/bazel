@@ -97,6 +97,7 @@ import com.google.devtools.build.lib.starlarkbuildapi.platform.ToolchainContextA
 import com.google.devtools.build.lib.vfs.PathFragment;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -791,7 +792,8 @@ public final class StarlarkRuleContext
                     + " targets: %s is a %s.",
                 ruleContext.getLabel(), ruleContext.getRule().getRuleClassObject().getName()));
       }
-      return value;
+      // Return a Java list view so the interpreter makes a copy in the rule's mutability.
+      return value instanceof StarlarkList<?> list ? Collections.unmodifiableList(list) : value;
     } else {
       Object defaultValue =
           ruleContext
