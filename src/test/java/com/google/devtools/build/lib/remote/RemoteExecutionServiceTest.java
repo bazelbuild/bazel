@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.remote;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableSortedMap.toImmutableSortedMap;
+import static com.google.common.collect.Iterables.getOnlyElement;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.extensions.proto.ProtoTruth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
@@ -119,6 +120,7 @@ import com.google.devtools.build.lib.exec.SpawnProgressEvent;
 import com.google.devtools.build.lib.exec.util.FakeOwner;
 import com.google.devtools.build.lib.exec.util.SpawnBuilder;
 import com.google.devtools.build.lib.remote.CombinedCache.CachedActionResult;
+import com.google.devtools.build.lib.remote.RemoteExecutionService.ActionResultMetadata.DirectoryMetadata;
 import com.google.devtools.build.lib.remote.RemoteExecutionService.RemoteActionResult;
 import com.google.devtools.build.lib.remote.RemoteScrubbing.Config;
 import com.google.devtools.build.lib.remote.common.BulkTransferException;
@@ -3935,7 +3937,34 @@ public class RemoteExecutionServiceTest {
     }
   }
 
+  @Test
+  public void parseActionResultMetadata_preservesOrderAndBothPathsToSharedLeaf() throws Exception {
+    Directory leaf =
+        dir(ImmutableList.of(file("f", "data"), symlink("link", "f")), ImmutableMap.of());
+    Directory branch = dir(ImmutableList.of(file("a", "data")), ImmutableMap.of("sub", leaf));
+    var tree =
+        Tree.newBuilder()
+            .setRoot(dir(ImmutableList.of(), ImmutableMap.of("left", branch, "right", leaf)))
+            .addChildren(branch)
+            .addChildren(leaf);
+
+    DirectoryMetadata metadata = parseTree(tree.build());
+
+    Path out = execRoot.getRelative("outputs/pkg/out.tree");
+    assertThat(metadata.files().stream().map(f -> f.path().relativeTo(out).getPathString()))
+        .containsExactly("left/a", "left/sub/f", "right/f")
+        .inOrder();
+    assertThat(metadata.symlinks().stream().map(s -> s.path().relativeTo(out).getPathString()))
+        .containsExactly("left/sub/link", "right/link")
+        .inOrder();
+  }
+
   private void assertTreeRejected(Tree tree, String expectedName) throws Exception {
+    IOException e = assertThrows(IOException.class, () -> parseTree(tree));
+    assertThat(e).hasMessageThat().contains("Malformed path component: " + expectedName);
+  }
+
+  private DirectoryMetadata parseTree(Tree tree) throws Exception {
     String treeOut = "outputs/pkg/out.tree";
     Artifact outputDirectory =
         ActionsTestUtil.createTreeArtifactWithGeneratingAction(
@@ -3954,13 +3983,10 @@ public class RemoteExecutionServiceTest {
                     .setTreeDigest(cache.addContents(remoteActionExecutionContext, tree)))
             .build();
 
-    IOException e =
-        assertThrows(
-            IOException.class,
-            () ->
-                RemoteExecutionService.parseActionResultMetadata(
-                    cache, digestUtil, context, ar, remotePathResolver));
-    assertThat(e).hasMessageThat().contains("Malformed path component: " + expectedName);
+    var metadata =
+        RemoteExecutionService.parseActionResultMetadata(
+            cache, digestUtil, context, ar, remotePathResolver);
+    return getOnlyElement(metadata.directories()).getValue();
   }
 
   @Test
