@@ -54,6 +54,15 @@ import javax.annotation.Nullable;
  */
 public final class DependencySet {
 
+  // These bytes need individual handling in the parser's switch.
+  private static final boolean[] IS_SYNTAX_BYTE = new boolean[256];
+
+  static {
+    for (char c : " \n\r:$\\".toCharArray()) {
+      IS_SYNTAX_BYTE[c] = true;
+    }
+  }
+
   /**
    * The set of dependent files that this DependencySet embodies. They are all Path with the same
    * FileSystem A tree set is used to ensure that we write them out in a consistent order.
@@ -142,6 +151,10 @@ public final class DependencySet {
     boolean sawTarget = false;
     for (int r = 0; r < n; ) {
       final byte c = content[r++];
+      if (!IS_SYNTAX_BYTE[Byte.toUnsignedInt(c)]) {
+        content[w++] = c;
+        continue;
+      }
       switch (c) {
         case ' ':
           // If we haven't yet seen the colon delimiting the target name,
