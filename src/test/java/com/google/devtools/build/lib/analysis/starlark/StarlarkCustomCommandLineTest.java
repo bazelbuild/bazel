@@ -20,6 +20,7 @@ import static org.junit.Assert.assertThrows;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.testing.GcFinalization;
 import com.google.devtools.build.lib.actions.AbstractAction;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionLookupData;
@@ -62,6 +63,7 @@ import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import net.starlark.java.eval.Module;
 import net.starlark.java.eval.Mutability;
@@ -454,6 +456,25 @@ public final class StarlarkCustomCommandLineTest {
             .add(vectorArg("a", "b", "a", "c", "b", "d").uniquify(true))
             .build(/* flagPerLine= */ false, RepositoryMapping.EMPTY);
     verifyCommandLine(commandLine, "a", "b", "c", "d");
+  }
+
+  @Test
+  public void uniquify_releasesDiscardedMapEachResults(
+      @TestParameter({"1", "2"}) int duplicateCount) throws Exception {
+    StarlarkFunction mapEach =
+        (StarlarkFunction) execStarlark("lambda x: ['same'] + [x] * " + duplicateCount);
+    // Keep the first "same" and release this equal but distinct string.
+    String duplicate = new String("same");
+    var discarded = new WeakReference<>(duplicate);
+    ArgChunk expanded =
+        new StarlarkCustomCommandLine.Builder(StarlarkSemantics.DEFAULT)
+            .add(vectorArg(duplicate).setMapEach(mapEach).uniquify(true))
+            .build(/* flagPerLine= */ false, RepositoryMapping.EMPTY)
+            .expand();
+    duplicate = null;
+
+    GcFinalization.awaitClear(discarded);
+    assertThat(expanded.arguments(PathMapper.NOOP)).containsExactly("same");
   }
 
   @Test

@@ -399,45 +399,26 @@ public class StarlarkCustomCommandLine extends CommandLine {
           }
         }
       } else {
-        List<Object> expandedValues =
+        List<Object> inputs =
             maybeExpandDirectories(inputMetadataProvider, originalValues, pathMapper);
+        int count = inputs.size();
+        var expandedArgs = new ArrayList<Object>(count);
         if (mapEach != null) {
-          values = new ArrayList<>(expandedValues.size());
           applyMapEach(
               mapEach,
-              expandedValues,
-              values::add,
+              inputs,
+              expandedArgs::add,
               location,
               inputMetadataProvider,
               pathMapper,
               starlarkSemantics,
               expandDirectories);
         } else {
-          int count = expandedValues.size();
-          values = new ArrayList<>(expandedValues.size());
           for (int i = 0; i < count; ++i) {
-            values.add(expandToCommandLine(expandedValues.get(i), mainRepoMapping));
+            expandedArgs.add(expandToCommandLine(inputs.get(i), mainRepoMapping));
           }
         }
-        // It's safe to uniquify at this stage, any transformations after this
-        // will ensure continued uniqueness of the values
-        if (uniquify) {
-          int count = values.size();
-          HashSet<String> seen = Sets.newHashSetWithExpectedSize(count);
-          int addIndex = 0;
-          for (int i = 0; i < count; ++i) {
-            Object /* String | DerivedArtifact */ val = values.get(i);
-            // If the path mapper is a no-op, an artifact behaves just like its (trivially mapped)
-            // exec path string. If the path mapper is not a no-op, mapped paths are always distinct
-            // from unmapped paths. We can thus uniquify based on the mapped exec path string in
-            // each
-            // case.
-            if (seen.add(maybePathMap(val, pathMapper))) {
-              values.set(addIndex++, val);
-            }
-          }
-          values = values.subList(0, addIndex);
-        }
+        values = uniquify ? uniqueValues(expandedArgs, pathMapper) : expandedArgs;
       }
       boolean isEmptyAndShouldOmit = omitIfEmpty && values.isEmpty();
       if (argName != null && !isEmptyAndShouldOmit) {
@@ -458,6 +439,35 @@ public class StarlarkCustomCommandLine extends CommandLine {
         builder.addString(terminateWith);
       }
       return argi;
+    }
+
+    /** Consumes the expanded arguments, retaining the first value for each mapped string. */
+    private static List<Object> uniqueValues(ArrayList<Object> values, PathMapper pathMapper) {
+      int count = values.size();
+      Set<String> seen = Sets.newHashSetWithExpectedSize(count);
+      int uniqueCount = 0;
+      // Only unique values after the first duplicate need to move.
+      while (uniqueCount < count && seen.add(maybePathMap(values.get(uniqueCount), pathMapper))) {
+        uniqueCount++;
+      }
+      if (uniqueCount == count) {
+        return values;
+      }
+      for (int i = uniqueCount + 1; i < count; i++) {
+        Object value = values.get(i);
+        if (seen.add(maybePathMap(value, pathMapper))) {
+          values.set(uniqueCount++, value);
+        }
+      }
+
+      // A prefix view would retain the discarded values. Copy the unique values when there
+      // are fewer of them than references to clear.
+      int duplicateCount = count - uniqueCount;
+      if (duplicateCount > uniqueCount) {
+        return ImmutableList.copyOf(values.subList(0, uniqueCount));
+      }
+      values.subList(uniqueCount, count).clear();
+      return values;
     }
 
     /**
