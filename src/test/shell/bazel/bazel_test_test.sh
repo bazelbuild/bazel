@@ -1307,6 +1307,25 @@ EOF
 diff expected_annotations "$annotations" > d || fail "$annotations differs from expected:$N$(cat d)$N"
 }
 
+function test_proto_annotations_in_directory_with_spaces() {
+  local wrapper
+  wrapper="$(rlocation io_bazel/tools/test/test-setup.sh)"
+  local root="$TEST_TMPDIR/annotation test"
+  mkdir -p "$root/parts"
+  printf '\003\012\001\000' > "$root/parts/a.pb"
+  printf '\003\012\001\377' > "$root/parts/b.pb"
+  cat "$root/parts/a.pb" "$root/parts/b.pb" > "$root/expected"
+
+  env -i PATH="$PATH" TEST_SRCDIR="$root" RUNFILES_DIR="$root" \
+    TEST_TMPDIR="$root/tmp" XML_OUTPUT_FILE="$root/test.xml" \
+    TEST_UNDECLARED_OUTPUTS_DIR="$root/outputs" \
+    TEST_UNDECLARED_OUTPUTS_MANIFEST="$root/MANIFEST" \
+    TEST_UNDECLARED_OUTPUTS_ANNOTATIONS_DIR="$root/parts" \
+    TEST_UNDECLARED_OUTPUTS_ANNOTATIONS="$root/ANNOTATIONS" \
+    bash "$wrapper" /bin/sh -c : || fail "test wrapper failed"
+  cmp "$root/expected" "$root/ANNOTATIONS.pb" || fail "incorrect proto annotations"
+}
+
 function test_no_zip_annotation_manifest_when_no_undeclared_outputs() {
   mkdir -p dir
   add_rules_shell "MODULE.bazel"
