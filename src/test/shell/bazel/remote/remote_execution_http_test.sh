@@ -45,9 +45,9 @@ source "$(rlocation "io_bazel/src/test/shell/bazel/remote/remote_utils.sh")" \
   || { echo "remote_utils.sh not found!" >&2; exit 1; }
 
 function set_up() {
-  http_port=$(pick_random_unused_tcp_port) || fail "no port found"
-  start_worker \
-        --http_listen_port=${http_port}
+  local http_port_file="${TEST_TMPDIR}/http.port"
+  start_worker --http_port_file="${http_port_file}"
+  read -r http_port < "${http_port_file}" || fail "Could not read HTTP port"
 }
 
 function tear_down() {

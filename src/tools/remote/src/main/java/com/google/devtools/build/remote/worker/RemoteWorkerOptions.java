@@ -50,8 +50,17 @@ public abstract class RemoteWorkerOptions extends OptionsBase {
       defaultValue = "8080",
       documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
       effectTags = {OptionEffectTag.UNKNOWN},
-      help = "Listening port for the netty server.")
+      help = "Listening port for gRPC. Use 0 to have the OS assign a free port.")
   public abstract int getListenPort();
+
+  @Option(
+      name = "grpc_port_file",
+      defaultValue = "null",
+      converter = PathFragmentConverter.class,
+      documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
+      effectTags = {OptionEffectTag.UNKNOWN},
+      help = "When ready, write the bound gRPC port and a trailing newline to this absolute path.")
+  public abstract PathFragment getGrpcPortFile();
 
   @Option(
       name = "work_path",
@@ -162,6 +171,17 @@ public abstract class RemoteWorkerOptions extends OptionsBase {
               + "requests in memory and return them again on GET requests. This is useful for "
               + "testing only.")
   public abstract int getHttpListenPort();
+
+  @Option(
+      name = "http_port_file",
+      defaultValue = "null",
+      converter = PathFragmentConverter.class,
+      documentationCategory = OptionDocumentationCategory.UNCATEGORIZED,
+      effectTags = {OptionEffectTag.UNKNOWN},
+      help =
+          "Start the HTTP cache and write its bound port followed by a newline to this absolute"
+              + " path. If --http_listen_port is 0, the OS assigns a free port.")
+  public abstract PathFragment getHttpPortFile();
 
   @Option(
       name = "tls_certificate",
