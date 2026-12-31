@@ -539,6 +539,8 @@ public abstract class MemoizingEvaluatorTest {
     tester.eval(/* keepGoing= */ true, root, other);
     assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(shared)).isNull();
     assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(inner)).isNull();
+    assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(leaf).getReverseDepsForDoneEntry())
+        .containsExactly(root, other);
 
     tester
         .getOrCreate(root, /* markAsModified= */ true)
@@ -578,6 +580,48 @@ public abstract class MemoizingEvaluatorTest {
     assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(shared))
         .isSameInstanceAs(sharedEntry);
     assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(leaf)).isSameInstanceAs(leafEntry);
+  }
+
+  @Test
+  public void deletion_rechecksSharedChildOnlyAfterAnotherParentIsCollected() throws Exception {
+    SkyKey root = skyKey("root");
+    SkyKey orphan = new CollectibleKey("orphan");
+    SkyKey first = new CollectibleKey("first");
+    SkyKey last = new CollectibleKey("last");
+    SkyKey shared = new CollectibleKey("shared");
+    tester.getOrCreate(root).addDependency(orphan).setComputedValue(COPY);
+    tester
+        .getOrCreate(orphan)
+        .addDependency(shared)
+        .addDependency(first)
+        .setComputedValue(CONCATENATE);
+    tester
+        .getOrCreate(first)
+        .addDependency(shared)
+        .addDependency(last)
+        .setComputedValue(CONCATENATE);
+    tester.getOrCreate(last).addDependency(shared).setComputedValue(COPY);
+    tester.set(shared, new StringValue("value"));
+    tester.eval(/* keepGoing= */ true, root);
+
+    AtomicInteger sharedChecks = new AtomicInteger();
+    injectGraphListenerForTesting(
+        (key, type, order, context) -> {
+          // Count only the pass that selects the orphan for deletion.
+          if (type == EventType.GET_IF_PRESENT
+              && key.equals(shared)
+              && !tester.getDeletedKeys().contains(orphan)) {
+            sharedChecks.incrementAndGet();
+          }
+        },
+        /* deterministic= */ false);
+    tester.delete("root");
+    tester.eval(/* keepGoing= */ true, new SkyKey[0]);
+
+    // Check shared before first. Collecting first leaves last as a live parent.
+    // Only collecting last should trigger a second check of shared in this batch.
+    assertThat(sharedChecks.get()).isEqualTo(2);
+    assertThat(tester.getDeletedKeys()).containsExactly(root, orphan, first, last, shared);
   }
 
   @Test

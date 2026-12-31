@@ -117,6 +117,8 @@ class NotifyingInMemoryGraph extends NotifyingHelper.NotifyingProcessableGraph
   @Override
   @Nullable
   public InMemoryNodeEntry getIfPresent(SkyKey key) {
+    notifyingHelper.graphListener.accept(
+        key, NotifyingHelper.EventType.GET_IF_PRESENT, Order.BEFORE, /* context= */ null);
     return ((InMemoryGraph) delegate).getIfPresent(key);
   }
 

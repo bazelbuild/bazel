@@ -43,7 +43,6 @@ import com.google.devtools.build.skyframe.SkyframeGraphStatsEvent.EvaluationStat
 import com.google.errorprone.annotations.ForOverride;
 import java.io.PrintStream;
 import java.time.Duration;
-import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -534,11 +533,15 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
   }
 
   private void collectUnreferencedNodesToDelete() {
-    // Evaluation is quiescent here: a node that lost a parent may have acquired another one.
-    var candidates = new ArrayDeque<>(progressReceiver.getAndClearOrphanCandidates());
-    if (!keepEdges) {
+    // Evaluation is quiescent here. A node that lost a parent may have acquired another one.
+    Set<SkyKey> orphans = progressReceiver.getAndClearOrphanCandidates();
+    if (!keepEdges || orphans.isEmpty()) {
       return;
     }
+    var candidates = new LinkedHashSet<>(orphans);
+    // For a child we couldn't collect, remember how many parents are still live. Revisit
+    // it only when that count reaches zero, then recheck the actual reverse deps.
+    Multiset<SkyKey> liveParentCounts = HashMultiset.create();
     while (!candidates.isEmpty()) {
       SkyKey key = candidates.removeFirst();
       if (valuesToDelete.contains(key)) {
@@ -548,21 +551,38 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
       if (entry == null) {
         continue;
       }
-      if (!entry.isDone()) {
-        if (entry instanceof IncrementalInMemoryNodeEntry incrementalEntry
-            && incrementalEntry.isUnreferencedWhileDirty(valuesToDelete)) {
-          valuesToDelete.add(key);
+      Iterable<SkyKey> savedDeps;
+      Collection<SkyKey> parents;
+      if (entry.isDone()) {
+        savedDeps = null;
+        parents = entry.getReverseDepsForDoneEntry();
+      } else if (entry instanceof IncrementalInMemoryNodeEntry incrementalEntry) {
+        savedDeps = incrementalEntry.getDirectDepsIfDirtyAndNotEvaluating();
+        if (savedDeps == null) {
+          continue;
         }
-        // The invalidator visits a deleted dirty entry's saved dependencies.
+        // There are no reevaluation signals to preserve when consolidating these reverse deps.
+        parents = entry.getAllReverseDepsForNodeBeingDeleted();
+      } else {
         continue;
       }
-      if (Iterables.all(entry.getReverseDepsForDoneEntry(), valuesToDelete::contains)) {
-        valuesToDelete.add(key);
-        // Collect descendants in the same batch when all their parents will also be deleted.
-        for (SkyKey dep : entry.getDirectDeps()) {
-          if (dep.canBeDeletedWhenUnreferenced()) {
-            candidates.addLast(dep);
-          }
+
+      int liveParents = 0;
+      for (SkyKey parent : parents) {
+        if (!valuesToDelete.contains(parent)) {
+          liveParents++;
+        }
+      }
+      if (liveParents > 0) {
+        liveParentCounts.setCount(key, liveParents);
+        continue;
+      }
+      valuesToDelete.add(key);
+      for (SkyKey dep : savedDeps != null ? savedDeps : entry.getDirectDeps()) {
+        // remove returns the previous count. Check an unvisited child (0) or revisit one
+        // whose last parent we just marked for deletion (1).
+        if (dep.canBeDeletedWhenUnreferenced() && liveParentCounts.remove(dep, 1) <= 1) {
+          candidates.add(dep);
         }
       }
     }

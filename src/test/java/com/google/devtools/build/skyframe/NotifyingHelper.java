@@ -171,6 +171,7 @@ public class NotifyingHelper {
     ADD_EXTERNAL_DEP,
     REMOVE_REVERSE_DEP,
     GET_BATCH,
+    GET_IF_PRESENT,
     GET_VALUES,
     GET_TEMPORARY_DIRECT_DEPS,
     SIGNAL,
