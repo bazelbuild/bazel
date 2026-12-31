@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.testutil.TestThread;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.Root;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.protobuf.ByteString;
@@ -1137,6 +1138,41 @@ public final class NestedSetTest {
 
     assertThat(leaves).containsExactly(a);
     assertThat(nonLeaves).containsExactly(ArtifactNestedSetKey.create(childSet));
+  }
+
+  @Test
+  public void sharedSourceDeps_overlappingSubsets_requestEachSourceOnce() {
+    var sourceRoot = ArtifactRoot.asSourceRoot(Root.fromPath(fileSystem.getPath("/src")));
+    List<Artifact> sources = new ArrayList<>();
+    for (int i = 0; i < 256; i++) {
+      sources.add(ActionsTestUtil.createArtifact(sourceRoot, "file" + i));
+    }
+    Artifact output = ActionsTestUtil.createArtifact(artifactRoot, "out");
+    for (Order order : Order.values()) {
+      // Different paths to the same sources, including one that contributes no new
+      // sources at all. The generated file must stay out of every shared group.
+      var left = NestedSet.<Artifact>builder(order).addAll(sources.subList(0, 128)).build();
+      var right =
+          NestedSet.<Artifact>builder(order).addAll(sources.subList(64, 256)).add(output).build();
+      var union =
+          NestedSet.<Artifact>builder(order)
+              .addTransitive(left)
+              .addTransitive(right)
+              .addTransitive(NestedSet.<Artifact>builder(order).addAll(sources.reversed()).build())
+              .build();
+
+      var deps = SourceArtifactBatches.partition(union, union.toList());
+      List<SkyKey> leafRequests = new ArrayList<>();
+      for (SkyKey dep : deps) {
+        if (dep instanceof ArtifactNestedSetKey group) {
+          leafRequests.addAll(group.getDirectDepKeys());
+        } else {
+          leafRequests.add(dep);
+        }
+      }
+      assertThat(deps.size()).isLessThan(sources.size());
+      assertThat(leafRequests).containsExactlyElementsIn(sources);
+    }
   }
 
   @Test
