@@ -38,12 +38,13 @@ _RUST_BOOTSTRAP_ARTIFACTS = {
     # Crates.io archives required by `@com_google_protobuf//rust:protobuf` and
     # `rust_upb_proto_library`. Must be kept in sync with
     # `rust/bazel/Cargo.lock` in `third_party/protobuf.patch`.
-    "https://static.crates.io/crates/linkme/linkme-0.3.36.crate": "sha256-6DJy1GNz+43symhFeaw+fI89cdTMOqaT34dZ4mCuQc8=",
-    "https://static.crates.io/crates/linkme-impl/linkme-impl-0.3.36.crate": "sha256-MtWeIEA8fQj+YrQ3bt/lx/su8eaxRlN5aG0PIcjfREs=",
+    "https://static.crates.io/crates/linkme/linkme-0.3.40.crate": "sha256-oyQYwOBp7hM0Q3T4TCu4MRdcYNbE0EQaYah5fO2cI4c=",
+    "https://static.crates.io/crates/linkme-impl/linkme-impl-0.3.40.crate": "sha256-cno15ar8F8CF/8J1FDugOXL8VnjQc2MBz4u0d+azXS4=",
     "https://static.crates.io/crates/paste/paste-1.0.15.crate": "sha256-V8DXt0tWO0nTja4AoMN9TW3ptDI4KyiS8FdN3K5z/Qo=",
     "https://static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate": "sha256-mF5+ybt0XmzmU1tUTYTWzW962L1xHDmJOK6YO5GnZtk=",
     "https://static.crates.io/crates/quote/quote-1.0.47.crate": "sha256-H79NsUKkc6jYDCa78YRU7UWL+NJsghnDMdrs/b0HkAE=",
     "https://static.crates.io/crates/syn/syn-2.0.119.crate": "sha256-hygxtkLRoHmZqWKjUe01uVXqLPyPOGIJHiokCoTxcpc=",
+    "https://static.crates.io/crates/syn/syn-3.0.10.crate": "sha256-SunMvqOnsLCUQwNkkMjzSosbdg/TReXA2uCqxxj66nk=",
     "https://static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate": "sha256-osdU1sM3laHDJHJ0KOWn3ttbBhlfmJC9vLp2DT4kZWM=",
     # Crates.io archives required by `@crates` targets linked into Bazel.
     "https://static.crates.io/crates/itoa/itoa-1.0.18.crate": "sha256-j0KmDL35qX9dIwXwiofcTgkwjRJ20oyGnGhNd3doVoI=",
