@@ -626,6 +626,7 @@ java_test(
     # rejects on Windows; artifactsNotRetained runs a shell script directly.
     tags = ["no_windows"],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/actions:action_exceptions",
         "//src/main/java/com/google/devtools/build/lib/actions:artifacts",
         "//src/main/java/com/google/devtools/build/lib/actions:file_metadata",
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",
