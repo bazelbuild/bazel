@@ -242,11 +242,21 @@ public class SkyFunctionEnvironment extends AbstractSkyFunctionEnvironment
       throws InterruptedException, UndonePreviouslyRequestedDeps {
     ImmutableSet<SkyKey> excludedKeys =
         evaluatorContext.getGraph().prefetchDeps(skyKey, oldDeps, previouslyRequestedDeps);
-    Collection<SkyKey> keysToPrefetch =
-        excludedKeys != null ? excludedKeys : previouslyRequestedDeps.getAllElementsAsIterable();
+    Collection<SkyKey> keysToPrefetch;
+    if (excludedKeys != null) {
+      keysToPrefetch = excludedKeys;
+    } else if (previouslyRequestedDeps.isEmpty()) {
+      keysToPrefetch = ImmutableList.of();
+    } else {
+      keysToPrefetch = previouslyRequestedDeps.getAllElementsAsIterable();
+    }
     NodeBatch batch = evaluatorContext.getGraph().getBatch(skyKey, Reason.PREFETCH, keysToPrefetch);
+    int depCount = keysToPrefetch.size();
+    if (depCount == 0) {
+      return ImmutableMap.of();
+    }
     ImmutableMap.Builder<SkyKey, SkyValue> depValuesBuilder =
-        ImmutableMap.builderWithExpectedSize(keysToPrefetch.size());
+        ImmutableMap.builderWithExpectedSize(depCount);
     ImmutableList.Builder<SkyKey> missingRequestedDeps = null;
     for (SkyKey depKey : keysToPrefetch) {
       NodeEntry entry = batch.get(depKey);

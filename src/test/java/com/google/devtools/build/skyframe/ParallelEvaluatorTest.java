@@ -5640,6 +5640,47 @@ public class ParallelEvaluatorTest {
     assertThat(childDepthObserved.get()).isEqualTo(6);
   }
 
+  @Test
+  public void batchPrefetch_callsGraphOnFirstAttemptAndRestart(
+      @TestParameter boolean returnPrefetchSet) throws Exception {
+    // The parent always uses batch prefetch. The child may opt out.
+    SkyKey parent = GraphTester.skyKey("parent");
+    SkyKey child = skyKey("child");
+    tester.set(child, new StringValue("child value"));
+    tester.getOrCreate(parent).addDependency(child).setComputedValue(CONCATENATE);
+
+    record GetBatch(ImmutableList<SkyKey> keys) {}
+    List<Object> calls = new ArrayList<>();
+    graph =
+        new InMemoryGraphImpl() {
+          @Override
+          @Nullable
+          public ImmutableSet<SkyKey> prefetchDeps(
+              SkyKey requestor, Set<SkyKey> oldDeps, GroupedDeps previous) {
+            if (parent.equals(requestor)) {
+              calls.add("prefetchDeps");
+            }
+            return returnPrefetchSet ? previous.toSet() : null;
+          }
+
+          @Override
+          public NodeBatch getBatch(
+              @Nullable SkyKey requestor, Reason reason, Iterable<? extends SkyKey> keys) {
+            if (parent.equals(requestor) && reason == Reason.PREFETCH) {
+              calls.add(new GetBatch(ImmutableList.copyOf(keys)));
+            }
+            return super.getBatch(requestor, reason, keys);
+          }
+        };
+
+    assertThat(eval(false, parent)).isEqualTo(new StringValue("child value"));
+    assertThat(calls)
+        .containsExactly(
+            "prefetchDeps", new GetBatch(ImmutableList.of()),
+            "prefetchDeps", new GetBatch(ImmutableList.of(child)))
+        .inOrder();
+  }
+
   private ParallelEvaluator makeEvaluator(QuiescingExecutor executor, boolean keepGoing) {
     return new ParallelEvaluator(
         graph,
