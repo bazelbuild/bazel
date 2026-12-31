@@ -25,6 +25,9 @@ import java.util.regex.Pattern;
 
 /** Utils for logging safely user commandlines. */
 public class SafeRequestLogging {
+  private static final String CLIENT_ENV_OPTION = "--client_env";
+  private static final String CLIENT_ENV_PREFIX = CLIENT_ENV_OPTION + "=";
+
   /**
    * Regex fragment matching a client environment variable name that looks private. Variable names
    * cannot contain '=', so {@code [^=]*} is bounded to the name.
@@ -51,7 +54,8 @@ public class SafeRequestLogging {
 
   /** Builds the {@code --client_env} redaction pattern: built-in heuristic plus {@code names}. */
   static Pattern buildClientEnvPattern(List<String> names) {
-    StringBuilder regex = new StringBuilder("--client_env=(").append(PRIVATE_LOOKING_ENV_NAME);
+    StringBuilder regex =
+        new StringBuilder(CLIENT_ENV_PREFIX + "(").append(PRIVATE_LOOKING_ENV_NAME);
     for (String name : names) {
       regex.append('|').append(globToRegex(name));
     }
@@ -81,6 +85,31 @@ public class SafeRequestLogging {
               + CREDENTIAL_OPTION_NAMES.stream().map(s -> s.substring(2)).collect(joining("|"))
               + ")=",
           Pattern.CASE_INSENSITIVE);
+
+  /** Redacts {@code arg} for a build event if it sets a private client environment variable. */
+  private static String redactBuildEventArgument(String arg) {
+    Matcher matcher = suppressFromLog.matcher(arg);
+    return matcher.lookingAt() ? matcher.group() + "<REDACTED>" : arg;
+  }
+
+  /** Redacts the value of the option {@code optionName} (without leading {@code --}). */
+  static String redactBuildEventOptionValue(String optionName, String value) {
+    Matcher matcher = suppressFromLog.matcher("--" + optionName + "=" + value);
+    return matcher.lookingAt() ? matcher.group(1) + "=<REDACTED>" : value;
+  }
+
+  static ImmutableList<String> redactBuildEventArguments(List<String> args) {
+    ImmutableList.Builder<String> redactedArgs = ImmutableList.builder();
+    var arguments = redactArguments(args).iterator();
+    while (arguments.hasNext()) {
+      String arg = arguments.next();
+      redactedArgs.add(redactBuildEventArgument(arg));
+      if (arg.equals(CLIENT_ENV_OPTION) && arguments.hasNext()) {
+        redactedArgs.add(redactBuildEventOptionValue("client_env", arguments.next()));
+      }
+    }
+    return redactedArgs.build();
+  }
 
   /**
    * Returns whether {@code optionName} (without leading {@code --}) is a known credential option
