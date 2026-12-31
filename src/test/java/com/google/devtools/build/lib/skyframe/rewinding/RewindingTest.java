@@ -236,6 +236,20 @@ public final class RewindingTest extends BuildIntegrationTestCase {
   }
 
   @Test
+  public void nextBuildReadsRegeneratedInputWithoutEdits() throws Exception {
+    helper.setUpCachedReaderAndRegeneration();
+    buildTarget("//test:reader");
+    assertContents("original", "//test:reader");
+
+    buildTarget("//test:regenerate");
+    helper.verifyAllSpawnShimsConsumed();
+    assertContents("regenerated", "//test:regenerate");
+
+    buildTarget("//test:reader");
+    assertContents("regenerated", "//test:reader");
+  }
+
+  @Test
   public void nondeterministicActionRewound() throws Exception {
     helper.runNondeterministicActionRewound();
   }

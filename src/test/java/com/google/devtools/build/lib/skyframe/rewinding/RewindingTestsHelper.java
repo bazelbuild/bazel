@@ -22,6 +22,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.devtools.build.lib.vfs.FileSystemUtils.readContentAsLatin1;
 import static com.google.devtools.build.lib.vfs.FileSystemUtils.writeContent;
+import static com.google.devtools.build.lib.vfs.FileSystemUtils.writeContentAsLatin1;
 import static java.util.Arrays.stream;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static java.util.stream.Collectors.joining;
@@ -1337,6 +1338,43 @@ public class RewindingTestsHelper {
                 getExecutedSpawnDescriptions(), "Executing genrule //shared:consumer"))
         .isEqualTo(detectsChange ? 1 : 2);
     verifyAllSpawnShimsConsumed();
+  }
+
+  public final void setUpCachedReaderAndRegeneration() throws Exception {
+    testCase.addOptions("--noexperimental_check_rewound_action_outputs");
+    testCase.write("test/pad", "");
+    testCase.write("test/marker", "");
+    testCase.write(
+        "test/BUILD",
+        """
+        genrule(name = "gen", outs = ["stamp"], cmd = "echo original > $@")
+        filegroup(name = "shared", srcs = [":gen", "pad"])
+        genrule(
+            name = "reader",
+            srcs = [":shared", "marker"],
+            outs = ["observed"],
+            cmd = "cp $(@D)/stamp $@",
+        )
+        genrule(name = "regenerate", srcs = [":gen"], outs = ["copy"], cmd = "cp $< $@")
+        """);
+
+    addSpawnShim("Executing genrule //test:gen", (spawn, context) -> ExecResult.delegate());
+    addSpawnShim(
+        "Executing genrule //test:regenerate",
+        (spawn, context) -> createLostInputsExecException(spawn, context, "stamp"));
+    addSpawnShim(
+        "Executing genrule //test:gen",
+        (spawn, context) -> {
+          var stamp = Iterables.getOnlyElement(spawn.getOutputFiles());
+          Path path = context.getExecRoot().getRelative(stamp.getExecPath());
+          path.getParentDirectory().createDirectoryAndParents();
+          writeContentAsLatin1(path, "regenerated");
+          return ExecResult.of(
+              new SpawnResult.Builder()
+                  .setStatus(SpawnResult.Status.SUCCESS)
+                  .setRunnerName("shim")
+                  .build());
+        });
   }
 
   public final void runNondeterministicActionRewound() throws Exception {
