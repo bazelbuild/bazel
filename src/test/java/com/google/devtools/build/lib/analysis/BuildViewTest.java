@@ -1253,6 +1253,31 @@ public class BuildViewTest extends BuildViewTestBase {
   }
 
   @Test
+  public void deepDependencyChain() throws Exception {
+    scratch.file(
+        "chain/defs.bzl",
+        """
+        def _impl(ctx):
+            return []
+
+        chain = rule(implementation = _impl, attrs = {"deps": attr.label_list()})
+        """);
+    scratch.file(
+        "chain/BUILD",
+        """
+        load(":defs.bzl", "chain")
+
+        chain(name = "t0")
+
+        [chain(name = "t%d" % i, deps = [":t%d" % (i - 1)]) for i in range(1, 10000)]
+        """);
+
+    AnalysisResult result = update("//chain:t9999");
+
+    assertThat(result.getTargetsToBuild()).hasSize(1);
+  }
+
+  @Test
   public void testLoadingErrorReportedCorrectly() throws Exception {
     scratch.file(
         "a/BUILD",
