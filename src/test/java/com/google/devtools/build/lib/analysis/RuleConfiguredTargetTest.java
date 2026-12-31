@@ -64,6 +64,44 @@ public final class RuleConfiguredTargetTest extends BuildViewTestCase {
   }
 
   @Test
+  public void sharesEqualOutputNamesAcrossTargetAndExecConfigurations() throws Exception {
+    scratch.file(
+        "pkg/defs.bzl",
+        """
+        def _write(ctx):
+            extra = "BB" if ctx.configuration.is_tool_configuration() else "Aa"
+            files = [ctx.actions.declare_file(name) for name in ["common", extra]]
+            for f in files:
+                ctx.actions.write(f, "")
+            return [DefaultInfo(files = depset(files))]
+
+        write = rule(implementation = _write)
+
+        def _both(ctx):
+            return [DefaultInfo(files = depset(ctx.files.src + ctx.files.tool))]
+
+        both = rule(implementation = _both, attrs = {
+            "src": attr.label(),
+            "tool": attr.label(cfg = "exec"),
+        })
+        """);
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load(":defs.bzl", "write", "both")
+        write(name = "write")
+        both(name = "both", src = ":write", tool = ":write")
+        """);
+
+    var outputs = getFilesToBuild(configure("//pkg:both")).toList();
+    var paths = outputs.stream().map(Artifact::getRootRelativePathString).toList();
+
+    assertThat(paths).containsExactly("pkg/common", "pkg/Aa", "pkg/common", "pkg/BB").inOrder();
+    assertThat(paths.get(2)).isSameInstanceAs(paths.get(0));
+    assertThat(outputs.get(2).getExecPath()).isNotEqualTo(outputs.get(0).getExecPath());
+  }
+
+  @Test
   public void smokeNonexistentFailure() throws Exception {
     scratch.file("a/BUILD", "");
     reporter.removeHandler(failFastHandler);

@@ -26,6 +26,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Stopwatch;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -39,6 +40,7 @@ import com.google.devtools.build.lib.actions.ActionConflictException;
 import com.google.devtools.build.lib.actions.ActionKeyContext;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.actions.ActionLookupValue;
+import com.google.devtools.build.lib.actions.Actions;
 import com.google.devtools.build.lib.actions.AnalysisGraphStatsEvent;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.ArtifactFactory;
@@ -76,6 +78,7 @@ import com.google.devtools.build.lib.analysis.config.OptionsDiff;
 import com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoader;
 import com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoader.StarlarkExecTransitionLoadingException;
 import com.google.devtools.build.lib.analysis.config.StarlarkTransitionCache;
+import com.google.devtools.build.lib.analysis.configuredtargets.RuleConfiguredTarget;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkAttributeTransitionProvider;
 import com.google.devtools.build.lib.analysis.starlark.StarlarkBuildSettingsDetailsValue;
 import com.google.devtools.build.lib.analysis.test.AnalysisFailurePropagationException;
@@ -98,6 +101,7 @@ import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.TargetUtils;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.SilentCloseable;
+import com.google.devtools.build.lib.runtime.MemoryOptimizations;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.TopLevelAspectsKey;
@@ -122,6 +126,7 @@ import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.WalkableGraph;
 import com.google.devtools.common.options.OptionDefinition;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -133,7 +138,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 
 /**
@@ -155,6 +162,12 @@ public final class SkyframeBuildView {
   private final SkyframeExecutor skyframeExecutor;
   private final ActionKeyContext actionKeyContext;
   private boolean enableAnalysis = false;
+
+  // Only allocate the table if a rule registers actions during this analysis. Weak references
+  // let Bazel release configured targets before analysis finishes.
+  @Nullable
+  private volatile Supplier<AtomicReferenceArray<WeakReference<RuleConfiguredTarget>>>
+      outputNameSamples;
 
   // This hack allows us to see when an action lookup node has been invalidated, and thus when the
   // set of artifact conflicts needs to be recomputed (whenever an action lookup node has been
@@ -817,6 +830,7 @@ public final class SkyframeBuildView {
           skyframeExecutor.resetBuildDriverFunction();
           skyframeExecutor.setTestTypeResolver(null);
           clearTrimmingCaches();
+          outputNameSamples = null;
 
           // These attributes affect whether conflict checking will be done during the next build.
           if (shouldCheckForConflicts(checkForActionConflicts, newKeys)) {
@@ -1575,6 +1589,31 @@ public final class SkyframeBuildView {
   public void enableAnalysis(boolean enable) {
     this.enableAnalysis = enable;
     clearTrimmingCaches();
+    outputNameSamples =
+        enable && MemoryOptimizations.allowNonDeterministicEfficacy.get()
+            ? Suppliers.memoize(() -> new AtomicReferenceArray<>(1 << 15))
+            : null;
+  }
+
+  void shareOutputNames(RuleConfiguredTarget target) {
+    var samples = outputNameSamples;
+    if (samples == null || target.getActions().isEmpty()) {
+      return;
+    }
+    var current = samples.get();
+    var label = target.getLabel();
+    int hash = label.hashCode();
+    int index = (hash ^ (hash >>> 16)) & (current.length() - 1);
+    var ref = current.get(index);
+    var sample = ref == null ? null : ref.get();
+    if (sample == null || !label.equals(sample.getLabel())) {
+      // If another configuration registered its target first, use it as our sample.
+      ref = current.compareAndExchange(index, ref, new WeakReference<>(target));
+      sample = ref == null ? null : ref.get();
+    }
+    if (sample != null && label.equals(sample.getLabel())) {
+      Actions.shareRelativeOutputNames(sample.getActions(), target.getActions());
+    }
   }
 
   ConcurrentHashMap<ConfiguredTargetKey, ConfiguredTargetKey> getTrimmedCtOwners() {
