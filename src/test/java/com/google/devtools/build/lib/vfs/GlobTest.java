@@ -573,20 +573,16 @@ public class GlobTest {
     var waitInPredicate = new CountDownLatch(1);
 
     Predicate<Path> interrupterPredicate =
-        new Predicate<Path>() {
-          @Override
-          public boolean test(Path input) {
-            if (interruptExactlyOnce.compareAndSet(false, true)) {
-              mainThread.interrupt();
-            } else {
-              try {
-                assertThat(waitInPredicate.await(TestUtils.WAIT_TIMEOUT_SECONDS, SECONDS)).isTrue();
-              } catch (InterruptedException e) {
-                throw new AssertionError(e);
-              }
-            }
-            return true;
+        input -> {
+          if (interruptExactlyOnce.compareAndSet(false, true)) {
+            mainThread.interrupt();
           }
+          try {
+            assertThat(waitInPredicate.await(TestUtils.WAIT_TIMEOUT_SECONDS, SECONDS)).isTrue();
+          } catch (InterruptedException e) {
+            throw new AssertionError(e);
+          }
+          return true;
         };
 
     UnixGlobPathDiscriminator interrupterDiscriminator =
@@ -601,8 +597,12 @@ public class GlobTest {
             .globAsync();
     assertThrows(InterruptedException.class, () -> globResult.get());
 
-    globResult.cancel(true);
-    waitInPredicate.countDown();
+    try {
+      globResult.cancel(true);
+      assertThat(globResult.isDone()).isFalse();
+    } finally {
+      waitInPredicate.countDown();
+    }
 
     assertThrows(
         CancellationException.class, () -> Uninterruptibles.getUninterruptibly(globResult));

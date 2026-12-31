@@ -25,10 +25,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
-import com.google.common.util.concurrent.ForwardingListenableFuture;
+import com.google.common.util.concurrent.AbstractFuture;
 import com.google.common.util.concurrent.Futures;
-import com.google.common.util.concurrent.ListenableFuture;
-import com.google.common.util.concurrent.SettableFuture;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.profiler.Profiler;
 import com.google.devtools.build.lib.profiler.ProfilerTask;
@@ -429,39 +427,24 @@ public final class UnixGlob {
     }
   }
 
-  /**
-   * Adapts the result of the glob visitation as a Future.
-   */
-  private static class GlobFuture extends ForwardingListenableFuture<List<Path>> {
-    private final GlobVisitor visitor;
-    private final SettableFuture<List<Path>> delegate = SettableFuture.create();
-
-    public GlobFuture(GlobVisitor visitor) {
-      this.visitor = visitor;
-    }
-
-    @Override
-    protected ListenableFuture<List<Path>> delegate() {
-      return delegate;
-    }
-
-    public void setException(Throwable throwable) {
-      delegate.setException(throwable);
-    }
-
-    public void set(List<Path> paths) {
-      delegate.set(paths);
-    }
+  private static final class GlobFuture extends AbstractFuture<List<Path>> {
+    private volatile boolean cancellationRequested;
 
     @Override
     public boolean cancel(boolean mayInterruptIfRunning) {
-      // Best-effort interrupt of the in-flight visitation.
-      visitor.cancel();
+      // GlobCache calls get() after cancel() to wait for all filesystem access to finish.
+      cancellationRequested = true;
       return true;
     }
 
-    public void markCanceled() {
-      super.cancel(true);
+    private void complete(Collection<Path> matches, @Nullable Throwable failure) {
+      if (cancellationRequested) {
+        super.cancel(true);
+      } else if (failure != null) {
+        setException(failure);
+      } else {
+        set(ImmutableList.copyOf(matches));
+      }
     }
   }
 
@@ -474,18 +457,16 @@ public final class UnixGlob {
     private final Collection<Path> results = Sets.newConcurrentHashSet();
     private final ConcurrentHashMap<String, Pattern> cache = new ConcurrentHashMap<>();
 
-    private final GlobFuture result;
+    private final GlobFuture result = new GlobFuture();
     private final Executor executor;
     private final AtomicLong totalOps = new AtomicLong(0);
     private final AtomicLong pendingOps = new AtomicLong(0);
     private final AtomicReference<IOException> ioException = new AtomicReference<>();
     private final AtomicReference<RuntimeException> runtimeException = new AtomicReference<>();
     private final AtomicReference<Error> error = new AtomicReference<>();
-    private volatile boolean canceled = false;
 
     GlobVisitor(Executor executor) {
       this.executor = executor;
-      this.result = new GlobFuture(this);
     }
 
     /**
@@ -663,15 +644,11 @@ public final class UnixGlob {
     }
 
     private boolean shouldRunGlobTask() {
-      return !canceled && getMostSeriousThrowableSoFar() == null;
+      return !result.cancellationRequested && getMostSeriousThrowableSoFar() == null;
     }
 
     private long getNumGlobTasksForTesting() {
       return totalOps.get();
-    }
-
-    void cancel() {
-      this.canceled = true;
     }
 
     private void decrementAndCheckDone() {
@@ -680,14 +657,7 @@ public final class UnixGlob {
         // the pending ops count as we're enqueuing, and don't decrement until the task is complete
         // (which includes accounting for any additional tasks that one enqueues).
 
-        Throwable mostSeriousThrowable = getMostSeriousThrowableSoFar();
-        if (canceled) {
-          result.markCanceled();
-        } else if (mostSeriousThrowable != null) {
-          result.setException(mostSeriousThrowable);
-        } else {
-          result.set(ImmutableList.copyOf(results));
-        }
+        result.complete(results, getMostSeriousThrowableSoFar());
       }
     }
 

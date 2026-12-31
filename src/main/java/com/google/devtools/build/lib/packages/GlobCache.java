@@ -20,7 +20,6 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
-import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.actions.ThreadStateReceiver;
 import com.google.devtools.build.lib.cmdline.IgnoredSubdirectories;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
@@ -184,16 +183,7 @@ public class GlobCache {
   @VisibleForTesting
   protected List<String> getGlobUnsorted(String pattern, Globber.Operation globberOperation)
       throws IOException, BadGlobException, InterruptedException {
-    Future<List<Path>> futureResult = getGlobUnsortedAsync(pattern, globberOperation);
-    List<Path> globPaths = fromFuture(futureResult);
-    // Replace the UnixGlob.GlobFuture with a completed future object, to allow
-    // garbage collection of the GlobFuture and GlobVisitor objects.
-    if (!(futureResult instanceof SettableFuture<?>)) {
-      SettableFuture<List<Path>> completedFuture = SettableFuture.create();
-      completedFuture.set(globPaths);
-      globCache.put(Pair.of(pattern, globberOperation), completedFuture);
-    }
-
+    List<Path> globPaths = fromFuture(getGlobUnsortedAsync(pattern, globberOperation));
     List<String> result = Lists.newArrayListWithCapacity(globPaths.size());
     for (Path path : globPaths) {
       String relative = path.relativeTo(packageDirectory).getPathString();
