@@ -1504,7 +1504,8 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
     // Targets may be analyzed during execution below a remotely retrieved value, which prunes the
     // analysis-phase traversal of its dependencies. In that case, we can only perform a partial
-    // discard. See b/466388360.
+    // discard. Retained configured targets and aspects must still supply their transitive
+    // packages to analysis during execution. See b/466388360.
     boolean partialDiscard =
         discardType.discardsAnalysis()
             && skycacheReaderDepsProvider.mode().isRetrievalEnabled()
@@ -1604,7 +1605,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
           // no-config configuration key and will never change.
           return false;
         }
-        ctValue.clear(!topLevel && !partialDiscard);
+        if (!partialDiscard) {
+          ctValue.clear(!topLevel);
+        }
       } else if (functionName.equals(SkyFunctions.ASPECT)) {
         AspectKey aspectKey = (AspectKey) key;
         AspectValue aspectValue = (AspectValue) entry.getValue();
@@ -1620,7 +1623,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
           // no-config configuration key and will never change.
           return false;
         }
-        aspectValue.clear(!topLevel && !partialDiscard);
+        if (!partialDiscard) {
+          aspectValue.clear(!topLevel);
+        }
       }
     }
     return false;
