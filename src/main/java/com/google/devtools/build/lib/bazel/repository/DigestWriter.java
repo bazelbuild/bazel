@@ -75,10 +75,14 @@ public class DigestWriter {
     return new DigestWriter(directories, repositoryName, predeclaredInputHash);
   }
 
+  /** First line of every marker. This is the complete marker for repos with no recorded inputs. */
+  public static String markerHeader(String predeclaredInputHash) {
+    return predeclaredInputHash + '\n';
+  }
+
   void writeMarkerFile(List<RepoRecordedInput.WithValue> recordedInputValues)
       throws RepositoryFunctionException {
-    StringBuilder builder = new StringBuilder();
-    builder.append(predeclaredInputHash).append('\n');
+    StringBuilder builder = new StringBuilder(markerHeader(predeclaredInputHash));
     for (var recordedInputValue : recordedInputValues) {
       builder.append(recordedInputValue).append('\n');
     }

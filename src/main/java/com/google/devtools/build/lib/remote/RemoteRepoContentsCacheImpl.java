@@ -71,6 +71,7 @@ import com.google.devtools.build.skyframe.SkyFunction;
 import com.google.devtools.build.skyframe.WorkerSkyKeyComputeState;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.ExtensionRegistryLite;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -301,15 +302,7 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     ListenableFuture<byte[]> markerFileContentFuture;
     ListenableFuture<Tree> repoDirectoryContentFuture;
     try (var span = profile(repoName, "Read cache marker and Tree")) {
-      var markerFile = finalEntry.markerFile();
-      // Inlining is an optional feature, so we have to be prepared to download the marker file.
-      if (markerFile.getContents().isEmpty()) {
-        markerFileContentFuture =
-            cache.downloadBlob(
-                context, MARKER_FILE_PATH, /* execPath= */ null, markerFile.getDigest());
-      } else {
-        markerFileContentFuture = immediateFuture(markerFile.getContents().toByteArray());
-      }
+      markerFileContentFuture = fetchMarker(context, finalEntry.markerFile(), predeclaredInputHash);
       var repoDirectory = finalEntry.repoDirectory();
       repoDirectoryContentFuture =
           transformAsync(
@@ -538,7 +531,10 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
     while (!currentHashes.isEmpty()) {
       var nextHashes = ImmutableList.<String>builder();
       for (var hash : currentHashes) {
-        switch (fetchCacheEntry(env, context, repoName, hash)) {
+        // A final entry under predeclaredInputHash has no recorded inputs, so fetchMarker
+        // can usually reproduce the marker locally.
+        boolean inlineMarker = !hash.equals(predeclaredInputHash);
+        switch (fetchCacheEntry(env, context, repoName, hash, inlineMarker)) {
           case CacheEntry.Final finalEntry -> {
             return finalEntry;
           }
@@ -565,17 +561,19 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
       SkyFunction.Environment env,
       RemoteActionExecutionContext context,
       RepositoryName repoName,
-      String inputHash)
+      String inputHash,
+      boolean inlineMarker)
       throws IOException, InterruptedException {
     var actionKey = new ActionKey(cache.digestUtil().compute(buildAction(inputHash)));
-    // The marker file is read right after and thus requested to be inlined. If the action result
-    // is an intermediate node, the full result will be contained in the stdout, which should thus
-    // also be inlined.
+    // Intermediate entries store their recorded input names in stdout.
     CombinedCache.CachedActionResult cachedActionResult;
     try (var span = profile(repoName, "Read cache action result")) {
       var cachedActionResultFuture =
           cache.downloadActionResultAsync(
-              context, actionKey, /* inlineOutErr= */ true, ImmutableSet.of(MARKER_FILE_PATH));
+              context,
+              actionKey,
+              /* inlineOutErr= */ true,
+              inlineMarker ? ImmutableSet.of(MARKER_FILE_PATH) : ImmutableSet.of());
       WorkerSkyKeyComputeState.yieldForFuture(env, cachedActionResultFuture);
       cachedActionResult = getFromFuture(cachedActionResultFuture);
     }
@@ -661,6 +659,26 @@ public final class RemoteRepoContentsCacheImpl implements RemoteRepoContentsCach
   private static boolean hasStdout(ActionResult actionResult) {
     return !actionResult.getStdoutRaw().isEmpty()
         || actionResult.getStdoutDigest().getSizeBytes() > 0;
+  }
+
+  private ListenableFuture<byte[]> fetchMarker(
+      RemoteActionExecutionContext context, OutputFile marker, String predeclaredInputHash) {
+    Digest digest = marker.getDigest();
+    String header = DigestWriter.markerHeader(predeclaredInputHash);
+    if (digest.getSizeBytes() == header.length()) {
+      byte[] bytes = getInternalStringBytes(header);
+      if (digest.equals(cache.digestUtil().compute(bytes))) {
+        // An offline disk cache hit requires all the blobs referenced by the ActionResult.
+        return Futures.transform(
+            cache.uploadBlobToDisk(digest, () -> new ByteArrayInputStream(bytes)),
+            unused -> bytes,
+            directExecutor());
+      }
+    }
+    if (!marker.getContents().isEmpty()) {
+      return immediateFuture(marker.getContents().toByteArray());
+    }
+    return cache.downloadBlob(context, MARKER_FILE_PATH, /* execPath= */ null, digest);
   }
 
   private ListenableFuture<String> fetchStdout(

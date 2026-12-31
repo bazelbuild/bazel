@@ -32,7 +32,7 @@ class RemoteRepoContentsCacheTest(
     remote_repo_contents_cache_test_base.RemoteRepoContentsCacheTestBase
 ):
 
-  def testCachedAfterCleanExpunge(self):
+  def _create_repo_without_recorded_inputs(self, extra_files=()):
     self.ScratchFile(
         'MODULE.bazel',
         [
@@ -46,13 +46,47 @@ class RemoteRepoContentsCacheTest(
         [
             'def _repo_impl(rctx):',
             '  rctx.file("BUILD", "filegroup(name=\'haha\')")',
-            '  rctx.file("._.", "cached contents")',
+            *(f'  rctx.file("{f}", "cached contents")' for f in extra_files),
             '  print("JUST FETCHED")',
             '  return rctx.repo_metadata(reproducible=True)',
             'repo = repository_rule(_repo_impl)',
         ],
     )
 
+  def testRestoreOfflineAfterRemoteMarkerEviction(self):
+    # Keep serving ActionResults after their referenced CAS blobs are evicted.
+    self.StopRemoteWorker()
+    self._worker_port = self.StartRemoteWorker(
+        ['--noaction_cache_integrity_check']
+    )
+    self.ScratchFile('.bazelrc', self.BazelrcLines())
+    self._create_repo_without_recorded_inputs()
+    build = ['build', '--repo_contents_cache=', '@my_repo//:haha']
+    external, name = os.path.split(self.RepoDir('my_repo'))
+    disk_cache = tempfile.mkdtemp(dir=os.environ['TEST_TMPDIR'])
+    _, _, stderr = self.RunBazel(build)
+    self.assertIn('JUST FETCHED', '\n'.join(stderr))
+
+    with open(os.path.join(external, f'@{name}.marker'), 'rb') as marker:
+      self.DeleteCasEntry(marker.read())
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(build)
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+    self.RunBazel(['clean', '--expunge'])
+    build.append('--disk_cache=' + disk_cache)
+    _, _, stderr = self.RunBazel(build)
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+    self.RunBazel(['clean', '--expunge'])
+    # Require every blob referenced by the ActionResult to be on disk.
+    _, _, stderr = self.RunBazel(
+        build + ['--remote_cache=', '--norewind_lost_inputs']
+    )
+    self.assertNotIn('JUST FETCHED', '\n'.join(stderr))
+
+  def testCachedAfterCleanExpunge(self):
+    self._create_repo_without_recorded_inputs(extra_files=['._.'])
     repo_dir = self.RepoDir('my_repo')
 
     # First fetch: not cached
