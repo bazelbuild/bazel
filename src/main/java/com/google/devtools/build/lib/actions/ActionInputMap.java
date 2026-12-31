@@ -277,6 +277,27 @@ public final class ActionInputMap implements InputMetadataProvider {
     return null;
   }
 
+  @Override
+  @SuppressWarnings("ReferenceEquality")
+  public boolean canProveUniqueExecPaths(ImmutableList<Artifact> distinctArtifacts) {
+    if (distinctArtifacts.size() > size) {
+      return false;
+    }
+    // Each entry in keys has a unique exec path. ActionExecutionFunction adds inputs in
+    // nested set order. Look up an input if, for example, a tree also added an archive.
+    int i = 0;
+    for (Artifact input : distinctArtifacts) {
+      if (i == size || keys[i] != input) {
+        i = getIndex(input);
+        if (i == -1 || keys[i] != input) {
+          return false;
+        }
+      }
+      i++;
+    }
+    return true;
+  }
+
   @Nullable
   @Override
   public ActionInput getInput(PathFragment execPath) {
