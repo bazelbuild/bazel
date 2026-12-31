@@ -66,6 +66,13 @@ public class ParameterFile {
      * escaped, and each parameter that contains whitespace is surrounded in double-quotes.
      */
     WINDOWS,
+
+    /**
+     * Windows quoting with spaces between arguments. CL and clang-cl require
+     * options and their operands on the same line. Direct link.exe invocations should keep using
+     * {@link #WINDOWS} because link.exe limits the length of each line.
+     */
+    WINDOWS_SINGLE_LINE,
   }
 
   public static final FileType PARAMETER_FILE = FileType.of(".params");
@@ -92,6 +99,15 @@ public class ParameterFile {
       case GCC_QUOTED -> writeContent(bufferedOut, GccParamFileEscaper.escapeAll(arguments));
       case UNQUOTED -> writeContent(bufferedOut, arguments);
       case WINDOWS -> writeContent(bufferedOut, WindowsParamFileEscaper.escapeAll(arguments));
+      case WINDOWS_SINGLE_LINE -> {
+        var args = arguments.iterator();
+        while (args.hasNext()) {
+          String arg = WindowsParamFileEscaper.escapeSingleLineArgument(args.next());
+          bufferedOut.write(StringUnsafe.getInternalStringBytes(arg));
+          bufferedOut.write(args.hasNext() ? ' ' : '\n');
+        }
+        bufferedOut.flush();
+      }
     }
   }
 

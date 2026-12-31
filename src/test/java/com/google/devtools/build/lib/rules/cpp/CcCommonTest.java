@@ -17,12 +17,14 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.baseArtifactNames;
 import static com.google.devtools.build.lib.actions.util.ActionsTestUtil.baseNamesOf;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.truth.IterableSubject;
 import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionAnalysisMetadata;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.PathMapper;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
 import com.google.devtools.build.lib.analysis.AnalysisUtils;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
@@ -42,6 +44,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.ModifiedFileSet;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
+import java.io.ByteArrayOutputStream;
 import java.util.List;
 import org.junit.Before;
 import org.junit.Ignore;
@@ -1484,6 +1487,42 @@ public class CcCommonTest extends BuildViewTestCase {
     assertThat(argv).contains("/usr/bin/mock-gcc");
     assertThat(argv).contains("-o");
     assertThat(argv).contains("/k8-fastbuild/bin/a/_objs/foo/foo.o");
+  }
+
+  @Test
+  public void testClangClSingleLineCompilerParamFile() throws Exception {
+    if (!AnalysisMock.get().isThisBazel()) {
+      return;
+    }
+    AnalysisMock.get()
+        .ccSupport()
+        .setupCcToolchainConfig(
+            mockToolsConfig,
+            CcToolchainConfig.builder()
+                .withFeatures(
+                    CppRuleClasses.TARGETS_WINDOWS,
+                    CppRuleClasses.COMPILER_PARAM_FILE,
+                    CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES,
+                    CppRuleClasses.WINDOWS_SINGLE_LINE_COMPILER_PARAM_FILE,
+                    CppRuleClasses.COPY_DYNAMIC_LIBRARIES_TO_BINARY));
+    scratch.file(
+        "a/BUILD",
+        """
+        load("@rules_cc//cc:cc_library.bzl", "cc_library")
+        cc_library(
+            name = "foo",
+            srcs = ["foo.cc"],
+            copts = [
+                "/I",
+                "'include dir'",
+            ],
+        )
+        """);
+    CppCompileAction cppCompileAction = getCppCompileAction("//a:foo");
+
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    cppCompileAction.createParamFileActionInput(PathMapper.NOOP).writeTo(out);
+    assertThat(out.toString(UTF_8)).contains("/I \"include dir\"");
   }
 
   @Test

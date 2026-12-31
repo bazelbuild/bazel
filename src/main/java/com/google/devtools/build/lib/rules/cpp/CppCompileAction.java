@@ -906,7 +906,9 @@ public class CppCompileAction extends AbstractAction implements IncludeScannable
     ParamFileInfo paramFileInfo = null;
     if (cppConfiguration().useArgsParamsFile()) {
       paramFileInfo =
-          ParamFileInfo.builder(ParameterFileType.GCC_QUOTED).setUseAlways(true).build();
+          ParamFileInfo.builder(getParameterFileType(featureConfiguration))
+              .setUseAlways(true)
+              .build();
     }
     CommandLineAndParamFileInfo commandLineAndParamFileInfo =
         new CommandLineAndParamFileInfo(commandLine, paramFileInfo);
@@ -914,6 +916,13 @@ public class CppCompileAction extends AbstractAction implements IncludeScannable
     Args args = Args.forRegisteredAction(commandLineAndParamFileInfo, directoryInputs);
 
     return StarlarkList.immutableCopyOf(ImmutableList.of(args));
+  }
+
+  static ParameterFileType getParameterFileType(FeatureConfiguration featureConfiguration) {
+    return featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_SINGLE_LINE_COMPILER_PARAM_FILE)
+            && featureConfiguration.isEnabled(CppRuleClasses.WINDOWS_QUOTING_FOR_PARAM_FILES)
+        ? ParameterFileType.WINDOWS_SINGLE_LINE
+        : ParameterFileType.GCC_QUOTED;
   }
 
   @Override
@@ -1251,6 +1260,7 @@ public class CppCompileAction extends AbstractAction implements IncludeScannable
         compileCommandLine.getEnvironment(PathMapper.NOOP),
         executionInfo,
         getCommandLineKey(),
+        getParameterFileType(featureConfiguration),
         ccCompilationContext.getDeclaredIncludeSrcs(),
         mandatoryInputs,
         mandatorySpawnInputs,
@@ -1269,6 +1279,7 @@ public class CppCompileAction extends AbstractAction implements IncludeScannable
       Map<String, String> environmentVariables,
       Map<String, String> executionInfo,
       byte[] commandLineKey,
+      ParameterFileType parameterFileType,
       NestedSet<Artifact> declaredIncludeSrcs,
       NestedSet<Artifact> mandatoryInputs,
       NestedSet<Artifact> mandatorySpawnInputs,
@@ -1283,6 +1294,10 @@ public class CppCompileAction extends AbstractAction implements IncludeScannable
     fp.addStringMap(environmentVariables);
     fp.addStringMap(executionInfo);
     fp.addBytes(commandLineKey);
+    // Preserve existing action keys unless the toolchain opts in.
+    if (parameterFileType == ParameterFileType.WINDOWS_SINGLE_LINE) {
+      fp.addString(parameterFileType.toString());
+    }
 
     actionKeyContext.addNestedSetToFingerprint(fp, declaredIncludeSrcs);
     fp.addInt(0); // mark the boundary between input types
@@ -1332,6 +1347,14 @@ public class CppCompileAction extends AbstractAction implements IncludeScannable
     return fp.digestAndReset();
   }
 
+  ParamFileActionInput createParamFileActionInput(PathMapper pathMapper)
+      throws CommandLineExpansionException {
+    return new ParamFileActionInput(
+        paramFilePath,
+        compileCommandLine.getCompilerOptions(getOverwrittenVariables(), pathMapper),
+        getParameterFileType(featureConfiguration));
+  }
+
   @Override
   public ActionResult execute(ActionExecutionContext actionExecutionContext)
       throws ActionExecutionException, InterruptedException {
@@ -1341,12 +1364,7 @@ public class CppCompileAction extends AbstractAction implements IncludeScannable
 
     if (featureConfiguration.isEnabled(CppRuleClasses.COMPILER_PARAM_FILE)) {
       try {
-        paramFileActionInput =
-            new ParamFileActionInput(
-                paramFilePath,
-                compileCommandLine.getCompilerOptions(getOverwrittenVariables(), pathMapper),
-                // TODO(b/132888308): Support MSVC, which has its own method of escaping strings.
-                ParameterFileType.GCC_QUOTED);
+        paramFileActionInput = createParamFileActionInput(pathMapper);
       } catch (CommandLineExpansionException e) {
         String message =
             String.format(
