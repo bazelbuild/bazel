@@ -15,7 +15,7 @@ package com.google.devtools.build.lib.runtime;
 
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.devtools.build.lib.buildtool.BuildRequestOptions.MAX_JOBS;
-import static com.google.devtools.build.lib.concurrent.NamedForkJoinPool.newNamedPool;
+import static com.google.devtools.build.lib.concurrent.NamedForkJoinPool.newBlockingPool;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 
@@ -139,7 +139,7 @@ public final class QuiescingExecutorsImpl implements QuiescingExecutors {
     return loadingAndAnalysisDfsScheduling
         ? AbstractQueueVisitor.createPriorityExecutorService(
             /* parallelism= */ analysisParallelism, SKYFRAME_EVALUATOR)
-        : newNamedPool(SKYFRAME_EVALUATOR, analysisParallelism);
+        : newBlockingPool(SKYFRAME_EVALUATOR, analysisParallelism);
   }
 
   private ExecutorService newCpuHeavyPool() {
@@ -167,8 +167,10 @@ public final class QuiescingExecutorsImpl implements QuiescingExecutors {
           ExceptionHandlingMode.FAIL_FAST,
           ParallelEvaluatorErrorClassifier.instance());
     }
-    return AbstractQueueVisitor.create(
-        SKYFRAME_EVALUATOR, analysisParallelism(), ParallelEvaluatorErrorClassifier.instance());
+    return AbstractQueueVisitor.createWithExecutorService(
+        newRegularPool(),
+        ExceptionHandlingMode.KEEP_GOING,
+        ParallelEvaluatorErrorClassifier.instance());
   }
 
   @Override
