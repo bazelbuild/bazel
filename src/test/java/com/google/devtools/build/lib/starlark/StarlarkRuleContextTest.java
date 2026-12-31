@@ -5224,15 +5224,17 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
   }
 
   @Test
-  public void transformInfoFile_cannotBeAccessedOutsideOfAllowlist() throws Exception {
+  public void transformFile_canBeAccessedOutsideOfAllowlist(
+      @TestParameter({"transform_info_file", "transform_version_file"}) String apiMethod)
+      throws Exception {
     scratch.file(
         "some_dir/rules.bzl",
         """
         def t(d):
-            pass
+            return {"{USER}": d.get("BUILD_USER", "")}
 
         def _buildinfo_impl(ctx):
-            output = ctx.actions.transform_info_file(
+            output = ctx.actions.%s(
                 transform_func = t,
                 template = ctx.file.template,
                 output_file_name = "buildinfo.h",
@@ -5243,42 +5245,9 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
             implementation = _buildinfo_impl,
             attrs = {"template": attr.label(allow_single_file = True)},
         )
-        """);
-    scratch.file("some_dir/template.txt", "");
-
-    checkError(
-        "some_dir",
-        "generating_target",
-        "file '//some_dir:rules.bzl' cannot use private API",
-        "load(':rules.bzl', 'buildinfo_rule')",
-        "buildinfo_rule(",
-        "    name = 'generating_target',",
-        "    template = ':template.txt',",
-        ")");
-  }
-
-  @Test
-  public void transformVersionFile_canBeAccessedOutsideOfAllowlist() throws Exception {
-    scratch.file(
-        "some_dir/rules.bzl",
         """
-        def t(d):
-            return {"{TIMESTAMP}": d["BUILD_TIMESTAMP"]}
-
-        def _buildinfo_impl(ctx):
-            output = ctx.actions.transform_version_file(
-                transform_func = t,
-                template = ctx.file.template,
-                output_file_name = "buildinfo.h",
-            )
-            return DefaultInfo(files = depset([output]))
-
-        buildinfo_rule = rule(
-            implementation = _buildinfo_impl,
-            attrs = {"template": attr.label(allow_single_file = True)},
-        )
-        """);
-    scratch.file("some_dir/template.txt", "#define TIMESTAMP {TIMESTAMP}");
+            .formatted(apiMethod));
+    scratch.file("some_dir/template.txt", "#define USER {USER}");
     scratch.file(
         "some_dir/BUILD",
         """
@@ -5293,7 +5262,8 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
     ConfiguredTarget buildInfo = getConfiguredTarget("//some_dir:generating_target");
     Artifact buildInfoArtifact = getFilesToBuild(buildInfo).getSingleton();
     assertThat(buildInfoArtifact.getRootRelativePathString()).isEqualTo("some_dir/buildinfo.h");
-    assertThat(buildInfoArtifact.isConstantMetadata()).isTrue();
+    assertThat(buildInfoArtifact.isConstantMetadata())
+        .isEqualTo(apiMethod.equals("transform_version_file"));
     assertThat(getGeneratingAction(buildInfoArtifact)).isInstanceOf(BuildInfoFileWriteAction.class);
   }
 
