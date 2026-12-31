@@ -1661,6 +1661,7 @@ java_library(
     ],
     deps = [
         ":sky_functions",
+        ":starlark_builtins_value",
         "//src/main/java/com/google/devtools/build/lib/cmdline",
         "//src/main/java/com/google/devtools/build/lib/concurrent:thread_safety",
         "//src/main/java/com/google/devtools/build/lib/packages",
@@ -3525,6 +3526,7 @@ java_library(
         ":configured_value_creation_exception",
         ":detailed_exceptions",
         ":load_aspects_key",
+        ":package_value",
         ":prerequisite_package_function",
         ":starlark_builtins_value",
         "//src/main/java/com/google/devtools/build/lib/analysis:analysis_core",

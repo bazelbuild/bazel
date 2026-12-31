@@ -581,7 +581,7 @@ public final class ConfiguredTargetFunction implements SkyFunction {
 
     // Should be successfully evaluated and cached from the loading phase.
     StarlarkBuiltinsValue starlarkBuiltinsValue =
-        (StarlarkBuiltinsValue) env.getValue(StarlarkBuiltinsValue.key());
+        PackageValue.getBuiltinsForAnalysis(env, configuredTargetKey.getLabel());
     if (starlarkBuiltinsValue == null) {
       return null;
     }

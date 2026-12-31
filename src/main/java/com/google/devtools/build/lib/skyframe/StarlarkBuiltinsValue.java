@@ -19,6 +19,7 @@ import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
+import java.lang.ref.WeakReference;
 import net.starlark.java.eval.StarlarkSemantics;
 
 /**
@@ -37,6 +38,10 @@ public final class StarlarkBuiltinsValue implements SkyValue {
     // Use String.equals(), not RepositoryName.equals(), to force case sensitivity.
     return repo.getName().equals(RepositoryName.BUILTINS.getName()) && repo.isVisible();
   }
+
+  // Packages share one weak reference so a dirty package doesn't retain obsolete builtins.
+  final transient WeakReference<StarlarkBuiltinsValue> referenceForPackages =
+      new WeakReference<>(this);
 
   // These are all (except transitiveDigest) deeply immutable since the Starlark values are already
   // frozen, so let's skip the accessors and mutators.
