@@ -56,7 +56,10 @@ import com.google.devtools.build.lib.testutil.TestThread;
 import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.io.FileOutErr;
+import com.google.devtools.build.lib.vfs.DigestHashFunction;
+import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
+import com.google.devtools.build.lib.vfs.JavaIoFileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.Root;
@@ -784,6 +787,108 @@ public class DynamicSpawnStrategyTest {
     assertThat(localStrategy.succeeded()).isFalse();
     assertThat(remoteStrategy.getExecutedSpawn()).isEqualTo(spawn);
     assertThat(remoteStrategy.succeeded()).isTrue();
+  }
+
+  @Test
+  public void localBranchFails_remoteBranchIsDoneBeforeFailureIsReported() throws Exception {
+    CountDownLatch bothStarted = new CountDownLatch(2);
+    AtomicBoolean remoteFinished = new AtomicBoolean(false);
+    StrategyAndContext strategyAndContext =
+        createSpawnStrategy(
+            new MockSpawnStrategy(
+                "MockLocalSpawnStrategy", failOnceStarted(bothStarted), DoExec.NOTHING),
+            new MockSpawnStrategy(
+                "MockRemoteSpawnStrategy",
+                finishSlowlyOnceCancelled(bothStarted, remoteFinished),
+                DoExec.NOTHING));
+
+    ExecException e =
+        assertThrows(ExecException.class, () -> strategyAndContext.exec(newDynamicSpawn()));
+
+    assertThat(remoteFinished.get()).isTrue();
+    assertThat(e).hasMessageThat().matches("MockLocalSpawnStrategy failed to execute the Spawn");
+  }
+
+  @Test
+  public void remoteBranchFails_localBranchIsDoneBeforeFailureIsReported() throws Exception {
+    CountDownLatch bothStarted = new CountDownLatch(2);
+    AtomicBoolean localFinished = new AtomicBoolean(false);
+    StrategyAndContext strategyAndContext =
+        createSpawnStrategy(
+            new MockSpawnStrategy(
+                "MockLocalSpawnStrategy",
+                finishSlowlyOnceCancelled(bothStarted, localFinished),
+                DoExec.NOTHING),
+            new MockSpawnStrategy(
+                "MockRemoteSpawnStrategy", failOnceStarted(bothStarted), DoExec.NOTHING));
+
+    ExecException e =
+        assertThrows(ExecException.class, () -> strategyAndContext.exec(newDynamicSpawn()));
+
+    assertThat(localFinished.get()).isTrue();
+    assertThat(e).hasMessageThat().matches("MockRemoteSpawnStrategy failed to execute the Spawn");
+  }
+
+  private static DoExec failOnceStarted(CountDownLatch bothStarted) {
+    return (self, spawn, actionExecutionContext) -> {
+      countDownAndWait(bothStarted);
+      self.failExecution(actionExecutionContext);
+    };
+  }
+
+  private static DoExec finishSlowlyOnceCancelled(
+      CountDownLatch bothStarted, AtomicBoolean finished) {
+    return (self, spawn, actionExecutionContext) -> {
+      try {
+        // The other branch may cancel this one before it has returned from waiting.
+        countDownAndWait(bothStarted);
+        Thread.sleep(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+      } catch (InterruptedException e) {
+        // Long enough for the failure of the other branch to be reported if it isn't delayed.
+        Uninterruptibles.sleepUninterruptibly(2, TimeUnit.SECONDS);
+        finished.set(true);
+        throw e;
+      }
+    };
+  }
+
+  @Test
+  public void stopConcurrentSpawnsWaitForActionLogs() throws Exception {
+    CountDownLatch remoteMovesLogs = new CountDownLatch(1);
+    CountDownLatch localStoppedRemote = new CountDownLatch(1);
+    AtomicBoolean localWaitedForLogs = new AtomicBoolean(false);
+    FileSystem fileSystem =
+        new JavaIoFileSystem(DigestHashFunction.SHA256) {
+          @Override
+          public void renameTo(PathFragment source, PathFragment target) throws IOException {
+            if (source.getBaseName().equals("stdout.REMOTE")) {
+              remoteMovesLogs.countDown();
+              localWaitedForLogs.set(
+                  !Uninterruptibles.awaitUninterruptibly(localStoppedRemote, 2, TimeUnit.SECONDS));
+            }
+            super.renameTo(source, target);
+          }
+        };
+    Path logDir = fileSystem.getPath(testRoot.asFragment());
+    outErr = new FileOutErr(logDir.getRelative("stdout"), logDir.getRelative("stderr"));
+
+    MockSpawnStrategy localStrategy =
+        new MockSpawnStrategy(
+            "MockLocalSpawnStrategy",
+            (self, spawn, actionExecutionContext) -> remoteMovesLogs.await(),
+            (self, spawn, actionExecutionContext) -> localStoppedRemote.countDown());
+    MockSpawnStrategy remoteStrategy =
+        new MockSpawnStrategy(
+            "MockRemoteSpawnStrategy",
+            (self, spawn, actionExecutionContext) -> self.failExecution(actionExecutionContext),
+            DoExec.NOTHING);
+    StrategyAndContext strategyAndContext = createSpawnStrategy(localStrategy, remoteStrategy);
+
+    strategyAndContext.exec(newDynamicSpawn());
+
+    assertThat(localWaitedForLogs.get()).isTrue();
+    assertThat(outErr.outAsLatin1()).contains("output files written with MockLocalSpawnStrategy");
+    assertThat(outErr.outAsLatin1()).doesNotContain("MockRemoteSpawnStrategy");
   }
 
   @Test
