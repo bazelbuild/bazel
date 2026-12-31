@@ -151,8 +151,6 @@ class RemoteBranch extends Branch {
             spawn.getResourceOwner().prettyPrint(), e.getClass().getSimpleName(), e.getMessage());
       }
       throw e;
-    } finally {
-      done.release();
     }
   }
 
