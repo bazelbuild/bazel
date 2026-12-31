@@ -570,6 +570,55 @@ public abstract class MemoizingEvaluatorTest {
   }
 
   @Test
+  public void findChangePrunableNodes_resumesThroughPrivateAndSharedDeps() throws Exception {
+    SkyKey source = nonHermeticKey("source");
+    SkyKey stable = skyKey("stable");
+    SkyKey shared = skyKey("shared");
+    var fixed = new StringValue("fixed");
+    tester.set(source, new StringValue("before"));
+    tester
+        .getOrCreate(stable)
+        .setBuilder((key, env) -> env.getValue(source) == null ? null : fixed);
+    tester.getOrCreate(shared).addDependency(stable).setComputedValue(COPY);
+
+    var candidates = ImmutableSet.<SkyKey>builder();
+    var expected = ImmutableSet.<SkyKey>builder().add(shared);
+    // With one worker, candidate order makes each parent wait on first and then on shared.
+    // Keeping shared releases all 257 parents. Only those whose last dep is stable can be kept.
+    for (int i = 0; i < 257; i++) {
+      SkyKey parent = skyKey("parent" + i);
+      SkyKey first = skyKey("first" + i);
+      SkyKey last = i % 2 == 0 ? stable : source;
+      tester.getOrCreate(first).addDependency(stable).setComputedValue(COPY);
+      tester
+          .getOrCreate(parent)
+          .addDependency(first)
+          .addDependency(shared)
+          .addDependency(last)
+          .setComputedValue(CONCATENATE);
+      candidates.add(parent, first);
+      expected.add(first);
+      if (last == stable) {
+        expected.add(parent);
+      }
+    }
+    var keys = candidates.add(shared).build();
+    tester.eval(/* keepGoing= */ false, keys.toArray(SkyKey[]::new));
+    tester.set(source, new StringValue("after"));
+    tester.invalidate();
+    tester.eval(/* keepGoing= */ false, stable);
+
+    var graph = tester.evaluator.getInMemoryGraph();
+    var expectedKeys = expected.build();
+    for (int parallelism : ImmutableList.of(1, 4)) {
+      var finder = new ChangePrunableNodesFinder(graph, keys);
+      assertWithMessage("parallelism = %s", parallelism)
+          .that(finder.find(parallelism))
+          .containsExactlyElementsIn(expectedKeys);
+    }
+  }
+
+  @Test
   public void deleteDirtyDeletesChangePrunableNodeIfNotKeeping() throws Exception {
     // Same setup as deleteDirtyKeepsChangePrunableNode, but without keepChangePrunableNodes, the
     // dirty node d is deleted even though change pruning would verify it clean.
