@@ -1422,7 +1422,7 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
   protected abstract Injectable injectable();
 
   /**
-   * Types that are created during loading, use significant space, and are definitely not needed
+   * Types that are created before execution, use significant space, and are definitely not needed
    * during execution unless explicitly named.
    *
    * <p>Some keys, like globs, may be re-evaluated during execution, so these types should only be
@@ -1430,7 +1430,11 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
    */
   private static final ImmutableSet<SkyFunctionName> LOADING_TYPES =
       ImmutableSet.of(
-          SkyFunctions.PACKAGE, SkyFunctions.BZL_LOAD, SkyFunctions.BZL_COMPILE, SkyFunctions.GLOB);
+          SkyFunctions.PACKAGE,
+          SkyFunctions.BZL_LOAD,
+          SkyFunctions.BZL_COMPILE,
+          SkyFunctions.GLOB,
+          GenQueryPackageProviderFactory.GENQUERY_SCOPE);
 
   /** Data that should be discarded in {@link #discardPreExecutionCache}. */
   protected enum DiscardType {

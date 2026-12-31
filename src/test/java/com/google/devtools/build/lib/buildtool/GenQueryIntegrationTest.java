@@ -25,7 +25,9 @@ import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.analysis.ViewCreationFailedException;
 import com.google.devtools.build.lib.analysis.util.AnalysisMock;
 import com.google.devtools.build.lib.buildtool.util.BuildIntegrationTestCase;
+import com.google.devtools.build.lib.rules.genquery.GenQueryPackageProviderFactory;
 import com.google.devtools.build.lib.skyframe.TransitiveTargetKey;
+import com.google.devtools.build.skyframe.SkyFunctionName;
 import com.google.protobuf.ByteString;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
@@ -1061,6 +1063,46 @@ public class GenQueryIntegrationTest extends BuildIntegrationTestCase {
         """);
 
     assertQueryResult("//fruits:q", "//fruits:melon");
+  }
+
+  @Test
+  public void testScopeDiscardedWithoutIncrementalState(@TestParameter boolean skymeld)
+      throws Exception {
+    addOptions("--experimental_merged_skyframe_analysis_execution=" + skymeld);
+    write(
+        "fruits/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(
+            name = "melon",
+            deps = ["//vegetables:tomato"],
+        )
+
+        genquery(
+            name = "q",
+            expression = "deps(//fruits:melon)",
+            scope = [":melon"],
+        )
+        """);
+    write(
+        "vegetables/BUILD",
+        """
+        load('//test_defs:foo_library.bzl', 'foo_library')
+        foo_library(name = "tomato")
+        """);
+
+    buildTarget("//fruits:q");
+    assertThat(hasScopeInGraph()).isTrue();
+
+    addOptions("--notrack_incremental_state");
+    buildTarget("//fruits:q");
+    assertThat(hasScopeInGraph()).isFalse();
+    assertContents("//fruits:melon\n//vegetables:tomato", "//fruits:q");
+  }
+
+  private boolean hasScopeInGraph() {
+    return getAllKeysInGraph().stream()
+        .anyMatch(SkyFunctionName.functionIs(GenQueryPackageProviderFactory.GENQUERY_SCOPE));
   }
 
   private void assertQueryResult(String queryTarget, String... expected) throws Exception {
