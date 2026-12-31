@@ -15,12 +15,19 @@
 package net.starlark.java.eval;
 
 import static com.google.common.collect.Streams.stream;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
+import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Comparator.comparing;
 
 import com.google.common.base.Ascii;
 import com.google.common.base.Throwables;
 import com.google.common.collect.Iterators;
 import com.google.common.collect.Ordering;
+import java.math.BigInteger;
+import java.nio.charset.Charset;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -797,6 +804,73 @@ set({"k1": "v1", "k2": "v2"})  # set(["k1", "k2"]), a set of two elements
       parameters = {@Param(name = "value", doc = "String value to hash.")})
   public int hash(String value) throws EvalException {
     return value.hashCode();
+  }
+
+  // The SHA-256 state after the 64-byte block that starts the input of every hash2 call:
+  // "bazel_hash2" followed by zero bytes. Every hash2 value is thus unlike any plain SHA-256 digest
+  // of a string, which keeps it from being used as one. As the block is a full one, cloning this
+  // state makes it free.
+  private static final MessageDigest HASH2_PREFIX = createHash2Prefix();
+
+  private static MessageDigest createHash2Prefix() {
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      digest.update(Arrays.copyOf("bazel_hash2".getBytes(US_ASCII), 64));
+      return digest;
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  @StarlarkMethod(
+      name = "hash2",
+      doc =
+          "Returns a hash of one or more strings, as an int in the range [0, 2<sup>128</sup>)."
+              + " Unlike with <code>hash</code>, accidental collisions are practically impossible:"
+              + " among a trillion distinct inputs, the chance of any collision is about 1 in 700"
+              + " trillion. Several strings are hashed as a sequence, so <code>hash2(\"ab\","
+              + " \"c\")</code> and <code>hash2(\"a\", \"bc\")</code> differ.<p>Use only as many"
+              + " bits as needed, for example <code>hash2(s) &gt;&gt; 88</code> for 40 bits. With"
+              + " <i>k</i> bits, the chance of any collision among <i>n</i> inputs is about"
+              + " <i>n</i><sup>2</sup> / 2<sup><i>k</i>+1</sup>.<p>The result is computed"
+              + " deterministically: it is the first 128 bits of the SHA-256 digest of the 64-byte"
+              + " block made of <code>bazel_hash2</code> and zero bytes, followed by each string's"
+              + " length in UTF-8 bytes in decimal, a colon and the string's UTF-8"
+              + " bytes.<p>Collisions can still be constructed on purpose with about 2<sup>64</sup>"
+              + " attempts. Don't use this function for security purposes.",
+      parameters = {@Param(name = "value", doc = "String value to hash.")},
+      extraPositionals =
+          @Param(name = "values", doc = "More string values to hash after <code>value</code>."),
+      useStarlarkThread = true)
+  public StarlarkInt hash2(String value, Tuple values, StarlarkThread thread) throws EvalException {
+    // Bazel stores each UTF-8 byte of a string as a separate char, other users of Starlark store
+    // UTF-16 code units. Both give the same UTF-8 bytes, except for unpaired surrogates in UTF-16.
+    Charset charset =
+        thread.getSemantics().getBool(StarlarkSemantics.INTERNAL_BAZEL_ONLY_UTF_8_BYTE_STRINGS)
+            ? ISO_8859_1
+            : UTF_8;
+    MessageDigest digest;
+    try {
+      digest = (MessageDigest) HASH2_PREFIX.clone();
+    } catch (CloneNotSupportedException e) {
+      throw new IllegalStateException(e);
+    }
+    addHash2Input(digest, value, charset);
+    for (int i = 0; i < values.size(); i++) {
+      if (!(values.get(i) instanceof String s)) {
+        throw Starlark.errorf(
+            "in call to hash2(), argument %d got value of type '%s', want 'string'",
+            i + 2, Starlark.type(values.get(i)));
+      }
+      addHash2Input(digest, s, charset);
+    }
+    return StarlarkInt.of(new BigInteger(1, Arrays.copyOf(digest.digest(), 16)));
+  }
+
+  private static void addHash2Input(MessageDigest digest, String value, Charset charset) {
+    byte[] bytes = value.getBytes(charset);
+    digest.update((bytes.length + ":").getBytes(US_ASCII));
+    digest.update(bytes);
   }
 
   @StarlarkMethod(
