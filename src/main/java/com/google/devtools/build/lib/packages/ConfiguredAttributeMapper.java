@@ -348,8 +348,9 @@ public class ConfiguredAttributeMapper extends AbstractAttributeMapper {
     // A config_setting takes precedence over a direct constraint_value that isn't more specific.
     // Applying this only after all less specific matches have been removed ensures that the result
     // doesn't depend on the order of the conditions.
-    if (matchingConditions.values().stream()
-        .anyMatch(match -> !match.provider.isDirectConstraintValue())) {
+    if (matchingConditions.size() > 1
+        && matchingConditions.values().stream()
+            .anyMatch(match -> !match.provider.isDirectConstraintValue())) {
       matchingConditions.values().removeIf(match -> match.provider.isDirectConstraintValue());
     }
 

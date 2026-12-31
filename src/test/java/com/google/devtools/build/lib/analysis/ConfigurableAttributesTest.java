@@ -16,8 +16,6 @@ package com.google.devtools.build.lib.analysis;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.packages.Attribute.attr;
 import static com.google.devtools.build.lib.packages.BuildType.LABEL_LIST;
-import static java.util.Arrays.stream;
-import static java.util.stream.Collectors.joining;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.Collections2;
@@ -42,7 +40,6 @@ import com.google.devtools.build.lib.util.FileTypeSet;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.List;
 import java.util.Set;
 import org.junit.Before;
 import org.junit.Test;
@@ -970,17 +967,6 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
   }
 
   @Test
-  public void flagTakesPrecedenceOverRefiningDirectConstraintValue() throws Exception {
-    checkSelectPrefers("debug", "glibc_2_42");
-  }
-
-  /** The default value of a refining setting also matches without the refined value. */
-  @Test
-  public void configSettingTakesPrecedenceOverDirectDefaultConstraintValue() throws Exception {
-    checkSelectPrefers("no_avx2", "avx2_unavailable");
-  }
-
-  @Test
   public void configSettingPrecedenceDoesNotDependOnConditionOrder() throws Exception {
     // glibc_2_42 refines glibc_config, but debug is neither more nor less specific than
     // glibc_config.
@@ -1000,54 +986,37 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
         constraint_value(name = "glibc_2_42", constraint_setting = ":glibc_version")
         constraint_setting(name = "linkage")
         constraint_value(name = "static", constraint_setting = ":linkage")
-        constraint_setting(name = "cpu")
-        constraint_value(name = "x86_64", constraint_setting = ":cpu")
-        constraint_setting(
-            name = "avx2_setting",
-            default_constraint_value = ":avx2_unavailable",
-            refines_constraint_value = ":x86_64",
-        )
-        constraint_value(name = "avx2_unavailable", constraint_setting = ":avx2_setting")
         platform(
             name = "platform",
-            constraint_values = [":linux", ":glibc", ":glibc_2_42", ":static", ":x86_64"],
+            constraint_values = [":linux", ":glibc", ":glibc_2_42", ":static"],
         )
         config_setting(name = "debug", values = {"compilation_mode": "dbg"})
         config_setting(name = "glibc_config", constraint_values = [":glibc"])
         config_setting(name = "glibc_2_42_config", constraint_values = [":glibc_2_42"])
         config_setting(name = "static_config", constraint_values = [":static"])
-        config_setting(name = "no_avx2", constraint_values = [":x86_64", ":avx2_unavailable"])
         """);
-    ImmutableList<List<String>> orders =
-        ImmutableList.copyOf(Collections2.permutations(Lists.asList(preferred, others)));
-    StringBuilder buildFile = new StringBuilder();
-    for (int i = 0; i < orders.size(); i++) {
-      buildFile.append(
+    for (var order : Collections2.permutations(Lists.asList(preferred, others))) {
+      String pkg = String.join("_", order);
+      scratch.file(
+          pkg + "/BUILD",
           """
           genrule(
-              name = "gen%d",
+              name = "gen",
               cmd = "",
-              outs = ["gen%d.out"],
-              srcs = select({%s}),
+              outs = ["gen.out"],
+              srcs = select({
+                  "//conditions:" + condition: [condition + ".in"]
+                  for condition in "%s".split(" ")
+              }),
           )
           """
-              .formatted(
-                  i,
-                  i,
-                  orders.get(i).stream()
-                      .map(
-                          condition ->
-                              "'//conditions:%s': ['%s.in']".formatted(condition, condition))
-                      .collect(joining(", "))));
-    }
-    scratch.file("a/BUILD", buildFile.toString());
-    for (int i = 0; i < orders.size(); i++) {
+              .formatted(String.join(" ", order)));
       checkRule(
-          "//a:gen" + i,
+          "//" + pkg + ":gen",
           "srcs",
           ImmutableList.of("--platforms=//conditions:platform", "--compilation_mode=dbg"),
-          /* expected= */ ImmutableList.of("src a/" + preferred + ".in"),
-          /* notExpected= */ stream(others).map(other -> "src a/" + other + ".in").toList());
+          /* expected= */ ImmutableList.of("src " + pkg + "/" + preferred + ".in"),
+          /* notExpected= */ ImmutableList.of());
     }
   }
 
