@@ -929,16 +929,38 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
         /*not expected:*/ ImmutableList.of("src a/a.in"));
   }
 
-  /**
-   * Tests that a condition matching via a refining {@code constraint_value} is treated as more
-   * specific than a condition matching via the refined {@code constraint_value}, so that both can
-   * appear in the same {@code select()} without producing an "ambiguous match" error.
-   */
   @Test
   public void multipleMatchesUnambiguous_refinedConstraintValue() throws Exception {
+    checkConstraintRefinement("refined", "refining");
+  }
+
+  @Test
+  public void selectDirectlyOnRefinedConstraintValues() throws Exception {
+    checkConstraintRefinement("glibc", "glibc_2_42");
+  }
+
+  @Test
+  public void directConstraintValueRefinesConfigSetting() throws Exception {
+    checkConstraintRefinement("refined", "glibc_2_42");
+  }
+
+  @Test
+  public void selectDirectlyOnTransitivelyRefinedConstraintValues() throws Exception {
+    checkConstraintRefinement("linux", "glibc_2_42");
+  }
+
+  @Test
+  public void flagStillTakesPrecedenceOverDirectConstraintWithoutRefinements() throws Exception {
+    checkConstraintRefinement("linux", "debug");
+  }
+
+  private void checkConstraintRefinement(String refined, String refining) throws Exception {
     scratch.file(
         "conditions/BUILD",
-        "constraint_setting(name = 'libc')",
+        "config_setting(name = 'debug', values = {'compilation_mode': 'dbg'})",
+        "constraint_setting(name = 'os')",
+        "constraint_value(name = 'linux', constraint_setting = ':os')",
+        "constraint_setting(name = 'libc', refines_constraint_value = ':linux')",
         "constraint_value(name = 'glibc', constraint_setting = ':libc')",
         "constraint_setting(",
         "    name = 'glibc_version',",
@@ -946,7 +968,7 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
         "constraint_value(name = 'glibc_2_42', constraint_setting = ':glibc_version')",
         "platform(",
         "    name = 'specialized_platform',",
-        "    constraint_values = [':glibc', ':glibc_2_42'],",
+        "    constraint_values = [':linux', ':glibc', ':glibc_2_42'],",
         ")",
         "config_setting(",
         "    name = 'refined',",
@@ -961,13 +983,13 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
         "    cmd = '',",
         "    outs = ['gen.out'],",
         "    srcs = select({",
-        "        '//conditions:refined': ['refined.in'],",
-        "        '//conditions:refining': ['refining.in'],",
+        "        '//conditions:" + refined + "': ['refined.in'],",
+        "        '//conditions:" + refining + "': ['refining.in'],",
         "    }))");
     checkRule(
         "//a:gen",
         "srcs",
-        ImmutableList.of("--platforms=//conditions:specialized_platform"),
+        ImmutableList.of("--platforms=//conditions:specialized_platform", "--compilation_mode=dbg"),
         /*expected:*/ ImmutableList.of("src a/refining.in"),
         /*not expected:*/ ImmutableList.of("src a/refined.in"));
   }
