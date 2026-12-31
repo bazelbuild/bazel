@@ -938,39 +938,39 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
    */
   @Test
   public void multipleMatchesUnambiguous_refinedConstraintValue() throws Exception {
-    checkSelectPrefers("glibc_2_42_config", "glibc_config");
+    checkSelectPrefers("refining_config", "refined_config");
   }
 
   @Test
   public void selectDirectlyOnRefinedConstraintValues() throws Exception {
-    checkSelectPrefers("glibc_2_42", "glibc", "linux");
+    checkSelectPrefers("refining", "refined", "base");
   }
 
   @Test
   public void directConstraintValueRefinesConfigSetting() throws Exception {
-    checkSelectPrefers("glibc_2_42", "glibc_config");
+    checkSelectPrefers("refining", "refined_config");
   }
 
   @Test
   public void configSettingTakesPrecedenceOverUnrelatedDirectConstraintValue() throws Exception {
-    checkSelectPrefers("static_config", "linux");
+    checkSelectPrefers("unrelated_config", "base");
   }
 
   @Test
   public void configSettingTakesPrecedenceOverSameDirectConstraintValue() throws Exception {
-    checkSelectPrefers("glibc_config", "glibc");
+    checkSelectPrefers("refined_config", "refined");
   }
 
   @Test
   public void flagTakesPrecedenceOverDirectConstraintValue() throws Exception {
-    checkSelectPrefers("debug", "static");
+    checkSelectPrefers("flag_config", "unrelated");
   }
 
   @Test
   public void configSettingPrecedenceDoesNotDependOnConditionOrder() throws Exception {
-    // glibc_2_42 refines glibc_config, but debug is neither more nor less specific than
-    // glibc_config.
-    checkSelectPrefers("debug", "glibc_2_42", "glibc_config");
+    // refining is more specific than refined_config, but flag_config is neither more nor less
+    // specific than refined_config.
+    checkSelectPrefers("flag_config", "refining", "refined_config");
   }
 
   /** Checks that the {@code preferred} condition is selected for all orders of the conditions. */
@@ -978,22 +978,22 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
     scratch.file(
         "conditions/BUILD",
         """
-        constraint_setting(name = "os")
-        constraint_value(name = "linux", constraint_setting = ":os")
-        constraint_setting(name = "libc", refines_constraint_value = ":linux")
-        constraint_value(name = "glibc", constraint_setting = ":libc")
-        constraint_setting(name = "glibc_version", refines_constraint_value = ":glibc")
-        constraint_value(name = "glibc_2_42", constraint_setting = ":glibc_version")
-        constraint_setting(name = "linkage")
-        constraint_value(name = "static", constraint_setting = ":linkage")
+        constraint_setting(name = "base_setting")
+        constraint_value(name = "base", constraint_setting = ":base_setting")
+        constraint_setting(name = "refined_setting", refines_constraint_value = ":base")
+        constraint_value(name = "refined", constraint_setting = ":refined_setting")
+        constraint_setting(name = "refining_setting", refines_constraint_value = ":refined")
+        constraint_value(name = "refining", constraint_setting = ":refining_setting")
+        constraint_setting(name = "unrelated_setting")
+        constraint_value(name = "unrelated", constraint_setting = ":unrelated_setting")
         platform(
             name = "platform",
-            constraint_values = [":linux", ":glibc", ":glibc_2_42", ":static"],
+            constraint_values = [":base", ":refined", ":refining", ":unrelated"],
         )
-        config_setting(name = "debug", values = {"compilation_mode": "dbg"})
-        config_setting(name = "glibc_config", constraint_values = [":glibc"])
-        config_setting(name = "glibc_2_42_config", constraint_values = [":glibc_2_42"])
-        config_setting(name = "static_config", constraint_values = [":static"])
+        config_setting(name = "refined_config", constraint_values = [":refined"])
+        config_setting(name = "refining_config", constraint_values = [":refining"])
+        config_setting(name = "unrelated_config", constraint_values = [":unrelated"])
+        config_setting(name = "flag_config", values = {"compilation_mode": "dbg"})
         """);
     for (var order : Collections2.permutations(Lists.asList(preferred, others))) {
       String pkg = String.join("_", order);
