@@ -72,6 +72,7 @@ import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.util.Map;
 import org.junit.Before;
 import org.junit.Test;
@@ -1111,6 +1112,47 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
     assertThrows(
         FileNotFoundException.class,
         () -> actionFs.getPath(getOutputPath("b/bsub/nofile")).resolveSymbolicLinks());
+  }
+
+  @Test
+  public void createHardLink_throughRemoteDirectorySymlink_linksLocalFile() throws Exception {
+    FileSystem actionFs = createActionFileSystem();
+    PathFragment dir = getOutputPath("dir");
+    PathFragment alias = getOutputPath("alias");
+    actionFs.createDirectoryAndParents(dir);
+    writeLocalFile(actionFs, dir.getChild("original"), "contents");
+    getRemoteFileSystem(actionFs).getPath(alias).createSymbolicLink(dir);
+
+    Path aliasDir = actionFs.getPath(alias);
+    aliasDir.getChild("original").createHardLink(aliasDir.getChild("link"));
+
+    Path localDir = getLocalFileSystem(actionFs).getPath(dir);
+    assertThat(localDir.getChild("link").stat().getNodeId())
+        .isEqualTo(localDir.getChild("original").stat().getNodeId());
+  }
+
+  @Test
+  public void createHardLink_missingOriginal_doesNotLinkInReverse() throws Exception {
+    FileSystem actionFs = createActionFileSystem();
+    PathFragment original = getOutputPath("missing");
+    PathFragment link = getOutputPath("exists");
+    writeLocalFile(actionFs, link, "contents");
+
+    assertThrows(FileNotFoundException.class, () -> actionFs.createHardLink(link, original));
+    assertThat(getLocalFileSystem(actionFs).exists(original)).isFalse();
+  }
+
+  @Test
+  public void createHardLink_destinationIsDanglingRemoteSymlink_doesNotCreateLocalFile()
+      throws Exception {
+    FileSystem actionFs = createActionFileSystem();
+    PathFragment original = getOutputPath("original");
+    PathFragment link = getOutputPath("link");
+    writeLocalFile(actionFs, original, "contents");
+    getRemoteFileSystem(actionFs).getPath(link).createSymbolicLink(getOutputPath("missing"));
+
+    assertThrows(FileAlreadyExistsException.class, () -> actionFs.createHardLink(link, original));
+    assertThat(getLocalFileSystem(actionFs).exists(link)).isFalse();
   }
 
   @Test

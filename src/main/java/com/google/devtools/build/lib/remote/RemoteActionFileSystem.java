@@ -917,13 +917,8 @@ public class RemoteActionFileSystem extends FileSystem {
   @Override
   public void createFSDependentHardLink(PathFragment linkPath, PathFragment originalPath)
       throws IOException {
-    // Only called by the FileSystem#createHardLink base implementation, overridden below.
-    throw new UnsupportedOperationException();
-  }
-
-  @Override
-  public void createHardLink(PathFragment linkPath, PathFragment originalPath) throws IOException {
-    localFs.getPath(linkPath).createHardLink(getPath(originalPath));
+    localFs.createHardLink(
+        resolveSymbolicLinksForParent(linkPath), resolveSymbolicLinksForParent(originalPath));
   }
 
   public void checkForLostInputs(Action action) throws LostInputsActionExecutionException {
