@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.analysis.starlark;
 import static com.google.devtools.build.lib.analysis.starlark.FunctionTransitionUtil.applyAndValidate;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
@@ -58,9 +59,16 @@ import javax.annotation.Nullable;
 public final class StarlarkRuleTransitionProvider implements TransitionFactory<RuleTransitionData> {
 
   private final StarlarkDefinedConfigTransition starlarkDefinedConfigTransition;
+  @Nullable private final ImmutableList<String> attributeFields;
 
   StarlarkRuleTransitionProvider(StarlarkDefinedConfigTransition starlarkDefinedConfigTransition) {
     this.starlarkDefinedConfigTransition = starlarkDefinedConfigTransition;
+    this.attributeFields =
+        starlarkDefinedConfigTransition
+                    instanceof StarlarkDefinedConfigTransition.RegularTransition t
+                && !t.isExecTransition()
+            ? t.getAttributeFields()
+            : null;
   }
 
   @VisibleForTesting
@@ -70,14 +78,7 @@ public final class StarlarkRuleTransitionProvider implements TransitionFactory<R
 
   @Override
   public PatchTransition create(RuleTransitionData ruleData) {
-    // This wouldn't be safe if rule transitions could read attributes with select(), in which case
-    // the rule alone isn't sufficient to define the transition's semantics (both the rule and its
-    // configuration are needed). Rule transitions can't read select()s, so this is a non-issue.
-    //
-    // We could cache-optimize further by distinguishing transitions that read attributes vs. those
-    // that don't. Every transition has a {@code def impl(settings, attr) } signature, even if the
-    // transition never reads {@code attr}. If we had a way to formally identify such transitions,
-    // we wouldn't need {@code rule} in the cache key.
+    // A readable select() can depend on the input configuration.
     return starlarkDefinedConfigTransition.createRuleTransition(ruleData, this::createTransition);
   }
 
@@ -91,6 +92,12 @@ public final class StarlarkRuleTransitionProvider implements TransitionFactory<R
   }
 
   private FunctionPatchTransition createTransition(RuleTransitionData ruleData) {
+    return createTransition(
+        ruleData, ruleData.rule().getRuleClassObject().isStarlark() ? attributeFields : null);
+  }
+
+  private FunctionPatchTransition createTransition(
+      RuleTransitionData ruleData, @Nullable ImmutableList<String> fields) {
     Rule rule = ruleData.rule();
     ImmutableMap<Label, ConfigMatchingProvider> configConditions = ruleData.configConditions();
     String configHash = ruleData.configHash();
@@ -102,6 +109,9 @@ public final class StarlarkRuleTransitionProvider implements TransitionFactory<R
         this.starlarkDefinedConfigTransition.getOutputsCanonicalizedToGiven().keySet();
 
     for (Attribute attribute : rule.getAttributes()) {
+      if (fields != null && !fields.contains(attribute.getPublicName())) {
+        continue;
+      }
       // If the value is present, even if it is null, add to the attribute map.
       Object val = attributeMapper.getRawAttributeValue(rule, attribute);
       if (val instanceof SelectorList<?> sl) {
@@ -119,6 +129,10 @@ public final class StarlarkRuleTransitionProvider implements TransitionFactory<R
       attributes.put(attribute.getPublicName(), Attribute.valueToStarlark(val));
     }
 
+    // Unknown or unresolvable fields can trigger an error listing every available attribute.
+    if (fields != null && attributes.size() != fields.size()) {
+      return createTransition(ruleData, null);
+    }
     StructImpl attrObject =
         StructProvider.STRUCT.create(
             attributes,
