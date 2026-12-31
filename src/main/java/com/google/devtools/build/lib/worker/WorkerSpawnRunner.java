@@ -30,7 +30,6 @@ import com.google.devtools.build.lib.actions.ResourceManager;
 import com.google.devtools.build.lib.actions.ResourceManager.ResourceHandle;
 import com.google.devtools.build.lib.actions.ResourceManager.ResourcePriority;
 import com.google.devtools.build.lib.actions.ResourceSet;
-import com.google.devtools.build.lib.actions.RunfilesTree;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.SpawnMetrics;
 import com.google.devtools.build.lib.actions.SpawnResult;
@@ -70,7 +69,6 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -196,14 +194,13 @@ final class WorkerSpawnRunner implements SpawnRunner {
                     "%s worker %s", spawn.getMnemonic(), spawn.getResourceOwner().describe()))) {
 
       try (var s = Profiler.instance().profile("updateRunfiles")) {
-        List<RunfilesTree> runfilesTrees = new ArrayList<>();
         for (ActionInput toolFile : spawn.getToolFiles().toList()) {
-          if ((toolFile instanceof Artifact) && ((Artifact) toolFile).isRunfilesTree()) {
-            runfilesTrees.add(
+          if (toolFile instanceof Artifact artifact && artifact.isRunfilesTree()) {
+            runfilesTreeUpdater.updateRunfiles(
+                artifact,
                 context.getInputMetadataProvider().getRunfilesMetadata(toolFile).getRunfilesTree());
           }
         }
-        runfilesTreeUpdater.updateRunfiles(runfilesTrees);
       }
 
       InputMetadataProvider inputFileCache = context.getInputMetadataProvider();
