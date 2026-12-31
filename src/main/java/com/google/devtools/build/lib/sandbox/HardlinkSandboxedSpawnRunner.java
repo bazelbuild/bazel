@@ -16,6 +16,8 @@ package com.google.devtools.build.lib.sandbox;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.Artifact.SourceArtifact;
 import com.google.devtools.build.lib.actions.Spawn;
 import com.google.devtools.build.lib.actions.Spawns;
 import com.google.devtools.build.lib.exec.TreeDeleter;
@@ -23,21 +25,27 @@ import com.google.devtools.build.lib.exec.local.LocalEnvProvider;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxInputs;
 import com.google.devtools.build.lib.sandbox.SandboxHelpers.SandboxOutputs;
+import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import java.io.IOException;
+import java.util.SortedMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Runs a spawn in its own execution root that links to the files in the main execution root. On
- * Windows, the inputs are hard links to (or, where linking fails, copies of) those files. On Linux
- * and macOS, where the whole execution root is writable, the inputs are relative symlinks into a
- * separate tree of such hard links in the sandbox directory.
+ * Windows, the input files are hard links to (or, where linking fails, copies of) those files. On
+ * Linux and macOS, where the whole execution root is writable, the input files are relative
+ * symlinks into a separate tree of such hard links in the sandbox directory. A source directory is
+ * a single symlink to the original directory, or a junction on Windows.
  *
  * <p>The spawn is not isolated from the rest of the file system. This runner exists for hosts
  * without any other sandbox, such as Windows without the BuildXL sandbox, so that spawns whose
  * paths are rewritten by a {@link com.google.devtools.build.lib.actions.PathMapper}, which can't
- * run in the main execution root, can still run locally. As the inputs resolve to hard links in
- * the sandbox, tools that resolve symlinks stay inside it, and Windows needs no symlink privilege.
+ * run in the main execution root, can still run locally. As input files resolve to hard links in
+ * the sandbox, tools that resolve symlinks stay inside it, except in a source directory. Windows
+ * needs no symlink privilege.
  */
 final class HardlinkSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
 
@@ -45,6 +53,8 @@ final class HardlinkSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
   private final Path sandboxBase;
   private final LocalEnvProvider localEnvProvider;
   private final TreeDeleter treeDeleter;
+  // Many spawns share a source directory, which doesn't change during the build.
+  private final ConcurrentHashMap<Path, Boolean> linkableDirectories = new ConcurrentHashMap<>();
 
   HardlinkSandboxedSpawnRunner(
       CommandEnvironment cmdEnv, Path sandboxBase, TreeDeleter treeDeleter) {
@@ -73,9 +83,9 @@ final class HardlinkSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
         localEnvProvider.rewriteLocalEnv(
             spawn.getEnvironment(), binTools, sandboxTmp.getPathString());
 
-    SandboxInputs inputs =
-        SandboxHelpers.processInputFiles(
-            context.getInputMapping(/* willAccessRepeatedly= */ true), execRoot);
+    SortedMap<PathFragment, ActionInput> inputMapping =
+        context.getInputMapping(/* willAccessRepeatedly= */ true);
+    SandboxInputs inputs = SandboxHelpers.processInputFiles(inputMapping, execRoot);
     SandboxOutputs outputs = SandboxHelpers.getOutputs(spawn);
 
     return new HardlinkedSandboxedSpawn(
@@ -96,7 +106,51 @@ final class HardlinkSandboxedSpawnRunner extends AbstractSandboxSpawnRunner {
       public boolean useSubprocessTimeout() {
         return true;
       }
+
+      @Override
+      protected void copyFile(Path source, Path target) throws IOException {
+        if (inputMapping.get(target.relativeTo(sandboxExecRoot)) instanceof SourceArtifact
+            && source.isDirectory()
+            // The target exists if an output or a writable directory lies below it.
+            && !target.exists()) {
+          Path directory = source.resolveSymbolicLinks();
+          if (isLinkable(directory)) {
+            target.createSymbolicLink(directory);
+            return;
+          }
+        }
+        super.copyFile(source, target);
+      }
     };
+  }
+
+  private boolean isLinkable(Path directory) throws IOException {
+    Boolean linkable = linkableDirectories.get(directory);
+    if (linkable == null) {
+      linkable = !hasEscapingSymlink(directory, directory);
+      linkableDirectories.put(directory, linkable);
+    }
+    return linkable;
+  }
+
+  /**
+   * Returns whether a symlink below {@code directory} points outside of {@code root}. If it is
+   * relative, Windows resolves it against the path of a junction to the root, not against the root.
+   */
+  private static boolean hasEscapingSymlink(Path directory, Path root) throws IOException {
+    for (Dirent dirent : directory.readdir(Symlinks.NOFOLLOW)) {
+      Path child = directory.getChild(dirent.getName());
+      if (dirent.getType() == Dirent.Type.DIRECTORY) {
+        if (hasEscapingSymlink(child, root)) {
+          return true;
+        }
+      } else if (dirent.getType() == Dirent.Type.SYMLINK) {
+        if (!directory.getRelative(child.readSymbolicLink()).startsWith(root)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /**
