@@ -628,6 +628,7 @@ java_library(
         ":configured_object_value",
         ":configured_target",
         "//src/main/java/com/google/devtools/build/lib/packages",
+        "//src/main/java/com/google/devtools/build/lib/skyframe:configured_target_key",
         "//third_party/java/jsr305_annotations",
     ],
 )

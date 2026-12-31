@@ -59,8 +59,9 @@ public class ConfiguredTargetAndData {
    *
    * <p>Requires non-null configurations.
    */
-  public static final Comparator<ConfiguredTargetAndData> SPLIT_DEP_ORDERING =
-      new SplitDependencyComparator();
+  public static final Comparator<BuildConfigurationValue> SPLIT_DEP_ORDERING =
+      Comparator.comparing(BuildConfigurationValue::getMnemonic)
+          .thenComparing(BuildConfigurationValue::checksum);
 
   private final ConfiguredTarget configuredTarget;
 
@@ -338,19 +339,5 @@ public class ConfiguredTargetAndData {
   public String toString() {
     return "ConfiguredTargetAndData(target=%s, configuration=%s)"
         .formatted(configuredTarget.getLabel(), configuration);
-  }
-
-  private static final class SplitDependencyComparator
-      implements Comparator<ConfiguredTargetAndData> {
-    @Override
-    public int compare(ConfiguredTargetAndData o1, ConfiguredTargetAndData o2) {
-      BuildConfigurationValue first = o1.getConfiguration();
-      BuildConfigurationValue second = o2.getConfiguration();
-      int result = first.getMnemonic().compareTo(second.getMnemonic());
-      if (result != 0) {
-        return result;
-      }
-      return first.checksum().compareTo(second.checksum());
-    }
   }
 }
