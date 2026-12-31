@@ -66,6 +66,8 @@ public class BuildOutputFormatter extends AbstractUnorderedFormatter {
    * implementations.
    */
   public static class TargetOutputter {
+    private static final String SPACES = " ".repeat(128);
+
     private final Writer writer;
     private final BiPredicate<Rule, Attribute> preserveSelect;
     private final String lineTerm;
@@ -174,11 +176,9 @@ public class BuildOutputFormatter extends AbstractUnorderedFormatter {
         writer.append(title).append(lineTerm);
         for (StarlarkThread.CallStackEntry fr : stack) {
           String loc = fr.location.toString(); // TODO(b/151151653): display root-relative
-          // Java's String.format doesn't support
-          // right-padding with %*s, so we must loop.
           writer.append("#   ").append(loc);
-          for (int i = loc.length(); i < maxLocLen; i++) {
-            writer.append(' ');
+          for (int padding = maxLocLen - loc.length(); padding > 0; padding -= SPACES.length()) {
+            writer.write(SPACES, 0, Math.min(padding, SPACES.length()));
           }
           writer.append(" in ").append(fr.name).append(lineTerm);
         }

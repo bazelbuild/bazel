@@ -766,8 +766,9 @@ public class QueryIntegrationTest extends BuildIntegrationTestCase {
      * including extraneous directories in the generator_location.
      */
 
+    String bzlFile = "x".repeat(150) + ".bzl";
     write(
-        "package/inc.bzl",
+        "package/" + bzlFile,
         """
         def _impl(ctx): pass
         myrule = rule(implementation = _impl)
@@ -777,7 +778,7 @@ public class QueryIntegrationTest extends BuildIntegrationTestCase {
           myrule(name='a')
         """);
 
-    write("package/BUILD", "load('inc.bzl', 'f')\n" + "f()");
+    write("package/BUILD", "load('" + bzlFile + "', 'f')\nf()");
 
     QueryOutput result = getQueryResult("//package:a", "--output=build");
     assertSuccessfulExitCode(result);
@@ -785,6 +786,7 @@ public class QueryIntegrationTest extends BuildIntegrationTestCase {
     //  relativizing package name "p" relative to /foo/tmp/ regardless of segment boundaries.
     // TODO(b/151151653): the output should contain only workspace-relative paths.
     String workspaceDir = getWorkspace().toString();
+    String bzlPath = workspaceDir + "/package/" + bzlFile;
     String expectedOut =
         "# "
             + workspaceDir
@@ -799,17 +801,19 @@ public class QueryIntegrationTest extends BuildIntegrationTestCase {
             + "# Rule a instantiated at (most recent call last):\n"
             + "#   "
             + workspaceDir
-            + "/package/BUILD:2:2   in <toplevel>\n"
+            + "/package/BUILD:2:2"
+            + " ".repeat(bzlFile.length() - "BUILD".length())
+            + " in <toplevel>\n"
             + "#   "
-            + workspaceDir
-            + "/package/inc.bzl:4:4 in f\n"
+            + bzlPath
+            + ":4:4 in f\n"
             + "#   "
-            + workspaceDir
-            + "/package/inc.bzl:6:9 in g\n"
+            + bzlPath
+            + ":6:9 in g\n"
             + "# Rule myrule defined at (most recent call last):\n"
             + "#   "
-            + workspaceDir
-            + "/package/inc.bzl:2:14 in <toplevel>\n\n";
+            + bzlPath
+            + ":2:14 in <toplevel>\n\n";
 
     String out = new String(result.getStdout(), UTF_8);
 
