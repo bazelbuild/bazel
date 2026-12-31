@@ -17,7 +17,6 @@ import static com.google.common.collect.ImmutableList.toImmutableList;
 
 import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.analysis.ConfiguredTarget;
-import com.google.devtools.build.lib.analysis.RequiredConfigFragmentsProvider;
 import com.google.devtools.build.lib.analysis.RequiredFragmentsUtil;
 import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.cmdline.Label;
@@ -34,16 +33,10 @@ import javax.annotation.Nullable;
  * differ from a later requester's in Starlark build settings the prerequisite does not require. An
  * aspect on that prerequisite may require some of those settings (for example, {@code
  * cc_proto_aspect} on {@code proto_library}), and an aspect's required settings are only known
- * after {@code AspectFunction} resolves its dependencies. Base keys are therefore adjusted in two
- * steps:
- *
- * <ol>
- *   <li>{@link #forPrerequisite} restores the requester's values for Starlark settings the
- *       prerequisite does not require, so the aspect resolves its dependencies with those values.
- *   <li>{@link #forAspect} resets Starlark settings the aspect does not require back to the
- *       prerequisite's configuration, so requesters that agree on the aspect's required settings
- *       share one {@link AspectKey}.
- * </ol>
+ * after {@code AspectFunction} resolves its dependencies. The aspect starts in the prerequisite's
+ * post-transition configuration. After resolving dependencies, {@link #forAspect} resets settings
+ * the aspect does not require to the shared target's values. This lets aspects that agree on their
+ * required settings share an aspect key.
  */
 public final class AspectBaseKeys {
   /** Returns {@code key} with {@code baseConfiguredTargetKey} set on it and its base keys. */
@@ -58,45 +51,6 @@ public final class AspectBaseKeys {
   }
 
   /**
-   * Returns {@code prerequisite}'s key with unrequired Starlark build settings taken from {@code
-   * requestedKey}.
-   *
-   * <p>{@code requestedKey} is from before {@code prerequisite}'s rule transition. Rule transition
-   * inputs and outputs are required by {@code prerequisite} and keep its values, whereas unrequired
-   * settings changed during the rule transition step (platform mappings, flag aliases, or
-   * project-scoped resets) take {@code requestedKey}'s values.
-   */
-  public static ConfiguredTargetKey forPrerequisite(
-      ConfiguredTarget prerequisite, @Nullable ConfiguredTargetKey requestedKey) {
-    var prerequisiteKey = ConfiguredTargetKey.fromConfiguredTarget(prerequisite);
-    if (requestedKey == null) {
-      return prerequisiteKey;
-    }
-    BuildConfigurationKey requestedConfiguration = requestedKey.getConfigurationKey();
-    BuildConfigurationKey prerequisiteConfiguration = prerequisiteKey.getConfigurationKey();
-    if (requestedConfiguration == null
-        || prerequisiteConfiguration == null
-        || prerequisiteConfiguration.equals(requestedConfiguration)
-        || !isTrimmed(prerequisiteConfiguration)) {
-      return prerequisiteKey;
-    }
-    RequiredConfigFragmentsProvider requiredConfigFragments =
-        prerequisite.getProvider(RequiredConfigFragmentsProvider.class);
-    if (requiredConfigFragments == null) {
-      return prerequisiteKey;
-    }
-    BuildConfigurationKey resultConfig =
-        RequiredFragmentsUtil.replaceUnrequiredStarlarkOptions(
-            prerequisiteConfiguration,
-            requiredConfigFragments.starlarkOptions(),
-            requestedConfiguration.getOptions());
-    if (resultConfig.equals(prerequisiteConfiguration)) {
-      return prerequisiteKey;
-    }
-    return prerequisiteKey.toBuilder().setConfigurationKey(resultConfig).build();
-  }
-
-  /**
    * Returns {@code aspectBaseKey} with Starlark build settings outside {@code
    * aspectRequiredSettings} reset to {@code baseTarget}'s configuration.
    */
@@ -106,7 +60,7 @@ public final class AspectBaseKeys {
       ImmutableSet<Label> aspectRequiredSettings) {
     BuildConfigurationKey baseTargetConfiguration =
         ConfiguredTargetKey.fromConfiguredTarget(baseTarget).getConfigurationKey();
-    if (!isTrimmed(baseTargetConfiguration)) {
+    if (!isTrimmingEnabled(baseTargetConfiguration)) {
       return aspectBaseKey;
     }
     BuildConfigurationKey aspectConfiguration = aspectBaseKey.getConfigurationKey();
@@ -125,7 +79,8 @@ public final class AspectBaseKeys {
     return aspectBaseKey.toBuilder().setConfigurationKey(resultConfig).build();
   }
 
-  private static boolean isTrimmed(@Nullable BuildConfigurationKey configuration) {
+  /** Returns whether {@code --trim_configured_targets} is enabled in this configuration. */
+  public static boolean isTrimmingEnabled(@Nullable BuildConfigurationKey configuration) {
     if (configuration == null) {
       return false;
     }

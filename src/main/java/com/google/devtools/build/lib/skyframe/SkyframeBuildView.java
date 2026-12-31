@@ -71,6 +71,7 @@ import com.google.devtools.build.lib.analysis.config.AdditionalConfigurationChan
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.BuildOptions;
 import com.google.devtools.build.lib.analysis.config.ConfigConditions;
+import com.google.devtools.build.lib.analysis.config.CoreOptions;
 import com.google.devtools.build.lib.analysis.config.InvalidConfigurationException;
 import com.google.devtools.build.lib.analysis.config.OptionsDiff;
 import com.google.devtools.build.lib.analysis.config.StarlarkExecTransitionLoader;
@@ -114,7 +115,6 @@ import com.google.devtools.build.skyframe.ErrorInfo;
 import com.google.devtools.build.skyframe.EvaluationProgressReceiver;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.GroupedDeps;
-import com.google.devtools.build.skyframe.InMemoryNodeEntry;
 import com.google.devtools.build.skyframe.NodeEntry.DirtyType;
 import com.google.devtools.build.skyframe.SkyFunction.Environment;
 import com.google.devtools.build.skyframe.SkyKey;
@@ -190,10 +190,6 @@ public final class SkyframeBuildView {
       new ConcurrentHashMap<>();
   private final ConcurrentHashMap<TrimmedAspectOwnerKey, AspectKey> trimmedAspectOwners =
       new ConcurrentHashMap<>();
-  // Tracks ActionLookupKeys whose values were delegated via trimming so that, if dirtied on an
-  // incremental build, they rebuild directly instead of re-checking a potentially unrelated owner
-  // configuration.
-  private final Set<ActionLookupKey> trimmedDelegatedKeys = ConcurrentHashMap.newKeySet();
 
   public SkyframeBuildView(
       ArtifactFactory artifactFactory,
@@ -455,7 +451,6 @@ public final class SkyframeBuildView {
       skyframeExecutor.clearAnalysisCache(topLevelTargets, topLevelAspects);
     }
     starlarkTransitionCache.clear();
-    trimmedDelegatedKeys.clear();
   }
 
   /**
@@ -1537,7 +1532,6 @@ public final class SkyframeBuildView {
   void clearLegacyData() {
     artifactFactory.clear();
     starlarkTransitionCache.clear();
-    trimmedDelegatedKeys.clear();
     clearTrimmingCaches();
   }
 
@@ -1594,12 +1588,6 @@ public final class SkyframeBuildView {
     return trimmedAspectOwners;
   }
 
-  void recordTrimmedDelegation(ActionLookupKey key) {
-    if (skyframeExecutor.tracksStateForIncrementality()) {
-      trimmedDelegatedKeys.add(key);
-    }
-  }
-
   private void clearTrimmingCaches() {
     trimmedCtOwners.clear();
     trimmedAspectOwners.clear();
@@ -1626,22 +1614,35 @@ public final class SkyframeBuildView {
         // is provisional--if the key is later evaluated and the value found to be clean, then we
         // remove it from the set.
         dirtiedActionLookupKeys.add((ActionLookupKey) skyKey);
-        if (dirtyType == DirtyType.DIRTY && trimmedDelegatedKeys.remove(skyKey)) {
-          // Promote dirtied trimmed-delegated nodes from DIRTY to CHANGE so they skip re-checking
-          // their previous owner key (whose unrequired configuration may now be stale or broken)
-          // and rebuild directly.
-          InMemoryNodeEntry entry =
-              skyframeExecutor.getEvaluator().getInMemoryGraph().getIfPresent(skyKey);
-          if (entry != null) {
-            var _ = entry.tryPromoteDirtyToChanged();
-          }
+        if (dirtyType == DirtyType.DIRTY) {
+          maybePromoteTrimmedDelegate((ActionLookupKey) skyKey);
         }
       }
     }
 
-    @Override
-    public void deleted(SkyKey skyKey) {
-      trimmedDelegatedKeys.remove(skyKey);
+    private void maybePromoteTrimmedDelegate(ActionLookupKey key) {
+      var configuration = key.getConfigurationKey();
+      if (configuration == null) {
+        return;
+      }
+      var options = configuration.getOptions().get(CoreOptions.class);
+      if (options == null || !options.getTrimConfiguredTargets()) {
+        return;
+      }
+      var entry = skyframeExecutor.getEvaluator().getInMemoryGraph().getIfPresent(key);
+      if (entry == null) {
+        return;
+      }
+      // Rebuild a delegate without checking its previous owner, whose unrequired settings
+      // may have been deleted. Also rebuild aliases and failed nodes conservatively, since
+      // their values don't distinguish an ordinary alias or error from a trimmed one.
+      SkyValue previous = entry.toValue();
+      if (previous == null
+          || previous instanceof ConfiguredTargetValue ct && key.equals(ct.getKeyBeforeTrimming())
+          || previous instanceof AspectValue aspect
+              && (aspect.isCleared() || AspectValue.unwrapAlias(aspect) != aspect)) {
+        var _ = entry.tryPromoteDirtyToChanged();
+      }
     }
 
     @Override
