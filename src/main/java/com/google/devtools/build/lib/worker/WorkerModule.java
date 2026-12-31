@@ -20,6 +20,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.eventbus.Subscribe;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildResult;
 import com.google.devtools.build.lib.events.Event;
@@ -27,6 +28,7 @@ import com.google.devtools.build.lib.exec.ExecutionOptions;
 import com.google.devtools.build.lib.exec.SpawnStrategyRegistry;
 import com.google.devtools.build.lib.exec.local.LocalEnvProvider;
 import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
+import com.google.devtools.build.lib.repository.RepoContentsMovedEvent;
 import com.google.devtools.build.lib.runtime.BlazeModule;
 import com.google.devtools.build.lib.runtime.BlazeWorkspace;
 import com.google.devtools.build.lib.runtime.CommandEnvironment;
@@ -245,6 +247,25 @@ public class WorkerModule extends BlazeModule {
         checkNotNull(env.getOptions().getOptions(ExecutionOptions.class));
     registryBuilder.registerStrategy(
         new WorkerSpawnStrategy(spawnRunner, executionOptions), "worker");
+  }
+
+  /**
+   * Replaces all workers, since one of them may run from the old contents of the repo, for example
+   * from a JDK, and they can be deleted at any time. The key of the worker is the same if the new
+   * contents are, because it has the paths in the exec root and not the directories they link to.
+   *
+   * <p>Such a worker can still be active: if a command is interrupted, a sandboxed worker finishes
+   * its request in the background and returns to the pool during a later command.
+   *
+   * <p>This doesn't pick the workers that use the repo. Their keys only have the exec paths of tool
+   * files, and a tool can use the repo through a symlink in the output tree, or get a path into it
+   * as an argument.
+   */
+  @Subscribe
+  public void repoContentsMoved(RepoContentsMovedEvent event) {
+    if (workerPool != null) {
+      workerPool.retireWorkers();
+    }
   }
 
   @Override
