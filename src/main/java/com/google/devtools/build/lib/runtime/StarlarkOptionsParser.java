@@ -334,44 +334,42 @@ public class StarlarkOptionsParser {
     }
     String value = equalsAt == -1 ? null : arg.substring(equalsAt + 1);
 
-    if (value != null) {
-      // --flag=value or -flag=value form
-      Target buildSettingTarget = loadBuildSetting(name);
-      if (buildSettingTarget == null) {
-        return false;
+    boolean negated = name.startsWith("no");
+    if (negated) {
+      name = name.substring(2);
+    }
+    Target buildSettingTarget = loadBuildSetting(name);
+    if (buildSettingTarget == null) {
+      return false;
+    }
+    boolean isBoolean =
+        buildSettingTarget
+            .getAssociatedRule()
+            .getRuleClassObject()
+            .getBuildSetting()
+            .getType()
+            .equals(BOOLEAN);
+    if (negated) {
+      // --noflag form
+      if (!isBoolean) {
+        throw new OptionsParsingException(
+            "Illegal use of 'no' prefix on non-boolean option: " + name, name);
       }
-      // Use the canonical form to ensure we don't have
-      // duplicate options getting into the starlark options map.
-      unparsedOptions.put(
-          buildSettingTarget.getLabel().getCanonicalForm(), new Pair<>(value, buildSettingTarget));
-    } else {
-      boolean booleanValue = true;
-      // check --noflag form
-      if (name.startsWith("no")) {
-        booleanValue = false;
-        name = name.substring(2);
+      if (value != null) {
+        throw new OptionsParsingException("Unexpected value after boolean option: " + arg, arg);
       }
-      Target buildSettingTarget = loadBuildSetting(name);
-      if (buildSettingTarget == null) {
-        return false;
-      }
-      BuildSetting current =
-          buildSettingTarget.getAssociatedRule().getRuleClassObject().getBuildSetting();
-      if (current.getType().equals(BOOLEAN)) {
-        // --boolean_flag or --noboolean_flag
-        // Ditto w/r/t canonical form.
-        unparsedOptions.put(
-            buildSettingTarget.getLabel().getCanonicalForm(),
-            new Pair<>(String.valueOf(booleanValue), buildSettingTarget));
-      } else {
-        if (!booleanValue) {
-          // --no(non_boolean_flag)
-          throw new OptionsParsingException(
-              "Illegal use of 'no' prefix on non-boolean option: " + name, name);
-        }
+      value = "false";
+    } else if (value == null) {
+      // --flag form
+      if (!isBoolean) {
         throw new OptionsParsingException("Expected value after " + arg, arg);
       }
+      value = "true";
     }
+    // Use the canonical form to ensure we don't have duplicate options getting into the starlark
+    // options map.
+    unparsedOptions.put(
+        buildSettingTarget.getLabel().getCanonicalForm(), new Pair<>(value, buildSettingTarget));
     return true;
   }
 

@@ -89,18 +89,20 @@ public final class ParsedFlagsFunction implements SkyFunction {
       String flagName;
       String flagValue = "";
       int delimiterIndex = flagSetting.indexOf("=");
-      boolean noPrefix = false;
       if (delimiterIndex != -1) {
         flagName = flagSetting.substring(2, delimiterIndex); // --flag=value
         flagValue = flagSetting.substring(delimiterIndex + 1);
-      } else if (flagSetting.startsWith("--no")) {
-        flagName = flagSetting.substring(4); // --no<flag>
-        noPrefix = true;
       } else {
         flagName = flagSetting.substring(2); // --<flag>
       }
-      // If --flag_alias=foo=//bar and we see --foo=1, use the canonical setting --//bar=1.
+      // If --flag_alias=foo=//bar and we see --foo=1, use the canonical setting --//bar=1. As for
+      // native options, --nofoo becomes --no//bar unless nofoo is itself an alias.
+      boolean noPrefix = false;
       Label actualFlag = flagAliasMappings.get(flagName);
+      if (actualFlag == null && flagName.startsWith("no")) {
+        actualFlag = flagAliasMappings.get(flagName.substring(2));
+        noPrefix = actualFlag != null;
+      }
       if (actualFlag != null) {
         flagSetting =
             "--%s%s%s"

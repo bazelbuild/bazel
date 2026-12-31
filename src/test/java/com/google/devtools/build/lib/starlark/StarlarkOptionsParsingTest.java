@@ -299,6 +299,36 @@ public class StarlarkOptionsParsingTest extends StarlarkOptionsTestCase {
         .isEqualTo("Illegal use of 'no' prefix on non-boolean option: //test:my_int_setting");
   }
 
+  // test --nobool_flag=value
+  @Test
+  public void testNoPrefixedBooleanFlagWithValue() throws Exception {
+    writeBasicBoolFlag();
+
+    OptionsParsingException e =
+        assertThrows(
+            OptionsParsingException.class,
+            () -> parseStarlarkOptions("--no//test:my_bool_setting=false"));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo("Unexpected value after boolean option: --no//test:my_bool_setting=false");
+  }
+
+  // test --noint_flag=value
+  @Test
+  public void testNoPrefixedNonBooleanFlagWithValue() throws Exception {
+    writeBasicIntFlag();
+
+    OptionsParsingException e =
+        assertThrows(
+            OptionsParsingException.class,
+            () -> parseStarlarkOptions("--no//test:my_int_setting=666"));
+
+    assertThat(e)
+        .hasMessageThat()
+        .isEqualTo("Illegal use of 'no' prefix on non-boolean option: //test:my_int_setting");
+  }
+
   // test --int_flag
   @Test
   public void testFlagWithoutValue() throws Exception {

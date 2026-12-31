@@ -425,6 +425,15 @@ public class CoreOptionConverters {
             "--" + BLAZE_ALIASING_FLAG + " only supports Starlark build settings.", cmdLineAlias);
       }
 
+      if (longForm.startsWith("no")) {
+        throw new OptionsParsingException(
+            String.format(
+                "--%1$s does not support the negated form of a Starlark build setting. Use"
+                    + " --%1$s=<name>=%2$s instead, which supports both --<name> and --no<name>.",
+                BLAZE_ALIASING_FLAG, longForm.substring(2)),
+            cmdLineAlias);
+      }
+
       return Maps.immutableEntry(shortForm, convertOptionsLabel(longForm, conversionContext));
     }
 
