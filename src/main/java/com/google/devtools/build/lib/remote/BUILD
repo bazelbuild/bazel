@@ -35,6 +35,7 @@ java_library(
         "//third_party/google/bytestream:bytestream_grpc",
         "//third_party/java/gson",
         "//third_party/java/guava:collect",
+        "//third_party/java/jsr305_annotations",
         "@remoteapis//:build_bazel_remote_asset_v1_remote_asset_java_grpc",
         "@remoteapis//:build_bazel_remote_execution_v2_remote_execution_java_grpc",
     ],

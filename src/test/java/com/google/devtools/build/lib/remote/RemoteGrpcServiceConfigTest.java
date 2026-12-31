@@ -23,15 +23,17 @@ import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.common.options.OptionsParser;
+import com.google.testing.junit.testparameterinjector.TestParameter;
+import com.google.testing.junit.testparameterinjector.TestParameterInjector;
+import com.google.testing.junit.testparameterinjector.TestParameters;
 import java.io.IOException;
 import java.time.Duration;
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
 
 /** Tests for {@link RemoteGrpcServiceConfig}. */
-@RunWith(JUnit4.class)
+@RunWith(TestParameterInjector.class)
 public final class RemoteGrpcServiceConfigTest {
 
   private static RemoteOptions parseRemoteOptions(String... args) throws Exception {
@@ -60,7 +62,14 @@ public final class RemoteGrpcServiceConfigTest {
   }
 
   @Test
-  public void create_usesUserSuppliedJsonFile() throws Exception {
+  @TestParameters("{configPath: service_config.json, workingDirectory: /workspace}")
+  @TestParameters(
+      "{configPath: '%workspace%/service_config.json', workingDirectory: /workspace/subdir}")
+  @TestParameters(
+      "{configPath: /workspace/service_config.json, workingDirectory: /workspace/subdir}")
+  @TestParameters("{configPath: ../service_config.json, workingDirectory: /workspace/subdir}")
+  public void create_usesUserSuppliedJsonFile(String configPath, String workingDirectory)
+      throws Exception {
     Scratch scratch = new Scratch(new InMemoryFileSystem(DigestHashFunction.SHA256));
     Path workspace = scratch.dir("/workspace");
     scratch.file(
@@ -84,7 +93,9 @@ public final class RemoteGrpcServiceConfigTest {
 
     assertThat(
             RemoteGrpcServiceConfig.create(
-                parseRemoteOptions("--remote_grpc_service_config=service_config.json"), workspace))
+                parseRemoteOptions("--remote_grpc_service_config=" + configPath),
+                scratch.dir(workingDirectory),
+                workspace))
         .containsExactly(
             "methodConfig",
             ImmutableList.of(
@@ -99,6 +110,45 @@ public final class RemoteGrpcServiceConfigTest {
                         ImmutableMap.of("service", "google.bytestream.ByteStream")),
                     "timeout",
                     "3.500s")));
+  }
+
+  @Test
+  public void create_keepsOtherWorkspaceTokensLiteral(
+      @TestParameter({
+            "config/%workspace%/service_config.json",
+            "%workspace%_config/service_config.json"
+          })
+          String configPath)
+      throws Exception {
+    Scratch scratch = new Scratch(new InMemoryFileSystem(DigestHashFunction.SHA256));
+    Path workspace = scratch.dir("/workspace");
+    Path workingDirectory = scratch.dir("/workspace/subdir");
+    scratch.file(workingDirectory.getRelative(configPath).getPathString(), "{}");
+
+    assertThat(
+            RemoteGrpcServiceConfig.create(
+                parseRemoteOptions("--remote_grpc_service_config=" + configPath),
+                workingDirectory,
+                workspace))
+        .isEmpty();
+  }
+
+  @Test
+  public void create_workspacePrefixRequiresWorkspace() throws Exception {
+    Scratch scratch = new Scratch(new InMemoryFileSystem(DigestHashFunction.SHA256));
+    Path workingDirectory = scratch.dir("/outside_workspace");
+
+    IOException e =
+        Assert.assertThrows(
+            IOException.class,
+            () ->
+                RemoteGrpcServiceConfig.create(
+                    parseRemoteOptions(
+                        "--remote_grpc_service_config=%workspace%/service_config.json"),
+                    workingDirectory,
+                    /* workspace= */ null));
+
+    assertThat(e).hasMessageThat().isEqualTo("Cannot expand %workspace% without a workspace");
   }
 
   @Test
@@ -125,6 +175,7 @@ public final class RemoteGrpcServiceConfigTest {
             () ->
                 RemoteGrpcServiceConfig.create(
                     parseRemoteOptions("--remote_grpc_service_config=service_config.json"),
+                    workspace,
                     workspace));
 
     assertThat(e)

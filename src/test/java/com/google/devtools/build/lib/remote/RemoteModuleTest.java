@@ -335,6 +335,16 @@ public final class RemoteModuleTest {
   @Test
   public void remoteGrpcServiceConfig_passesUserSuppliedJsonFileToChannelFactory()
       throws Exception {
+    checkUserSuppliedGrpcServiceConfig("service_config.json");
+  }
+
+  @Test
+  public void remoteGrpcServiceConfig_passesWorkspacePrefixedJsonFileToChannelFactory()
+      throws Exception {
+    checkUserSuppliedGrpcServiceConfig("%workspace%/service_config.json");
+  }
+
+  private void checkUserSuppliedGrpcServiceConfig(String configPath) throws Exception {
     CapabilitiesImpl cacheCapabilitiesImpl = new CapabilitiesImpl(CACHE_ONLY_CAPS);
     Server cacheServer = createFakeServer(cacheServerName, cacheCapabilitiesImpl);
     cacheServer.start();
@@ -342,8 +352,7 @@ public final class RemoteModuleTest {
     try {
       remoteOptions =
           parseRemoteOptions(
-              "--remote_cache=" + cacheServerName,
-              "--remote_grpc_service_config=service_config.json");
+              "--remote_cache=" + cacheServerName, "--remote_grpc_service_config=" + configPath);
 
       beforeCommand(
           scratch ->
