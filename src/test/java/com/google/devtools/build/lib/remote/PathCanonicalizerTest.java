@@ -264,6 +264,22 @@ public final class PathCanonicalizerTest {
   }
 
   @Test
+  public void siblingNamesAreDistinctDuringResolutionAndInvalidation() throws Exception {
+    createNonSymlink("/a/b/file");
+    createNonSymlink("/target/file");
+    createSymlink("/a/bb", "/target");
+    createSymlink("/a/c", "/target");
+
+    assertSuccess("/a/b/file", "/a/b/file");
+    assertSuccess("/a/c/file", "/target/file");
+    assertSuccess("/a/bb/file", "/target/file");
+
+    deleteTree("/a/bb");
+    createNonSymlink("/a/bb/file");
+    assertSuccess("/a/bb/file", "/a/bb/file");
+  }
+
+  @Test
   public void testSymlinkSelfLoop() throws Exception {
     createSymlink("/a/b", "/a/b");
     assertFailure(FileSymlinkLoopException.class, "/a/b");
