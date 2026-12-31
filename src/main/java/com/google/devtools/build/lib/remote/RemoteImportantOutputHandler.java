@@ -79,19 +79,18 @@ public final class RemoteImportantOutputHandler implements ImportantOutputHandle
   public LostArtifacts processOutputsAndGetLostArtifacts(
       Iterable<Artifact> importantOutputs, InputMetadataProvider metadataProvider)
       throws ImportantOutputException, InterruptedException {
-    // ensureToplevelArtifacts also downloads the artifacts of every runfiles tree known to the
-    // metadata provider. Runfiles trees are hidden top-level outputs and thus not among the
-    // important outputs, but the producers of the artifacts they contain must be guarded from
-    // rewinding during the download just like those of the important outputs.
-    Iterable<Artifact> artifactsToGuard =
-        Iterables.concat(
-            importantOutputs,
-            Iterables.concat(
-                Iterables.transform(
-                    metadataProvider.getRunfilesTrees(), tree -> tree.getArtifacts().toList())));
+    // The tree value includes staging and repository mapping manifests in addition to the files
+    // in the runfiles mapping. Guard every candidate for download against concurrent rewinding.
+    var groups = new ArrayList<Iterable<Artifact>>();
+    groups.add(importantOutputs);
+    for (var tree : metadataProvider.getRunfilesTrees()) {
+      var input = metadataProvider.getInput(tree.getExecPath());
+      groups.add(metadataProvider.getRunfilesMetadata(input).getAllArtifacts());
+    }
+    Iterable<Artifact> toplevelArtifacts = Iterables.concat(groups);
     try (SilentCloseable lock =
-        maybeEnterProcessOutputsAndGetLostArtifacts(artifactsToGuard, metadataProvider)) {
-      ensureToplevelArtifacts(importantOutputs, metadataProvider);
+        maybeEnterProcessOutputsAndGetLostArtifacts(toplevelArtifacts, metadataProvider)) {
+      ensureToplevelArtifacts(toplevelArtifacts, metadataProvider);
     } catch (IOException e) {
       if (e instanceof BulkTransferException bulkTransferException) {
         var lostArtifacts = bulkTransferException.getLostArtifacts(metadataProvider::getInput);
@@ -148,19 +147,13 @@ public final class RemoteImportantOutputHandler implements ImportantOutputHandle
   }
 
   private void ensureToplevelArtifacts(
-      Iterable<Artifact> importantArtifacts, InputMetadataProvider metadataProvider)
+      Iterable<Artifact> toplevelArtifacts, InputMetadataProvider metadataProvider)
       throws IOException, InterruptedException {
     var futures = new ArrayList<ListenableFuture<Void>>();
     var ensuredOutputMetadata = new ArrayList<FileArtifactValue>();
 
-    for (var artifact : importantArtifacts) {
+    for (var artifact : toplevelArtifacts) {
       downloadArtifact(metadataProvider, artifact, futures, ensuredOutputMetadata);
-    }
-
-    for (var runfileTree : metadataProvider.getRunfilesTrees()) {
-      for (var artifact : runfileTree.getArtifacts().toList()) {
-        downloadArtifact(metadataProvider, artifact, futures, ensuredOutputMetadata);
-      }
     }
 
     // TODO: Only wait for failed futures to complete as long as they can all be explained by

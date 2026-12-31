@@ -341,7 +341,7 @@ EOF
     || fail "Expected toplevel output bazel-bin/a/foo.txt to be downloaded"
 }
 
-function test_run_downloads_repo_mapping() {
+function setup_repo_mapping_binary() {
   add_rules_shell MODULE.bazel
   cat > BUILD <<'EOF'
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
@@ -352,12 +352,32 @@ EOF
 test -s "$0.runfiles/_repo_mapping"
 EOF
   chmod +x foo.sh
+}
 
+function test_run_downloads_repo_mapping() {
+  setup_repo_mapping_binary
   bazel run \
     --remote_executor=grpc://localhost:${worker_port} \
     --remote_download_minimal \
     --file_write_strategy=remote \
     //:foo >& "$TEST_log" || fail "Repository mapping was not downloaded"
+}
+
+function test_run_downloads_manifests_after_minimal_build() {
+  if is_windows; then
+    return
+  fi
+  setup_repo_mapping_binary
+  local flags=(
+    "--remote_executor=grpc://localhost:${worker_port}"
+    --nobuild_runfile_links
+    --file_write_strategy=remote
+    --experimental_remotable_source_manifests
+    --remote_download_minimal
+  )
+  bazel build "${flags[@]}" //:foo >& "$TEST_log" || fail "Build failed"
+  [[ ! -e bazel-bin/foo.runfiles_manifest ]] || fail "Build downloaded the staging manifest"
+  bazel run "${flags[@]}" //:foo >& "$TEST_log" || fail "Missing runfile on first run"
 }
 
 function test_downloads_toplevel_runfiles() {
