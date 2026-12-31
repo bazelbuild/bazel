@@ -24,6 +24,7 @@ import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.skyframe.serialization.AutoRegistry;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecRegistry;
 import com.google.devtools.build.lib.skyframe.serialization.ObjectCodecs;
+import com.google.devtools.build.lib.skyframe.serialization.SerializationException;
 import com.google.devtools.build.lib.skyframe.serialization.testutils.SerializationTester;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import java.util.Comparator;
@@ -166,5 +167,39 @@ public class RootTest {
         (Root) objectCodecs.deserialize(objectCodecs.serialize(fsAabsoluteRoot));
     assertThat(fsAabsoluteRootDeserialized).isNotSameInstanceAs(fsAabsoluteRoot);
     assertThat(fsAabsoluteRootDeserialized).isEqualTo(fsAabsoluteRoot);
+  }
+
+  @Test
+  public void onlyRootsUnderTheRelocationBaseMove() throws Exception {
+    var sender = codecsWithRelocationBase("/writer/base");
+    var receiver = codecsWithRelocationBase("/reader/base");
+    var repo = Root.fromPath(fs.getPath("/writer/base/external/assets"));
+    assertThat(receiver.deserialize(sender.serialize(repo)))
+        .isEqualTo(Root.fromPath(fs.getPath("/reader/base/external/assets")));
+    var other = Root.fromPath(fs.getPath("/writer/base2"));
+    assertThat(receiver.deserialize(sender.serialize(other))).isEqualTo(other);
+  }
+
+  @Test
+  public void malformedRootCannotEscapeTheRelocationBase() throws Exception {
+    var sender = codecsWithRelocationBase("/writer/base");
+    var receiver = codecsWithRelocationBase("/reader/base");
+    var path = PathFragment.createAlreadyNormalized("/writer/base/a/../../outside");
+
+    var bytes = sender.serialize(Root.fromPath(fs.getPath(path)));
+
+    var error = assertThrows(SerializationException.class, () -> receiver.deserialize(bytes));
+    assertThat(error).hasMessageThat().contains("Cannot relocate");
+  }
+
+  private ObjectCodecs codecsWithRelocationBase(String base) {
+    var registry = AutoRegistry.get().getBuilder().addReferenceConstant(fs).build();
+    return new ObjectCodecs(
+        registry,
+        ImmutableClassToInstanceMap.builder()
+            .put(
+                Root.RootCodecDependencies.class,
+                new Root.RootCodecDependencies(ImmutableList.of(), fs.getPath(base)))
+            .build());
   }
 }
