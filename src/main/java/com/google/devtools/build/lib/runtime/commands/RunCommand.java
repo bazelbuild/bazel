@@ -789,9 +789,6 @@ public class RunCommand implements BlazeCommand {
     }
     Path execRoot = env.getExecRoot();
     Path runfilesDir = testAction.getExecutionSettings().getRunfilesDir();
-    if (runfilesDir == null) {
-      runfilesDir = builtTargets.targetToRunRunfilesDir.getParentDirectory();
-    }
 
     ExecutionOptions executionOptions = options.getOptions(ExecutionOptions.class);
     Path tmpDirRoot = TestStrategy.getTmpRoot(env.getWorkspace(), execRoot, executionOptions);
