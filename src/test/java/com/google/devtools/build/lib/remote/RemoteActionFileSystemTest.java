@@ -279,6 +279,34 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
   }
 
   @Test
+  public void injectRemoteFile_throughDirectoryLink_createsParentsAndUpdatesFile()
+      throws Exception {
+    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem();
+    PathFragment link = getOutputPath("link");
+    getRemoteFileSystem(actionFs).getPath(link).createSymbolicLink(PathFragment.create("a/b"));
+    PathFragment file = link.getRelative("c/file");
+
+    injectRemoteFile(actionFs, file, "original");
+    FileArtifactValue updated = injectRemoteFile(actionFs, file, "updated");
+
+    assertThat(actionFs.getDigest(getOutputPath("a/b/c/file"))).isEqualTo(updated.getDigest());
+    assertThat(actionFs.readSymbolicLink(link)).isEqualTo(PathFragment.create("a/b"));
+  }
+
+  @Test
+  public void injectRemoteFile_throughDanglingFileLink_leavesParentsMissing() throws Exception {
+    RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem();
+    PathFragment link = getOutputPath("link");
+    PathFragment target = PathFragment.create("missing/file");
+    getRemoteFileSystem(actionFs).getPath(link).createSymbolicLink(target);
+
+    assertThrows(FileNotFoundException.class, () -> injectRemoteFile(actionFs, link, "content"));
+
+    assertThat(actionFs.readSymbolicLink(link)).isEqualTo(target);
+    assertThat(actionFs.exists(getOutputPath("missing"))).isFalse();
+  }
+
+  @Test
   public void statAndExists_fromLocalFilesystem() throws Exception {
     RemoteActionFileSystem actionFs = (RemoteActionFileSystem) createActionFileSystem();
     Artifact artifact = ActionsTestUtil.createArtifact(outputRoot, "out");

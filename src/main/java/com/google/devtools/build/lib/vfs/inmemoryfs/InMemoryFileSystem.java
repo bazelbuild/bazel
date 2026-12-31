@@ -217,6 +217,8 @@ public class InMemoryFileSystem extends FileSystem {
      * Errno#ENOENT}.
      */
     CREATE_FILE,
+    /** Create a file node and any missing ancestors of the requested path. */
+    CREATE_FILE_AND_PARENTS,
     /** Create a directory node. */
     CREATE_DIRECTORY_AND_PARENTS
   }
@@ -272,8 +274,10 @@ public class InMemoryFileSystem extends FileSystem {
       } else if (childOrError == Errno.ENOENT && behavior != OnEnoent.HALT) {
         InMemoryDirectoryInfo parent = inode.asDirectory();
         Errno error;
-        if (behavior == OnEnoent.CREATE_DIRECTORY_AND_PARENTS) {
-          // ENOENT anywhere with Create.DIRECTORY_AND_PARENTS => create a new directory.
+        // 'it' contains only the remaining components of the requested path. Creating the
+        // parents of a dangling symlink's target would change the behavior of opening the file.
+        if (behavior == OnEnoent.CREATE_DIRECTORY_AND_PARENTS
+            || (behavior == OnEnoent.CREATE_FILE_AND_PARENTS && it.hasNext())) {
           InMemoryDirectoryInfo newDir = new InMemoryDirectoryInfo(clock);
           error = insert(parent, name, newDir);
           child = newDir;
@@ -676,12 +680,23 @@ public class InMemoryFileSystem extends FileSystem {
 
   /** Creates a new file at the given path and returns its inode. */
   protected InMemoryContentInfo getOrCreateWritableInode(PathFragment path) throws IOException {
+    return getOrCreateWritableInode(path, /* createParents= */ false);
+  }
+
+  protected InMemoryContentInfo getOrCreateWritableInode(PathFragment path, boolean createParents)
+      throws IOException {
     // open(WR_ONLY) of a dangling link writes through the link.  That means
     // that the usual path lookup operations have to behave differently when
     // resolving a path with the intent to create it: instead of failing with
     // ENOENT they have to return an open file.  This is exactly how UNIX
     // kernels do it, which is what we're trying to emulate.
-    InMemoryContentInfo child = pathWalkErrno(path, OnEnoent.CREATE_FILE).inodeOrThrow(path);
+    OnEnoent behavior = createParents ? OnEnoent.CREATE_FILE_AND_PARENTS : OnEnoent.CREATE_FILE;
+    InodeOrErrno result = pathWalkErrno(path, behavior);
+    if (createParents && result instanceof Errno) {
+      // Name the parent in the error if creating it failed.
+      createDirectoryAndParents(path.getParentDirectory());
+    }
+    InMemoryContentInfo child = result.inodeOrThrow(path);
     if (child.isDirectory()) {
       throw Errno.EISDIR.exception(path);
     }
