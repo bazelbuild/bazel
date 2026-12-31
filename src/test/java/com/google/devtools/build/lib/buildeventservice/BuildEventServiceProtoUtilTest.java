@@ -389,7 +389,8 @@ public class BuildEventServiceProtoUtilTest {
             1,
             BuildEventStreamProtos.BuildEvent.newBuilder()
                 .setProgress(BuildEventStreamProtos.Progress.newBuilder().setStderr("stderr"))
-                .build());
+                .build()
+                .toByteString());
     StreamEvent eventSeq5 = new StreamEvent.StreamFinished(Instant.EPOCH, 5);
 
     assertThat(
