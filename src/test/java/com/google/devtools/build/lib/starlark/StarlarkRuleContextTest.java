@@ -5224,31 +5224,117 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
   }
 
   @Test
-  public void transformFile_cannotBeAccessedOutsideOfAllowlist(
-      @TestParameter({"ctx.actions.transform_version_file", "ctx.actions.transform_info_file"})
-          String apiMethod)
+  public void transformFile_canBeAccessedOutsideOfAllowlist(
+      @TestParameter({"transform_info_file", "transform_version_file"}) String apiMethod)
       throws Exception {
     scratch.file(
         "some_dir/rules.bzl",
-        "def t(d):",
-        " pass",
-        "def _buildinfo_impl(ctx):",
-        String.format(
-            "  output = %s(transform_func = t, template = ctx.file.template, output_file_name ="
-                + " 'buildinfo.h')",
-            apiMethod),
-        "  return DefaultInfo(files = depset([output]))",
-        "buildinfo_rule = rule(",
-        "  implementation = _buildinfo_impl,",
-        "  attrs = {'template': attr.label(allow_single_file=True)},",
-        ")",
-        testingRuleDefinition);
-    scratch.file("some_dir/template.txt", "");
+        """
+        def t(d):
+            return {"{USER}": d.get("BUILD_USER", "")}
+
+        def _buildinfo_impl(ctx):
+            output = ctx.actions.%s(
+                transform_func = t,
+                template = ctx.file.template,
+                output_file_name = "buildinfo.h",
+            )
+            return DefaultInfo(files = depset([output]))
+
+        buildinfo_rule = rule(
+            implementation = _buildinfo_impl,
+            attrs = {"template": attr.label(allow_single_file = True)},
+        )
+        """
+            .formatted(apiMethod));
+    scratch.file("some_dir/template.txt", "#define USER {USER}");
+    scratch.file(
+        "some_dir/BUILD",
+        """
+        load(":rules.bzl", "buildinfo_rule")
+
+        buildinfo_rule(
+            name = "generating_target",
+            template = ":template.txt",
+        )
+        """);
+
+    ConfiguredTarget buildInfo = getConfiguredTarget("//some_dir:generating_target");
+    Artifact buildInfoArtifact = getFilesToBuild(buildInfo).getSingleton();
+    assertThat(buildInfoArtifact.getRootRelativePathString()).isEqualTo("some_dir/buildinfo.h");
+    assertThat(buildInfoArtifact.isConstantMetadata())
+        .isEqualTo(apiMethod.equals("transform_version_file"));
+    assertThat(getGeneratingAction(buildInfoArtifact)).isInstanceOf(BuildInfoFileWriteAction.class);
+  }
+
+  @Test
+  public void transformFile_transformFuncMustBeTopLevel(
+      @TestParameter({"transform_info_file", "transform_version_file"}) String apiMethod)
+      throws Exception {
+    scratch.file(
+        "test/rules.bzl",
+        """
+        def _buildinfo_impl(ctx):
+            def t(d):
+                return {"{NAME}": ctx.label.name}
+            output = ctx.actions.%s(
+                transform_func = t,
+                template = ctx.file.template,
+                output_file_name = "buildinfo.h",
+            )
+            return DefaultInfo(files = depset([output]))
+
+        buildinfo_rule = rule(
+            implementation = _buildinfo_impl,
+            attrs = {"template": attr.label(allow_single_file = True)},
+        )
+        """
+            .formatted(apiMethod));
+    scratch.file("test/template.txt", "");
 
     checkError(
-        "some_dir",
+        "test",
         "generating_target",
-        "file '//some_dir:rules.bzl' cannot use private API",
+        "must be declared by a top-level def statement",
+        "load(':rules.bzl', 'buildinfo_rule')",
+        "buildinfo_rule(",
+        "    name = 'generating_target',",
+        "    template = ':template.txt',",
+        ")");
+  }
+
+  @Test
+  public void transformFile_outputMustBeUnderPackage(
+      @TestParameter({"transform_info_file", "transform_version_file"}) String apiMethod,
+      @TestParameter({"../buildinfo.h", "../../../buildinfo.h", "/buildinfo.h"})
+          String outputFileName)
+      throws Exception {
+    scratch.file(
+        "test/pkg/rules.bzl",
+        """
+        def t(d):
+            return {}
+
+        def _buildinfo_impl(ctx):
+            output = ctx.actions.%s(
+                transform_func = t,
+                template = ctx.file.template,
+                output_file_name = "%s",
+            )
+            return DefaultInfo(files = depset([output]))
+
+        buildinfo_rule = rule(
+            implementation = _buildinfo_impl,
+            attrs = {"template": attr.label(allow_single_file = True)},
+        )
+        """
+            .formatted(apiMethod, outputFileName));
+    scratch.file("test/pkg/template.txt", "");
+
+    checkError(
+        "test/pkg",
+        "generating_target",
+        "is not under package directory 'test/pkg'",
         "load(':rules.bzl', 'buildinfo_rule')",
         "buildinfo_rule(",
         "    name = 'generating_target',",

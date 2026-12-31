@@ -46,7 +46,8 @@ public interface StarlarkActionFactoryApi extends StarlarkValue {
           + " href='https://bazel.build/rules/lib/builtins/ctx#version_file'>ctx.version_file</a>."
           + " The output <code>dict</code> needs to contain the user translated key-value"
           + " pairs. Output <code>dict</code> will serve as a substitutions"
-          + " dictionary for template expansion.";
+          + " dictionary for template expansion. This function must be top-level, i.e. lambdas"
+          + " and nested functions are not allowed.";
   static final String TRANSFORM_INFO_FUNC_DOC =
       "A Starlark callback method which takes <code>dict</code> as an input and  returns"
           + " <code>dict</code> as an output. The input <code>dict</code> is generated"
@@ -54,7 +55,8 @@ public interface StarlarkActionFactoryApi extends StarlarkValue {
           + " href='https://bazel.build/rules/lib/builtins/ctx#info_file'>ctx.info_file</a>,"
           + " the output <code>dict</code> needs to contain the user translated key-value"
           + " pairs. Output <code>dict</code> will serve as a substitutions"
-          + " dictionary for template expansion.";
+          + " dictionary for template expansion. This function must be top-level, i.e. lambdas"
+          + " and nested functions are not allowed.";
   static final String TEMPLATE_DOC =
       "A <code>template</code> file according to which the output <code>dict</code> from"
           + " <code>transform_func</code> will be formatted and written to a file.";
@@ -1175,10 +1177,24 @@ This function must be top-level, i.e. lambdas and nested functions are not allow
 
   @StarlarkMethod(
       name = "transform_version_file",
-      documented = false,
       doc =
-          "Similar to <a href=\"#transform_info_file\">transform_info_file</a>, but transforms <a"
-              + " href='https://bazel.build/rules/lib/builtins/ctx#version_file'>ctx.version_file</a>.",
+          "Creates an action that transforms <a"
+              + " href='https://bazel.build/rules/lib/builtins/ctx#version_file'>ctx.version_file</a>"
+              + " into a file in a format of the rule's choosing, such as a source file or a"
+              + " properties file. The key-value pairs of the volatile workspace status are passed"
+              + " to <code>transform_func</code> as a <code>dict</code>, and the returned"
+              + " <code>dict</code> is used as substitutions to expand <code>template</code> into"
+              + " the output file. The output file is treated just like"
+              + " <code>ctx.version_file</code>, so a change to its contents alone does not rerun"
+              + " actions that depend on it. This applies to all of its contents, including those"
+              + " that come from <code>template</code> rather than from the volatile workspace"
+              + " status. Pass anything that should rerun dependent actions when it changes, such"
+              + " as the output of <a href=\"#transform_info_file\">transform_info_file</a>, to"
+              + " them as a separate input instead. See <a"
+              + " href='https://bazel.build/docs/user-manual#workspace-status'>workspace"
+              + " status</a> for details.<p>To avoid duplicating this action, create it in a rule"
+              + " with a single target that the rules consuming the output depend on, for example"
+              + " through an implicit attribute.",
       parameters = {
         @Param(
             name = "transform_func",
@@ -1209,20 +1225,18 @@ This function must be top-level, i.e. lambdas and nested functions are not allow
 
   @StarlarkMethod(
       name = "transform_info_file",
-      documented = false,
       doc =
-          "Transforms <a"
-              + " href='https://bazel.build/rules/lib/builtins/ctx#info_file'>ctx.info_file</a> to"
-              + " a language-consumable file and writes its contents to <code>output</code>. Keys"
-              + " and values are transformed by calling the <code>transform_func</code> Starlark"
-              + " method, and the output file format is generated according to the"
-              + " <code>template</code>. Use this call to create an action in an auxiliary rule."
-              + " Create a single target for an auxiliary rule which is then used as an implicit"
-              + " dependency for the main rule. Main rule is the one which needs the transformed"
-              + " <code>info_file</code>. The auxiliary rule should also declare"
-              + " <code>output</code> file to which transformed content is written. The"
-              + " <code>output</code> file is then provided to the dependant main rule. This will"
-              + " avoid action conflicts and duplicated file generations.",
+          "Creates an action that transforms <a"
+              + " href='https://bazel.build/rules/lib/builtins/ctx#info_file'>ctx.info_file</a>"
+              + " into a file in a format of the rule's choosing, such as a source file or a"
+              + " properties file. The key-value pairs of the stable workspace status are passed"
+              + " to <code>transform_func</code> as a <code>dict</code>, and the returned"
+              + " <code>dict</code> is used as substitutions to expand <code>template</code> into"
+              + " the output file. See <a"
+              + " href='https://bazel.build/docs/user-manual#workspace-status'>workspace"
+              + " status</a> for details.<p>To avoid duplicating this action, create it in a rule"
+              + " with a single target that the rules consuming the output depend on, for example"
+              + " through an implicit attribute.",
       parameters = {
         @Param(
             name = "transform_func",

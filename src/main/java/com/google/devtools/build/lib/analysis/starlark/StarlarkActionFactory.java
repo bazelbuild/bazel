@@ -468,7 +468,6 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
       String outputFileName,
       StarlarkThread thread)
       throws InterruptedException, EvalException {
-    BuiltinRestriction.failIfCalledOutsideDefaultAllowlist(thread);
     return transformBuildInfoFile(
         transformFuncObject, templateObject, outputFileName, true, thread);
   }
@@ -480,7 +479,6 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
       String outputFileName,
       StarlarkThread thread)
       throws InterruptedException, EvalException {
-    BuiltinRestriction.failIfCalledOutsideDefaultAllowlist(thread);
     return transformBuildInfoFile(
         transformFuncObject, templateObject, outputFileName, false, thread);
   }
@@ -492,16 +490,19 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
       boolean isVolatile,
       StarlarkThread thread)
       throws InterruptedException, EvalException {
+    context.checkMutable(
+        isVolatile ? "actions.transform_version_file" : "actions.transform_info_file");
+    StarlarkFunction translationFunc = (StarlarkFunction) transformFuncObject;
+    validateIsTopLevelStarlarkFunction(translationFunc);
     RuleContext ruleContext = getRuleContext();
     Artifact templateFile = (Artifact) templateObject;
-    PathFragment fragment = ruleContext.getPackageDirectory().getRelative(outputFileName);
+    PathFragment fragment = getOutputPath(ruleContext, outputFileName, Starlark.NONE, "artifact");
     Artifact buildInfoFile =
         isVolatile
             ? ruleContext
                 .getAnalysisEnvironment()
                 .getConstantMetadataArtifact(fragment, newFileRoot())
             : ruleContext.getDerivedArtifact(fragment, newFileRoot());
-    StarlarkFunction translationFunc = (StarlarkFunction) transformFuncObject;
     BuildInfoFileWriteAction action =
         new BuildInfoFileWriteAction(
             ruleContext.getActionOwner(),
