@@ -69,6 +69,18 @@ EOF
   expect_log "//peach:harken"
 }
 
+function test_query_detects_build_edits_with_fsvc_threads() {
+  mkdir -p fruit
+  echo 'filegroup(name = "apple")' > fruit/BUILD
+  bazel query --experimental_fsvc_threads=auto //fruit:all > "$TEST_log"
+  expect_log "^//fruit:apple$"
+
+  echo 'filegroup(name = "pear")' > fruit/BUILD
+  bazel query --experimental_fsvc_threads=1 //fruit:all > "$TEST_log"
+  expect_log "^//fruit:pear$"
+  expect_not_log "^//fruit:apple$"
+}
+
 function test_output_to_file() {
   rm -rf peach
   mkdir -p peach

@@ -20,6 +20,7 @@ import com.google.devtools.build.lib.buildeventstream.BuildEventProtocolOptions;
 import com.google.devtools.build.lib.buildtool.BuildRequest;
 import com.google.devtools.build.lib.buildtool.BuildRequestOptions;
 import com.google.devtools.build.lib.buildtool.BuildTool;
+import com.google.devtools.build.lib.buildtool.FsvcThreadsOption;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.exec.ExecutionOptions;
 import com.google.devtools.build.lib.exec.local.LocalExecutionOptions;
@@ -48,6 +49,7 @@ import java.util.List;
     buildPhase = EXECUTES,
     options = {
       BuildRequestOptions.class,
+      FsvcThreadsOption.class,
       ExecutionOptions.class,
       LocalExecutionOptions.class,
       PackageOptions.class,

@@ -556,23 +556,6 @@ public abstract class BuildRequestOptions extends OptionsBase {
       help = "If this flag is set, the analysis and execution phases of Skyframe are merged.")
   public abstract boolean getMergedSkyframeAnalysisExecutionDoNotUseDirectly();
 
-  /** Converter for filesystem value checker threads. */
-  public static class ThreadConverter extends ResourceConverter.IntegerConverter {
-    public ThreadConverter() {
-      super(/* auto= */ HOST_CPUS_SUPPLIER, /* minValue= */ 1, /* maxValue= */ Integer.MAX_VALUE);
-    }
-  }
-
-  @Option(
-      name = "experimental_fsvc_threads",
-      defaultValue = "200",
-      converter = ThreadConverter.class,
-      documentationCategory = OptionDocumentationCategory.UNDOCUMENTED,
-      metadataTags = OptionMetadataTag.EXPERIMENTAL,
-      effectTags = {OptionEffectTag.EXECUTION},
-      help = "The number of threads that are used by the `FileSystemValueChecker`.")
-  public abstract int getFsvcThreads();
-
   @Option(
       name = "experimental_skyframe_memory_dump",
       defaultValue = "null",
