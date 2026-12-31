@@ -309,6 +309,36 @@ TEST_F(WindowsFileOperationsTest, TestCanDeleteOtherHardLinkOfMappedFile) {
   EXPECT_NE(GetFileAttributesW(path.c_str()), INVALID_FILE_ATTRIBUTES);
 }
 
+TEST_F(WindowsFileOperationsTest, TestCanDeleteOtherHardLinkOfRunningProgram) {
+  wstring tmp(kUncPrefix + GetTestTmpDirW());
+  wstring path = tmp + L"\\program" WLINE L".exe";
+  wstring link = tmp + L"\\link" WLINE L".exe";
+  WCHAR self[MAX_PATH];
+  DWORD len = GetModuleFileNameW(nullptr, self, MAX_PATH);
+  ASSERT_GT(len, 0u);
+  ASSERT_LT(len, static_cast<DWORD>(MAX_PATH));
+  ASSERT_TRUE(CopyFileW(self, path.c_str(), /*bFailIfExists=*/TRUE));
+  ASSERT_TRUE(SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL));
+  ASSERT_TRUE(CreateHardLinkW(link.c_str(), path.c_str(), nullptr));
+  STARTUPINFOW startup = {};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process;
+  // The program is mapped from the start, so it never has to run.
+  ASSERT_TRUE(CreateProcessW(path.c_str(), nullptr, nullptr, nullptr, FALSE,
+                             CREATE_SUSPENDED, nullptr, nullptr, &startup,
+                             &process));
+
+  int other_link = DeletePath(link.c_str(), nullptr);
+  EXPECT_TRUE(TerminateProcess(process.hProcess, 0));
+  EXPECT_EQ(WaitForSingleObject(process.hProcess, INFINITE), WAIT_OBJECT_0);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+
+  EXPECT_EQ(other_link, DeletePathResult::kSuccess);
+  EXPECT_EQ(GetFileAttributesW(link.c_str()), INVALID_FILE_ATTRIBUTES);
+  EXPECT_NE(GetFileAttributesW(path.c_str()), INVALID_FILE_ATTRIBUTES);
+}
+
 TEST_F(WindowsFileOperationsTest, TestCanDeleteExistingDirectory) {
   wstring tmp(kUncPrefix + GetTestTmpDirW());
   wstring path = tmp + L"\\dir" WLINE;
