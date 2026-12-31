@@ -892,11 +892,11 @@ EOF
 }
 
 function test_sandbox_cleanup_without_tracking() {
-  do_test_sandbox_cleanup
+  do_test_sandbox_cleanup --experimental_worker_sandbox_inmemory_tracking=false
 }
 
 function test_sandbox_cleanup_with_tracking() {
-  do_test_sandbox_cleanup --experimental_worker_sandbox_inmemory_tracking=Worker
+  do_test_sandbox_cleanup
 }
 
 run_suite "Worker integration tests"

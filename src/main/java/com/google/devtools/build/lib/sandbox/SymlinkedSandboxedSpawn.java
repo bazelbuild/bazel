@@ -91,12 +91,6 @@ public class SymlinkedSandboxedSpawn extends AbstractContainerizingSandboxedSpaw
     Optional<SandboxContents> sandboxContents =
         SandboxStash.takeStashedSandbox(
             sandboxPath, mnemonic, getEnvironment(), outputs, targetLabel);
-    // Ensure sandboxExecRoot exists. If a stash was claimed, takeStashedSandbox renamed the
-    // stashed execroot to sandboxExecRoot; otherwise, create it lazily on a stash miss.
-    if (!sandboxExecRoot.exists()) {
-      sandboxExecRoot.createDirectoryAndParents();
-    }
-
     if (sandboxContents != null) {
       // Delete anything unnecessary, and update `inputsToCreate`/`dirsToCreate` if something can
       // be left without changes (e.g., a, symlink that already points to the right destination).
@@ -140,7 +134,7 @@ public class SymlinkedSandboxedSpawn extends AbstractContainerizingSandboxedSpaw
   @Override
   public void delete() {
     SandboxStash.stashSandbox(
-        sandboxPath, mnemonic, getEnvironment(), outputs, treeDeleter, targetLabel);
+        sandboxPath, execRoot, mnemonic, getEnvironment(), outputs, treeDeleter, targetLabel);
     super.delete();
   }
 

@@ -14,6 +14,7 @@
 
 package com.google.devtools.build.lib.worker;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.actions.ExecutionRequirements.SUPPORTS_MULTIPLEX_SANDBOXING;
 import static org.junit.Assert.assertThrows;
@@ -39,6 +40,7 @@ import com.google.devtools.common.options.OptionsParsingException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -292,6 +294,53 @@ public class WorkerParserTest {
             fs.getPath("/outputbase"), options, "Foo", /* dynamic= */ false);
     assertThat(fooKey.isMultiplex()).isTrue();
     assertThat(fooKey.isSandboxed()).isFalse();
+  }
+
+  @Test
+  public void createWorkerKey_tracksSandboxInMemoryUnlessDisabled() throws Exception {
+    assertThat(getTrackedMnemonics()).containsExactly("Foo", "Bar");
+    assertThat(getTrackedMnemonics("--noworker_sandboxing")).isEmpty();
+    assertThat(getTrackedMnemonics("--experimental_worker_sandbox_inmemory_tracking=false"))
+        .isEmpty();
+    assertThat(getTrackedMnemonics("--experimental_worker_sandbox_inmemory_tracking=Foo=false"))
+        .containsExactly("Bar");
+  }
+
+  @Test
+  public void createWorkerKey_laterSandboxTrackingValueOverridesEarlierOnes() throws Exception {
+    assertThat(
+            getTrackedMnemonics(
+                "--experimental_worker_sandbox_inmemory_tracking=Foo=true",
+                "--experimental_worker_sandbox_inmemory_tracking=false"))
+        .isEmpty();
+    assertThat(
+            getTrackedMnemonics(
+                "--experimental_worker_sandbox_inmemory_tracking=false",
+                "--experimental_worker_sandbox_inmemory_tracking=Foo=true"))
+        .containsExactly("Foo");
+  }
+
+  @Test
+  public void sandboxTrackingRejectsValuesThatAreNotBooleans() {
+    for (String value : ImmutableList.of("Foo", "off", "Foo=maybe")) {
+      assertThrows(
+          OptionsParsingException.class,
+          () -> getTrackedMnemonics("--experimental_worker_sandbox_inmemory_tracking=" + value));
+    }
+  }
+
+  private ImmutableList<String> getTrackedMnemonics(String... args) throws Exception {
+    OptionsParser parser = OptionsParser.builder().optionsClasses(WorkerOptions.class).build();
+    parser.parse("--worker_sandboxing", "--noworker_multiplex");
+    parser.parse(args);
+    WorkerOptions options = parser.getOptions(WorkerOptions.class);
+    return Stream.of("Foo", "Bar")
+        .filter(
+            mnemonic ->
+                WorkerTestUtils.createWorkerKeyWithRequirements(
+                        fs.getPath("/outputbase"), options, mnemonic, /* dynamic= */ false)
+                    .useInMemoryTracking())
+        .collect(toImmutableList());
   }
 
   @Test

@@ -174,11 +174,8 @@ public class WorkerParser {
       sandboxed = perMnemonic != null ? perMnemonic : workerSandboxingMap.getOrDefault("", false);
       multiplex = false;
     }
-    boolean useInMemoryTracking = false;
-    if (sandboxed) {
-      List<String> mnemonics = options.getWorkerSandboxInMemoryTracking();
-      useInMemoryTracking = mnemonics != null && mnemonics.contains(workerKeyMnemonic);
-    }
+    boolean useInMemoryTracking =
+        sandboxed && options.tracksWorkerSandboxInMemory(workerKeyMnemonic);
     return new WorkerKey(
         workerArgs,
         env,

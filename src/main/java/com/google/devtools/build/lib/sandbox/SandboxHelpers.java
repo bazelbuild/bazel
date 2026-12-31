@@ -24,6 +24,8 @@ import static com.google.devtools.build.lib.vfs.PathFragment.HIERARCHICAL_COMPAR
 import static java.util.Objects.requireNonNull;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Ascii;
+import com.google.common.base.CharMatcher;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -45,6 +47,7 @@ import com.google.devtools.build.lib.exec.TreeDeleter;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Sandbox;
 import com.google.devtools.build.lib.server.FailureDetails.Sandbox.Code;
+import com.google.devtools.build.lib.util.OS;
 import com.google.devtools.build.lib.vfs.Dirent;
 import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileStatus;
@@ -72,6 +75,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
 
@@ -297,11 +301,21 @@ public final class SandboxHelpers {
       @Nullable Path execRoot,
       @Nullable SandboxContents sandboxContents)
       throws IOException, InterruptedException {
+    // This has to happen before accessing anything in these directories, see restorePermissions.
+    // An action may even have replaced workDir itself, in which case it's deleted below.
+    int dirPermissions = getSandboxDirPermissions(root);
+    restorePermissions(root, root.stat(), dirPermissions);
+    FileStatus workDirStat = workDir.statIfFound(Symlinks.NOFOLLOW);
+    boolean workDirIsDirectory = workDirStat != null && workDirStat.isDirectory();
+    if (workDirIsDirectory) {
+      restorePermissions(workDir, workDirStat, dirPermissions);
+    }
+
     Path inaccessibleHelperDir = workDir.getRelative(INACCESSIBLE_HELPER_DIR);
     // Setting the permissions is necessary when we are using an asynchronous tree deleter in order
     // to move the directory first. This is not necessary for a synchronous tree deleter because the
     // permissions are only needed in the parent directory in that case.
-    if (inaccessibleHelperDir.exists()) {
+    if (workDirIsDirectory && inaccessibleHelperDir.isDirectory(Symlinks.NOFOLLOW)) {
       inaccessibleHelperDir.setExecutable(true);
       inaccessibleHelperDir.setWritable(true);
       inaccessibleHelperDir.setReadable(true);
@@ -322,7 +336,14 @@ public final class SandboxHelpers {
     }
     if (sandboxContents == null) {
       cleanRecursively(
-          root, inputs, inputsToCreate, dirsToCreate, workDir, prefixDirs, treeDeleter);
+          root,
+          inputs,
+          inputsToCreate,
+          dirsToCreate,
+          workDir,
+          prefixDirs,
+          treeDeleter,
+          dirPermissions);
     } else {
       cleanRecursivelyWithInMemoryContents(
           root,
@@ -371,7 +392,8 @@ public final class SandboxHelpers {
               : expectedTarget != null
                   && (stashedTarget.isAbsolute()
                       ? stashedTarget.equals(expectedTarget.asFragment())
-                      : isRelativeTo(expectedTarget, execRoot, stashedTarget));
+                      : isRelativeTo(
+                          expectedTarget.asFragment(), execRoot.asFragment(), stashedTarget));
       if (shouldKeep) {
         Preconditions.checkState(inputsToCreate.remove(pathRelativeToWorkDir));
       } else {
@@ -424,13 +446,14 @@ public final class SandboxHelpers {
   }
 
   /** Returns whether {@code path} is {@code root.getRelative(relativePath)}. */
-  private static boolean isRelativeTo(Path path, Path root, PathFragment relativePath) {
+  private static boolean isRelativeTo(
+      PathFragment path, PathFragment root, PathFragment relativePath) {
     // This runs for every input, so it avoids allocating the joined path.
     String pathString = path.getPathString();
     return pathString.length()
             == root.getPathString().length() + 1 + relativePath.getPathString().length()
         && path.startsWith(root)
-        && path.asFragment().endsWith(relativePath);
+        && path.endsWith(relativePath);
   }
 
   /**
@@ -444,8 +467,10 @@ public final class SandboxHelpers {
       Set<PathFragment> dirsToCreate,
       Path workDir,
       Set<PathFragment> prefixDirs,
-      @Nullable TreeDeleter treeDeleter)
+      @Nullable TreeDeleter treeDeleter,
+      int dirPermissions)
       throws IOException, InterruptedException {
+    restorePermissions(root, root.stat(), dirPermissions);
     for (Dirent dirent : root.readdir(Symlinks.NOFOLLOW)) {
       if (Thread.interrupted()) {
         throw new InterruptedException();
@@ -476,7 +501,14 @@ public final class SandboxHelpers {
         if (dirsToCreate.contains(pathRelativeToWorkDir)
             || prefixDirs.contains(pathRelativeToWorkDir)) {
           cleanRecursively(
-              absPath, inputs, inputsToCreate, dirsToCreate, workDir, prefixDirs, treeDeleter);
+              absPath,
+              inputs,
+              inputsToCreate,
+              dirsToCreate,
+              workDir,
+              prefixDirs,
+              treeDeleter,
+              dirPermissions);
           dirsToCreate.remove(pathRelativeToWorkDir);
         } else {
           if (treeDeleter == null) {
@@ -486,9 +518,31 @@ public final class SandboxHelpers {
             treeDeleter.deleteTree(absPath);
           }
         }
-      } else if (!inputsToCreate.contains(pathRelativeToWorkDir)) {
+      } else if (!inputsToCreate.contains(pathRelativeToWorkDir)
+          || inputs.getFiles().containsKey(pathRelativeToWorkDir)) {
+        // An empty input is always created again: the previous action may have replaced it with a
+        // link, and truncating it in place would then empty the link's target.
         absPath.delete();
       }
+    }
+  }
+
+  /**
+   * Returns the permissions that Bazel creates sandbox directories with. They are taken from the
+   * parent directory of {@code root}, as an action may have changed those of {@code root}.
+   */
+  private static int getSandboxDirPermissions(Path root) throws IOException {
+    return root.getParentDirectory().stat().getPermissions();
+  }
+
+  /**
+   * Undoes any change an action made to the permissions of a sandbox directory. This has to happen
+   * before accessing its entries, which the changed permissions may not allow.
+   */
+  private static void restorePermissions(Path dir, FileStatus stat, int dirPermissions)
+      throws IOException {
+    if (stat.getPermissions() != dirPermissions) {
+      dir.chmod(dirPermissions);
     }
   }
 
@@ -821,10 +875,15 @@ public final class SandboxHelpers {
    * <p>The map keys are individual path segments.
    */
   public static final class SandboxContents {
+    private static final long UNKNOWN_CHANGE_TIME = -1;
+
     private final Map<String, PathFragment> fileMap = CompactHashMap.create();
     // Created on first use since most directories don't contain input symlinks.
     @Nullable private Map<String, PathFragment> symlinkMap;
     private final Map<String, SandboxContents> dirMap = CompactHashMap.create();
+
+    // The directory's last known change time. Null for sandboxes that only use a timestamp.
+    @Nullable private Long changeTime;
 
     /**
      * Maps names of known symlinks to input files to their target paths, relative to the exec root
@@ -842,6 +901,28 @@ public final class SandboxHelpers {
     /** Maps names of known subdirectories to their contents. */
     public Map<String, SandboxContents> dirMap() {
       return dirMap;
+    }
+
+    /**
+     * Copies the change times from {@code previous}, the last contents of the same sandbox, or
+     * forgets them if it is null.
+     */
+    public void takeChangeTimes(@Nullable SandboxContents previous) {
+      changeTime = previous != null ? previous.changeTime : UNKNOWN_CHANGE_TIME;
+      for (var entry : dirMap.entrySet()) {
+        entry
+            .getValue()
+            .takeChangeTimes(previous != null ? previous.dirMap.get(entry.getKey()) : null);
+      }
+    }
+
+    private boolean isUnchanged(long newChangeTime, long timestamp) {
+      return changeTime == null ? newChangeTime < timestamp : newChangeTime == changeTime;
+    }
+
+    private void recordChangeTime(long newChangeTime, long timestamp) {
+      // With a coarse clock, a change after the timestamp could get the same change time.
+      changeTime = newChangeTime < timestamp ? newChangeTime : UNKNOWN_CHANGE_TIME;
     }
   }
 
@@ -863,7 +944,7 @@ public final class SandboxHelpers {
       PathFragment stashedTarget;
       if (target == null) {
         stashedTarget = null;
-      } else if (isRelativeTo(target, execRoot, entry.getKey())) {
+      } else if (isRelativeTo(target.asFragment(), execRoot.asFragment(), entry.getKey())) {
         // The input's path is usually its exec path, which its artifact retains anyway.
         stashedTarget = entry.getKey();
       } else if (target.startsWith(execRoot)) {
@@ -904,78 +985,283 @@ public final class SandboxHelpers {
   }
 
   /**
-   * Returns a timestamp for {@link #updateContentMap}. Every modification below {@code root} after
-   * this call results in a change time at or after the timestamp.
+   * Returns a timestamp for {@link #updateContentMap}. Every modification on the file system of
+   * {@code dir} after this call results in a change time at or after the timestamp.
+   *
+   * <p>This touches {@code dir}, which should thus be a directory above the root of the contents: a
+   * new change time of the root then tells that the action has modified it.
    */
-  public static long takeContentMapTimestamp(Path root) throws IOException {
+  public static long takeContentMapTimestamp(Path dir) throws IOException {
     // The file system may stamp files from a clock that is coarser than or lags behind the system
     // clock, so the timestamp is read back from the file system itself.
-    root.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
-    // Files modified in the same tick of a coarse clock as the root share its change time and are
-    // thus considered modified. Linux file systems with multigrain timestamps give a change made
-    // after reading the previous change time within the same tick a fine-grained timestamp, which
-    // is later than all timestamps handed out before and no later than any handed out after it.
-    // Touching the root again after reading its change time thus avoids these false positives.
-    var unused = root.stat();
-    root.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
-    return root.stat().getLastChangeTimeNanos();
+    dir.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
+    // Files modified in the same tick of a coarse clock as the directory share its change time and
+    // are thus considered modified. Linux file systems with multigrain timestamps give a change
+    // made after reading the previous change time within the same tick a fine-grained timestamp,
+    // which is later than all timestamps handed out before and no later than any handed out after
+    // it. Touching the directory again after reading its change time thus avoids these false
+    // positives.
+    var unused = dir.stat();
+    dir.setLastModifiedTimeNanos(Path.NOW_SENTINEL_TIME);
+    return dir.stat().getLastChangeTimeNanos();
   }
 
   /**
-   * Updates a {@link SandboxContents} previously created by {@link #createContentMap} to reflect
-   * any filesystem modifications that occurred after the given timestamp, which must have been
-   * returned by {@link #takeContentMapTimestamp}.
-   *
-   * <p>This is necessary because an action may delete some of its inputs or create additional
-   * declared outputs. We assume that a ctime check on directories is sufficient to detect such
-   * modifications and avoid a full filesystem traversal.
+   * Makes {@link #updateContentMap} compare directories with their current change times. Must be
+   * called before any other process can access {@code dir}.
    */
-  public static void updateContentMap(Path root, long timestamp, SandboxContents stashContents)
+  public static void recordChangeTimes(Path dir, SandboxContents contents, long timestamp)
       throws IOException, InterruptedException {
-    if (root.stat().getLastChangeTimeNanos() >= timestamp) {
-      Set<String> dirsToKeep = new HashSet<>();
-      Set<String> filesAndSymlinksToKeep = new HashSet<>();
-      for (Dirent dirent : root.readdir(Symlinks.NOFOLLOW)) {
-        if (Thread.interrupted()) {
-          throw new InterruptedException();
+    if (Thread.interrupted()) {
+      throw new InterruptedException();
+    }
+    contents.recordChangeTime(dir.stat().getLastChangeTimeNanos(), timestamp);
+    for (var entry : contents.dirMap().entrySet()) {
+      recordChangeTimes(dir.getChild(entry.getKey()), entry.getValue(), timestamp);
+    }
+  }
+
+  /**
+   * Updates a {@link SandboxContents} previously created by {@link #createContentMap} for {@code
+   * execRoot} to reflect any filesystem modifications that occurred after the given timestamp,
+   * which must have been returned by {@link #takeContentMapTimestamp}.
+   *
+   * <p>This is necessary because an action may modify, delete or replace some of its inputs or
+   * create additional declared outputs. Changed files are deleted and dropped from the contents, so
+   * that they are created again if needed.
+   *
+   * <p>To avoid a full filesystem traversal, this relies on change times, which an action can't set
+   * back: a directory with an old change time still has the same entries and permissions. Its
+   * symlinks can't have changed, as they can only be replaced, but regular files can be written in
+   * place and are checked individually.
+   */
+  public static void updateContentMap(
+      Path root, Path execRoot, long timestamp, SandboxContents stashContents)
+      throws IOException, InterruptedException {
+    updateContentMap(
+        root,
+        /* workDir= */ root,
+        execRoot,
+        timestamp,
+        stashContents,
+        /* isNeededDir= */ path -> true);
+  }
+
+  /**
+   * Skips directories that aren't needed, and leaves everything outside of {@code workDir} alone
+   * like {@link #cleanExisting}. After {@link #recordChangeTimes}, {@code timestamp} must be taken
+   * just before this call.
+   */
+  public static void updateContentMap(
+      Path root,
+      Path workDir,
+      Path execRoot,
+      long timestamp,
+      SandboxContents stashContents,
+      Predicate<Path> isNeededDir)
+      throws IOException, InterruptedException {
+    updateDirectory(
+        root,
+        workDir,
+        execRoot,
+        timestamp,
+        stashContents,
+        isNeededDir,
+        getSandboxDirPermissions(root),
+        /* parentChanged= */ false,
+        /* parentMoved= */ false);
+  }
+
+  /**
+   * Implements {@link #updateContentMap} for {@code dir} and everything below it.
+   *
+   * @param dirPermissions the permissions that Bazel creates sandbox directories with
+   * @param parentChanged whether the entries of the parent directory may have changed
+   * @param parentMoved whether the parent directory or one above it may have been moved
+   */
+  private static void updateDirectory(
+      Path dir,
+      Path workDir,
+      Path execRoot,
+      long timestamp,
+      SandboxContents contents,
+      Predicate<Path> isNeededDir,
+      int dirPermissions,
+      boolean parentChanged,
+      boolean parentMoved)
+      throws IOException, InterruptedException {
+    FileStatus stat = dir.stat();
+    long changeTime = stat.getLastChangeTimeNanos();
+    boolean changed = !contents.isUnchanged(changeTime, timestamp);
+    // Moving a directory doesn't update the change times of anything below it. If two
+    // subdirectories can be one on disk, the contents of each have only a part of its entries.
+    boolean moved =
+        parentMoved
+            || (parentChanged && changed)
+            || (dir.getFileSystem().mayBeCaseOrNormalizationInsensitive()
+                && canBeTheSame(contents.dirMap().keySet()));
+    restorePermissions(dir, stat, dirPermissions);
+    if (changed || moved) {
+      readChangedDirectory(
+          dir, workDir, execRoot, timestamp, contents, isNeededDir, dirPermissions, changed, moved);
+    } else {
+      deleteFilesModifiedInPlace(dir, contents.fileMap(), contents, timestamp, dirPermissions);
+      deleteFilesModifiedInPlace(dir, contents.symlinkMap(), contents, timestamp, dirPermissions);
+      for (var entry : contents.dirMap().entrySet()) {
+        Path subdir = dir.getChild(entry.getKey());
+        if (isNeededDir.test(subdir)) {
+          updateDirectory(
+              subdir,
+              workDir,
+              execRoot,
+              timestamp,
+              entry.getValue(),
+              isNeededDir,
+              dirPermissions,
+              /* parentChanged= */ false,
+              /* parentMoved= */ false);
         }
-        Path absPath = root.getChild(dirent.getName());
-        if (dirent.getType().equals(SYMLINK)) {
-          if (stashContents.fileMap().get(dirent.getName()) != null
-              || stashContents.symlinkMap().containsKey(dirent.getName())) {
-            filesAndSymlinksToKeep.add(dirent.getName());
-          } else {
-            absPath.delete();
-          }
-        } else if (dirent.getType().equals(DIRECTORY)) {
-          if (stashContents.dirMap().containsKey(dirent.getName())) {
-            dirsToKeep.add(dirent.getName());
-            updateContentMap(absPath, timestamp, stashContents.dirMap().get(dirent.getName()));
-          } else {
-            absPath.deleteTree();
-            stashContents.dirMap().remove(dirent.getName());
-          }
-        } else if (dirent.getType().equals(FILE)) {
-          if (stashContents.fileMap().containsKey(dirent.getName())
-              && stashContents.fileMap().get(dirent.getName()) == null
-              && absPath.stat().getLastChangeTimeNanos() < timestamp) {
-            filesAndSymlinksToKeep.add(dirent.getName());
-          } else {
-            absPath.delete();
-          }
+      }
+    }
+    if (contents.changeTime != null) {
+      contents.recordChangeTime(changeTime, timestamp);
+    }
+  }
+
+  /** Returns whether two names may differ only in case or, if not ASCII, in normalization. */
+  private static boolean canBeTheSame(Set<String> names) {
+    if (names.size() < 2) {
+      return false;
+    }
+    Set<String> lowerCaseNames = new HashSet<>();
+    for (String name : names) {
+      if (!CharMatcher.ascii().matchesAllOf(name) || !lowerCaseNames.add(Ascii.toLowerCase(name))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static void readChangedDirectory(
+      Path dir,
+      Path workDir,
+      Path execRoot,
+      long timestamp,
+      SandboxContents contents,
+      Predicate<Path> isNeededDir,
+      int dirPermissions,
+      boolean changed,
+      boolean moved)
+      throws IOException, InterruptedException {
+    Set<String> dirsToKeep = new HashSet<>();
+    Set<String> filesAndSymlinksToKeep = new HashSet<>();
+    for (Dirent dirent : dir.readdir(Symlinks.NOFOLLOW)) {
+      if (Thread.interrupted()) {
+        throw new InterruptedException();
+      }
+      Path absPath = dir.getChild(dirent.getName());
+      if (!absPath.startsWith(workDir)) {
+        // Nothing outside of workDir can be an input, so leave it alone.
+        continue;
+      }
+      if (dirent.getType().equals(SYMLINK)) {
+        if (hasKnownTarget(absPath, execRoot, contents)) {
+          filesAndSymlinksToKeep.add(dirent.getName());
         } else {
           absPath.delete();
         }
-      }
-      stashContents.dirMap().keySet().retainAll(dirsToKeep);
-      stashContents.fileMap().keySet().retainAll(filesAndSymlinksToKeep);
-      stashContents.symlinkMap().keySet().retainAll(filesAndSymlinksToKeep);
-    } else {
-      for (var entry : stashContents.dirMap().entrySet()) {
-        Path absPath = root.getChild(entry.getKey());
-        updateContentMap(absPath, timestamp, entry.getValue());
+      } else if (dirent.getType().equals(DIRECTORY)) {
+        SandboxContents subdirContents = contents.dirMap().get(dirent.getName());
+        if (subdirContents != null) {
+          dirsToKeep.add(dirent.getName());
+          if (isNeededDir.test(absPath)) {
+            updateDirectory(
+                absPath,
+                workDir,
+                execRoot,
+                timestamp,
+                subdirContents,
+                isNeededDir,
+                dirPermissions,
+                changed,
+                moved);
+          }
+        } else {
+          absPath.deleteTree();
+        }
+      } else if (dirent.getType().equals(FILE)) {
+        if (contents.fileMap().containsKey(dirent.getName())
+            && contents.fileMap().get(dirent.getName()) == null
+            && isUnmodifiedEmptyFile(absPath, contents, timestamp, dirPermissions)) {
+          filesAndSymlinksToKeep.add(dirent.getName());
+        } else {
+          absPath.delete();
+        }
+      } else {
+        absPath.delete();
       }
     }
+    contents.dirMap().keySet().retainAll(dirsToKeep);
+    if (filesAndSymlinksToKeep.size()
+        != contents.fileMap().size() + contents.symlinkMap().size()) {
+      contents.fileMap().keySet().retainAll(filesAndSymlinksToKeep);
+      contents.symlinkMap().keySet().retainAll(filesAndSymlinksToKeep);
+    }
+  }
+
+  private static boolean isUnmodifiedEmptyFile(
+      Path file, SandboxContents contents, long timestamp, int dirPermissions) throws IOException {
+    FileStatus stat = file.stat(Symlinks.NOFOLLOW);
+    // Where symlinks are copies, an unmodified file in a moved directory can be another input.
+    return !isModified(stat, contents, timestamp, dirPermissions) && stat.getSize() == 0;
+  }
+
+  private static boolean isModified(
+      FileStatus stat, SandboxContents contents, long timestamp, int dirPermissions)
+      throws IOException {
+    if (contents.changeTime == null) {
+      return stat.getLastChangeTimeNanos() >= timestamp;
+    }
+    // Bazel creates files with the permissions of directories, except for the executable bits. On
+    // Windows, every file is executable.
+    int permissions = stat.getPermissions() & (OS.getCurrent() == OS.WINDOWS ? 0666 : 0777);
+    return stat.getSize() != 0 || permissions != (dirPermissions & 0666);
+  }
+
+  /** Deletes the regular files among {@code entries} that were modified, and drops them. */
+  private static void deleteFilesModifiedInPlace(
+      Path dir,
+      Map<String, PathFragment> entries,
+      SandboxContents contents,
+      long timestamp,
+      int dirPermissions)
+      throws IOException {
+    boolean symlinksAreCopies =
+        !dir.getFileSystem().supportsSymbolicLinksNatively(dir.asFragment());
+    for (var it = entries.entrySet().iterator(); it.hasNext(); ) {
+      var entry = it.next();
+      if (entry.getValue() != null && !symlinksAreCopies) {
+        continue;
+      }
+      Path file = dir.getChild(entry.getKey());
+      if (isModified(file.stat(Symlinks.NOFOLLOW), contents, timestamp, dirPermissions)) {
+        file.delete();
+        it.remove();
+      }
+    }
+  }
+
+  /** Returns whether {@code symlink} still has the target recorded in {@code parentContents}. */
+  private static boolean hasKnownTarget(Path symlink, Path execRoot, SandboxContents parentContents)
+      throws IOException {
+    PathFragment target = parentContents.fileMap().get(symlink.getBaseName());
+    if (target != null && !target.isAbsolute()) {
+      return isRelativeTo(symlink.readSymbolicLink(), execRoot.asFragment(), target);
+    }
+    if (target == null) {
+      target = parentContents.symlinkMap().get(symlink.getBaseName());
+    }
+    return target != null && target.equals(symlink.readSymbolicLink());
   }
 
   @VisibleForTesting
