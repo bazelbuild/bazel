@@ -89,11 +89,19 @@ public interface WalkableGraph {
   Iterable<SkyKey> getDirectDeps(SkyKey key) throws InterruptedException;
 
   /**
-   * Returns a map giving the reverse dependencies of the nodes with the given keys. A node for each
-   * given key must be done in the graph if it exists.
+   * Maps each requested done key to its reverse dependencies, including keys whose evaluation
+   * completed with an error. Omits missing and unfinished keys.
    */
   Map<SkyKey, Iterable<SkyKey>> getReverseDeps(Iterable<? extends SkyKey> keys)
       throws InterruptedException;
+
+  /**
+   * Returns the reverse dependencies of {@code key}, including when its evaluation completed with
+   * an error. Returns an empty iterable for a missing or unfinished entry.
+   */
+  default Iterable<SkyKey> getReverseDepsOrEmpty(SkyKey key) throws InterruptedException {
+    return getReverseDeps(ImmutableSet.of(key)).getOrDefault(key, ImmutableSet.of());
+  }
 
   /**
    * Returns a map giving the reverse dependencies of the nodes with the given keys as well as the

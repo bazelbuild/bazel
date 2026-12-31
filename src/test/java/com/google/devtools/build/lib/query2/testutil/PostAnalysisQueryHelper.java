@@ -225,7 +225,8 @@ public abstract class PostAnalysisQueryHelper<T> extends AbstractQueryHelper<T> 
 
     return getPostAnalysisQueryEnvironment(
         walkableGraph,
-        new TopLevelConfigurations(analysisResult.getTopLevelTargetsWithConfigs()),
+        new TopLevelConfigurations(
+            analysisResult.getRequestedKeys(), analysisResult.getTopLevelTargetsWithConfigs()),
         transitiveConfigurations,
         analysisResult.getAspectsMap());
   }

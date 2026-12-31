@@ -157,6 +157,12 @@ public class DelegatingWalkableGraph implements WalkableGraph {
     return result;
   }
 
+  @Override
+  public Iterable<SkyKey> getReverseDepsOrEmpty(SkyKey key) throws InterruptedException {
+    NodeEntry entry = graph.get(null, Reason.WALKABLE_GRAPH_RDEPS, key);
+    return entry != null && entry.isDone() ? entry.getReverseDepsForDoneEntry() : ImmutableSet.of();
+  }
+
   protected Map<SkyKey, ? extends NodeEntry> getBatch(
       @Nullable SkyKey requestor, Reason reason, Iterable<? extends SkyKey> keys)
       throws InterruptedException {

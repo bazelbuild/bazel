@@ -295,6 +295,154 @@ public class AqueryBuildToolTest extends BuildIntegrationTestCase {
     assertThat(genruleAction.getProgressMessage()).contains("Executing genrule //x:x");
   }
 
+  private void setUpSplitAspectQuery() throws Exception {
+    write(
+        "pkg/defs.bzl",
+        """
+        Mode = provider(fields = ["value"])
+        def _mode(ctx):
+            return [Mode(value = ctx.build_setting_value)]
+        mode = rule(implementation = _mode, build_setting = config.string())
+
+        def _stamp(target, ctx):
+            out = ctx.actions.declare_file(target.label.name + ".stamp")
+            ctx.actions.write(out, ctx.attr._mode[Mode].value)
+            return []
+        stamp = aspect(implementation = _stamp, attrs = {
+            "_tool": attr.label(default = "//pkg:leaf", cfg = "exec"),
+            "_mode": attr.label(default = "//pkg:mode"),
+        })
+
+        def _tool(ctx):
+            pass
+        tool = rule(implementation = _tool, attrs = {"dep": attr.label(cfg = "exec")})
+
+        def _split(settings, attr):
+            return [{"//pkg:mode": mode} for mode in attr.modes]
+        split = transition(implementation = _split, inputs = [], outputs = ["//pkg:mode"])
+        def _client(ctx):
+            if ctx.attr.broken:
+                fail("broken")
+        client = rule(implementation = _client, attrs = {
+            "broken": attr.bool(),
+            "modes": attr.string_list(),
+            "dep": attr.label(cfg = split, aspects = [stamp]),
+        })
+        """);
+    write(
+        "pkg/BUILD",
+        """
+        load(":defs.bzl", "client", "mode", "tool")
+        mode(name = "mode", build_setting_default = "")
+        filegroup(name = "leaf")
+        filegroup(name = "plain", srcs = [":leaf"])
+        client(name = "default_mode", dep = ":leaf", modes = [""])
+        client(name = "both", dep = ":leaf", modes = ["a", "b"])
+        client(name = "one", dep = ":leaf", modes = ["a"])
+        tool(name = "exec", dep = ":leaf")
+        filegroup(name = "universe", srcs = [":both", ":exec"])
+        client(name = "broken", dep = ":leaf", modes = ["a"], broken = True)
+        filegroup(name = "cycle", srcs = [":cycle_dep", ":one"])
+        filegroup(name = "cycle_dep", srcs = [":cycle"])
+        """);
+
+    addAspectQueryOptions();
+  }
+
+  private void addAspectQueryOptions() throws Exception {
+    addOptions(
+        "--include_config_fragments_provider=transitive_starlark_only",
+        "--trim_configured_targets",
+        "--include_file_write_contents",
+        "--output=proto");
+  }
+
+  @Test
+  public void testAspectActionsOnSharedBaseTarget() throws Exception {
+    setUpSplitAspectQuery();
+    assertThat(queryFileWriteContents("//pkg:both")).containsExactly("a", "b");
+    // The previous query's aspect is still in Skyframe. Only the "a" application is in scope.
+    assertThat(queryFileWriteContents("//pkg:one")).containsExactly("a");
+  }
+
+  @Test
+  public void testPreviousAnalysisDoesNotApplyAspectsToCurrentTargets() throws Exception {
+    setUpSplitAspectQuery();
+    addOptions("--notrim_configured_targets");
+    assertThat(queryFileWriteContents("//pkg:default_mode")).containsExactly("");
+    assertThat(queryFileWriteContents("//pkg:plain")).isEmpty();
+  }
+
+  @Test
+  public void testKeepGoingIncludesAspectBelowFailedRoot() throws Exception {
+    setUpSplitAspectQuery();
+    addOptions("--keep_going");
+    var stdout = captureReporterStdout();
+    assertThrows(
+        BuildFailedException.class,
+        () -> runtimeWrapper.runAqueryExprCommand("//pkg:leaf", "//pkg:broken"));
+    assertThat(fileWriteContents(stdout)).containsExactly("a");
+  }
+
+  @Test
+  public void testAspectToolIsNotItsBase() throws Exception {
+    setUpSplitAspectQuery();
+
+    var stdout = captureReporterStdout();
+    runtimeWrapper.runAqueryExprCommand("deps(//pkg:exec)", "//pkg:universe");
+
+    assertThat(fileWriteContents(stdout)).isEmpty();
+  }
+
+  @Test
+  public void testTopLevelAspectIsReportedOnlyWhileRequested() throws Exception {
+    setUpSplitAspectQuery();
+    addOptions("--aspects=//pkg:defs.bzl%stamp");
+    assertThat(queryFileWriteContents("//pkg:leaf")).containsExactly("");
+
+    setupOptions();
+    addAspectQueryOptions();
+    assertThat(queryFileWriteContents("//pkg:leaf")).isEmpty();
+  }
+
+  @Test
+  public void testAspectRequestedOutsideExpressionButInsideUniverse() throws Exception {
+    setUpSplitAspectQuery();
+    assertThat(queryFileWriteContents("//pkg:both")).containsExactly("a", "b");
+
+    var stdout = captureReporterStdout();
+    runtimeWrapper.runAqueryExprCommand("//pkg:leaf", "//pkg:one");
+
+    assertThat(fileWriteContents(stdout)).containsExactly("a");
+  }
+
+  @Test
+  public void testKeepGoingIncludesAspectBelowCycle() throws Exception {
+    setUpSplitAspectQuery();
+    addOptions("--keep_going");
+    assertThat(queryFileWriteContents("//pkg:one")).containsExactly("a");
+
+    var stdout = captureReporterStdout();
+    assertThrows(
+        BuildFailedException.class,
+        () -> runtimeWrapper.runAqueryExprCommand("//pkg:leaf", "//pkg:cycle"));
+
+    assertThat(fileWriteContents(stdout)).containsExactly("a");
+  }
+
+  private ImmutableList<String> queryFileWriteContents(String root) throws Exception {
+    ByteArrayOutputStream stdout = captureReporterStdout();
+    runtimeWrapper.runAqueryExprCommand("deps(" + root + ")", root);
+    return fileWriteContents(stdout);
+  }
+
+  private static ImmutableList<String> fileWriteContents(ByteArrayOutputStream stdout)
+      throws IOException {
+    var graph =
+        ActionGraphContainer.parseFrom(stdout.toByteArray(), ExtensionRegistry.getEmptyRegistry());
+    return graph.getActionsList().stream().map(Action::getFileContents).collect(toImmutableList());
+  }
+
   private void setupBrokenPackage() throws Exception {
     write(
         "pkg/BUILD",

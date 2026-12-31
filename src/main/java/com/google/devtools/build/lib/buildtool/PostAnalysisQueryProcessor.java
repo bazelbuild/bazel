@@ -109,7 +109,8 @@ public abstract class PostAnalysisQueryProcessor<T> implements BuildTool.Analysi
           request,
           env,
           runtime,
-          new TopLevelConfigurations(analysisResult.getTopLevelTargetsWithConfigs()),
+          new TopLevelConfigurations(
+              analysisResult.getRequestedKeys(), analysisResult.getTopLevelTargetsWithConfigs()),
           analysisResult.getAspectsMap(),
           env.getSkyframeExecutor().getTransitiveConfigurationKeys(),
           queryRuntimeHelper,

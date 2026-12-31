@@ -13,9 +13,7 @@
 // limitations under the License.
 package com.google.devtools.build.lib.query2.aquery;
 
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.actions.ActionLookupKey;
 import com.google.devtools.build.lib.analysis.AspectValue;
 import com.google.devtools.build.lib.analysis.ConfiguredTargetValue;
@@ -23,7 +21,6 @@ import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.packages.TargetUtils;
-import com.google.devtools.build.lib.query2.engine.KeyExtractor;
 import com.google.devtools.build.lib.query2.engine.QueryEnvironment.TargetAccessor;
 import com.google.devtools.build.lib.query2.engine.QueryEnvironment.TargetLookup;
 import com.google.devtools.build.lib.query2.engine.QueryEnvironment.TargetNotFoundException;
@@ -33,13 +30,14 @@ import com.google.devtools.build.lib.query2.engine.QueryVisibility;
 import com.google.devtools.build.lib.server.FailureDetails.ActionQuery;
 import com.google.devtools.build.lib.server.FailureDetails.ConfigurableQuery;
 import com.google.devtools.build.lib.skyframe.AspectKeyCreator.AspectKey;
-import com.google.devtools.build.lib.skyframe.SkyFunctions;
-import com.google.devtools.build.skyframe.SkyFunctionName;
-import com.google.devtools.build.skyframe.SkyKey;
+import com.google.devtools.build.lib.skyframe.ConfiguredTargetKey;
+import com.google.devtools.build.lib.supplier.MemoizingInterruptibleSupplier;
 import com.google.devtools.build.skyframe.WalkableGraph;
+import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import javax.annotation.Nullable;
 
 /**
  * A {@link TargetAccessor} for {@link ConfiguredTargetValue} objects.
@@ -48,17 +46,17 @@ import java.util.Set;
  */
 public class ConfiguredTargetValueAccessor implements TargetAccessor<ConfiguredTargetValue> {
 
-  private final WalkableGraph walkableGraph;
+  private final WalkableGraph graph;
   private final TargetLookup targetLookup;
-  private final KeyExtractor<ConfiguredTargetValue, ActionLookupKey> configuredTargetKeyExtractor;
+  private final MemoizingInterruptibleSupplier<AspectScope> scope;
 
-  public ConfiguredTargetValueAccessor(
-      WalkableGraph walkableGraph,
+  ConfiguredTargetValueAccessor(
+      WalkableGraph graph,
       TargetLookup targetLookup,
-      KeyExtractor<ConfiguredTargetValue, ActionLookupKey> configuredTargetKeyExtractor) {
-    this.walkableGraph = walkableGraph;
+      Iterable<? extends ActionLookupKey> requestedKeys) {
+    this.graph = graph;
     this.targetLookup = targetLookup;
-    this.configuredTargetKeyExtractor = configuredTargetKeyExtractor;
+    this.scope = MemoizingInterruptibleSupplier.of(() -> new AspectScope(graph, requestedKeys));
   }
 
   @Override
@@ -159,23 +157,59 @@ public class ConfiguredTargetValueAccessor implements TargetAccessor<ConfiguredT
     }
   }
 
-  /** Returns the AspectValues that are attached to the given configuredTarget. */
+  /** Returns aspects in the current scope that contribute actions on this target. */
   public Set<AspectValue> getAspectValues(ConfiguredTargetValue configuredTargetValue)
       throws InterruptedException {
-    Set<AspectValue> result = new HashSet<>();
-    SkyKey skyKey = configuredTargetKeyExtractor.extractKey(configuredTargetValue);
-    Iterable<SkyKey> revDeps =
-        Iterables.concat(walkableGraph.getReverseDeps(ImmutableList.of(skyKey)).values());
-    Label label = configuredTargetValue.getConfiguredTarget().getLabel();
-    for (SkyKey revDep : revDeps) {
-      SkyFunctionName skyFunctionName = revDep.functionName();
-      if (SkyFunctions.ASPECT.equals(skyFunctionName)) {
-        AspectValue aspectValue = (AspectValue) walkableGraph.getValue(revDep);
-        if (aspectValue != null && ((AspectKey) revDep).getLabel().equals(label)) {
-          result.add(aspectValue);
+    var base = keyOf(configuredTargetValue);
+    Set<AspectValue> result = null;
+    // Most targets have no delegates, so examine the base key without a worklist.
+    DelegateTraversal delegates = null;
+    var incoming = base;
+    do {
+      for (var parent : graph.getReverseDepsOrEmpty(incoming)) {
+        if (parent instanceof AspectKey aspect
+            && aspect.getBaseConfiguredTargetKey().equals(incoming)) {
+          var value = (AspectValue) graph.getValue(aspect);
+          if (value != null && !value.getActions().isEmpty() && scope.get().contains(aspect)) {
+            if (result == null) {
+              result = new HashSet<>();
+            }
+            result.add(value);
+          }
+        } else if (parent instanceof ConfiguredTargetKey key
+            && key.getLabel().equals(base.getLabel())) {
+          // The aspect's base key may delegate to the key that owns this target.
+          var value = (ConfiguredTargetValue) graph.getValue(key);
+          if (value != null && base.equals(keyOf(value))) {
+            if (delegates == null) {
+              delegates = new DelegateTraversal();
+            }
+            delegates.add(key);
+          }
         }
       }
+      incoming = delegates == null ? null : delegates.next();
+    } while (incoming != null);
+    return result == null ? ImmutableSet.of() : result;
+  }
+
+  private static final class DelegateTraversal {
+    private final Set<ConfiguredTargetKey> visited = new HashSet<>();
+    private final ArrayDeque<ConfiguredTargetKey> pending = new ArrayDeque<>(1);
+
+    private void add(ConfiguredTargetKey key) {
+      if (visited.add(key)) {
+        pending.add(key);
+      }
     }
-    return result;
+
+    @Nullable
+    private ConfiguredTargetKey next() {
+      return pending.pollLast();
+    }
+  }
+
+  static ConfiguredTargetKey keyOf(ConfiguredTargetValue targetValue) {
+    return ConfiguredTargetKey.fromConfiguredTarget(targetValue.getConfiguredTarget());
   }
 }
