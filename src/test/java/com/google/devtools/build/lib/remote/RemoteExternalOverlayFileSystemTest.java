@@ -456,6 +456,36 @@ public final class RemoteExternalOverlayFileSystemTest {
   }
 
   @Test
+  public void getDigest_editingReturnedBytesDoesNotChangeRemoteDigest() throws Exception {
+    var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
+    var digest = digestUtil.compute("contents".getBytes(UTF_8));
+    var tree =
+        Tree.newBuilder()
+            .setRoot(
+                Directory.newBuilder()
+                    .addFiles(FileNode.newBuilder().setName("file").setDigest(digest))
+                    .addSymlinks(SymlinkNode.newBuilder().setName("link").setTarget("file")))
+            .build();
+    var overlay = newOverlay(digestUtil);
+    try {
+      assertThat(overlay.injectRemoteRepo(RepositoryName.create("repo"), tree, "marker", env))
+          .isTrue();
+      var repo = overlay.getPath("/output/external/repo");
+      var expected = DigestUtil.toBinaryDigest(digest);
+      var bytes = repo.getRelative("link").getDigest();
+      assertThat(bytes).isEqualTo(expected);
+
+      bytes[0] ^= 1;
+
+      var file = repo.getRelative("file");
+      assertThat(file.getFastDigest()).isEqualTo(expected);
+      assertThat(file.getDigest()).isEqualTo(expected);
+    } finally {
+      overlay.afterCommand();
+    }
+  }
+
+  @Test
   public void injectRemoteRepo_acceptsNamesEndingInDots() throws Exception {
     var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
     var digest = digestUtil.compute("contents".getBytes(UTF_8));

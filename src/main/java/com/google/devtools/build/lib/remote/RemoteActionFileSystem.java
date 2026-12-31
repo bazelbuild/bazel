@@ -504,7 +504,9 @@ public class RemoteActionFileSystem extends FileSystem {
     // effectively the same as FOLLOW_PARENT, but more efficient.
     var status = statInternal(path, FollowMode.FOLLOW_NONE, StatSources.IN_MEMORY_ONLY);
     if (status instanceof FileStatusWithDigest fileStatusWithDigest) {
-      return fileStatusWithDigest.getDigest();
+      // FileArtifactValue owns the stored digest. The caller owns the array returned here.
+      byte[] digest = fileStatusWithDigest.getDigest();
+      return digest == null ? null : digest.clone();
     }
     return localFs.getPath(path).getDigest();
   }
