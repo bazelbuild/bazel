@@ -142,6 +142,19 @@ function test_timeout_kill() {
   assert_stdout 'ignoring signal'
 }
 
+# Tests that a kill delay of zero sends a SIGKILL as soon as the timeout
+# expires. The process exits on its own after a while, so that the test fails
+# instead of hanging if the SIGKILL is never sent.
+function test_timeout_kill_without_delay() {
+  local code=0
+  $process_wrapper --timeout=1 --kill_delay=0 --stdout=$OUT --stderr=$ERR \
+    /bin/sh -c \
+    'trap "" TERM; for i in $(seq 10); do sleep 1; done; echo after' \
+    &> $TEST_log || code=$?
+  assert_equals "${EXIT_STATUS_SIGALRM}" "$code"
+  assert_stdout ""
+}
+
 # Tests that sending a SIGTERM causes the process to receive such SIGTERM if
 # graceful SIGTERM handling is enabled, but with the process exiting on its own
 # without the need for a SIGKILL. To make sure that this is the case, we pass a
