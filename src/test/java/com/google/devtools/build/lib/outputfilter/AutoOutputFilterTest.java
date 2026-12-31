@@ -83,6 +83,31 @@ public class AutoOutputFilterTest {
     }
   }
 
+  public static class PackageMatchingTest {
+    @Test
+    public void matchesExactPackagesAndSystemActions() {
+      OutputFilter filter = PACKAGES.getFilter(targets("//java/c++:library"));
+
+      assertThat(filter.showOutput("//java/c++:library")).isTrue();
+      assertThat(filter.showOutput("//java/c++")).isFalse();
+      assertThat(filter.showOutput("@repo//java/c++:library")).isFalse();
+      assertThat(filter.showOutput("//javatests/c++:test")).isTrue();
+      assertThat(filter.showOutput("//java/c++/sub:library")).isFalse();
+      assertThat(filter.showOutput("//java/ccc:library")).isFalse();
+      assertThat(filter.showOutput("//unselected:unknown")).isTrue();
+      assertThat(filter.showOutput(PlatformConstants.INTERNAL_PLATFORM.getCanonicalForm()))
+          .isTrue();
+    }
+
+    @Test
+    public void emptySelectionMatchesRootPackage() {
+      OutputFilter filter = PACKAGES.getFilter(targets());
+
+      assertThat(filter.showOutput("//:root")).isTrue();
+      assertThat(filter.showOutput("//other:rule")).isFalse();
+    }
+  }
+
   @RunWith(Parameterized.class)
   public static class PackagesTest {
     @Parameters(name = "{0}-{1}")
