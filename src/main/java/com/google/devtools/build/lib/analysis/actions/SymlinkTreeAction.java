@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.actions.ActionResult;
 import com.google.devtools.build.lib.actions.Artifact;
 import com.google.devtools.build.lib.actions.FilesetOutputTree;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
+import com.google.devtools.build.lib.actions.NotifyOnActionCacheHit;
 import com.google.devtools.build.lib.actions.RichArtifactData;
 import com.google.devtools.build.lib.actions.RichDataProducingAction;
 import com.google.devtools.build.lib.analysis.Runfiles;
@@ -39,6 +40,7 @@ import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.Immutable;
 import com.google.devtools.build.lib.util.Fingerprint;
 import com.google.devtools.build.lib.util.OS;
+import com.google.devtools.build.lib.vfs.Path;
 import javax.annotation.Nullable;
 
 /**
@@ -46,7 +48,8 @@ import javax.annotation.Nullable;
  * trees.
  */
 @Immutable
-public final class SymlinkTreeAction extends AbstractAction implements RichDataProducingAction {
+public final class SymlinkTreeAction extends AbstractAction
+    implements RichDataProducingAction, NotifyOnActionCacheHit {
 
   private static final String GUID = "7a16371c-cd4a-494d-b622-963cd89f5212";
 
@@ -243,6 +246,18 @@ public final class SymlinkTreeAction extends AbstractAction implements RichDataP
     if (repoMappingManifest != null) {
       fp.addPath(repoMappingManifest.getExecPath());
     }
+  }
+
+  @Override
+  public boolean actionCacheHit(ActionCachedContext context) {
+    if (runfiles == null || runfileSymlinksMode != RunfileSymlinksMode.CREATE) {
+      return true;
+    }
+    // On-demand staging can replace copies with different contents at the same paths. Neither
+    // MANIFEST nor the eager action's input digests describe those intervening writes.
+    Path dir =
+        context.getPathResolver().toPath(outputManifest).forHostFileSystem().getParentDirectory();
+    return dir.getFileSystem().supportsSymbolicLinksNatively(dir.asFragment());
   }
 
   @Nullable

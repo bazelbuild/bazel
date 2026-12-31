@@ -338,6 +338,28 @@ class RunfilesTest(test_base.TestBase):
         ],
     )
 
+  def testEagerRunRestoresCopiesAfterOnDemandStaging(self):
+    self.setUpRunfilesDirectoryIncrementalityTest()
+    self.ScratchFile(
+        "test.sh", ["if [[ -f data.txt ]]; then cat data.txt; fi"], executable=True
+    )
+
+    def run(*flags):
+      _, stdout, _ = self.RunBazel(["run", ":test", *flags])
+      return stdout
+
+    self.ScratchFile("data.txt", ["eager"])
+    self.assertIn("eager", run("--enable_runfiles"))
+
+    # Empty the tree so the next run must repopulate it even if MANIFEST matches.
+    run("--nobuild_runfile_links", "--noenable_runfiles")
+    self.ScratchFile("data.txt", ["on demand"])
+    self.assertIn("on demand", run("--nobuild_runfile_links", "--enable_runfiles"))
+
+    # All eager action inputs are back to their original digests.
+    self.ScratchFile("data.txt", ["eager"])
+    self.assertIn("eager", run("--enable_runfiles"))
+
   def testRunfilesDirectoryIncrementalityEnableRunfilesFlippedOn(self):
     self.setUpRunfilesDirectoryIncrementalityTest()
 
