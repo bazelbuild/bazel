@@ -73,6 +73,10 @@ public abstract class ExecGroupCollection {
       String targetLabel)
       throws InvalidExecGroupException {
 
+    if (rawExecProperties.isEmpty() && !hasPlatformProperties(toolchainContexts)) {
+      return ImmutableTable.of();
+    }
+
     ImmutableSet<String> execGroupNames;
     if (toolchainContexts == null) {
       execGroupNames = ImmutableSet.of(DEFAULT_EXEC_GROUP_NAME);
@@ -136,6 +140,18 @@ public abstract class ExecGroupCollection {
     }
 
     return ImmutableTable.copyOf(result);
+  }
+
+  private static boolean hasPlatformProperties(
+      @Nullable ToolchainCollection<ResolvedToolchainContext> toolchainContexts) {
+    if (toolchainContexts != null) {
+      for (ResolvedToolchainContext context : toolchainContexts.contextMap().values()) {
+        if (!context.executionPlatform().execProperties().isEmpty()) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private static <R, C, V> void putAll(Table<R, C, V> builder, R row, Map<C, V> values) {
