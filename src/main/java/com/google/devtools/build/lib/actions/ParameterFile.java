@@ -70,6 +70,9 @@ public class ParameterFile {
      * {@link #WINDOWS} because link.exe limits the length of each line.
      */
     WINDOWS_SINGLE_LINE,
+
+    /** GNU quoting restricted to forms that LLVM's Windows response file parser also accepts. */
+    GCC_AND_WINDOWS,
   }
 
   public static final FileType PARAMETER_FILE = FileType.of(".params");
@@ -93,6 +96,9 @@ public class ParameterFile {
     switch (type) {
       case SHELL_QUOTED -> writeContent(out, ShellEscaper.escapeAll(arguments));
       case GCC_QUOTED -> writeContent(out, GccParamFileEscaper.escapeAll(arguments));
+      case GCC_AND_WINDOWS ->
+          writeContent(
+              out, Iterables.transform(arguments, GccParamFileEscaper::escapeForGccAndWindows));
       case UNQUOTED -> writeContent(out, arguments);
       case WINDOWS -> writeContent(out, WindowsParamFileEscaper.escapeAll(arguments));
       case WINDOWS_SINGLE_LINE -> {

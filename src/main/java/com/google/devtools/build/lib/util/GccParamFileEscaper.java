@@ -65,6 +65,28 @@ public final class GccParamFileEscaper extends CharEscaper {
     return INSTANCE.escape(unescaped);
   }
 
+  /** Quotes an argument for both GNU and Windows response file parsers. */
+  public static String escapeForGccAndWindows(String argument) {
+    if (!argument.isEmpty() && UNSAFECHAR_MATCHER.matchesNoneOf(argument)) {
+      return argument;
+    }
+
+    // Both parsers accept double quotes, but only GNU understands backslash-escaped spaces
+    // and single quotes.
+    StringBuilder out = new StringBuilder(argument.length() + 2).append('"');
+    for (int i = 0; i < argument.length(); i++) {
+      char c = argument.charAt(i);
+      switch (c) {
+        case '"' -> out.append("\\\"");
+        // GNU always reads a pair of backslashes as one. Windows does so only before a
+        // double quote. Close the quoted part, emit the pair, then reopen it: a\b -> "a"\\"b".
+        case '\\' -> out.append("\"\\\\\"");
+        default -> out.append(c);
+      }
+    }
+    return out.append('"').toString();
+  }
+
   /**
    * Transforms the input {@code Iterable} of unescaped strings to an {@code Iterable} of escaped
    * ones. The escaping is done lazily.
