@@ -37,6 +37,7 @@ import com.google.auth.Credentials;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.truth.extensions.proto.ProtoTruth;
+import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.actions.ArtifactRoot;
 import com.google.devtools.build.lib.actions.FileArtifactValue;
 import com.google.devtools.build.lib.actions.util.ActionsTestUtil;
@@ -59,6 +60,7 @@ import com.google.devtools.build.lib.exec.ExecutionOptions;
 import com.google.devtools.build.lib.exec.ExecutorBuilder;
 import com.google.devtools.build.lib.exec.ModuleActionContextRegistry;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
+import com.google.devtools.build.lib.remote.RemoteServerCapabilities.ServerCapabilitiesRequirement;
 import com.google.devtools.build.lib.remote.circuitbreaker.FailureCircuitBreaker;
 import com.google.devtools.build.lib.remote.disk.DiskCacheGarbageCollector.CollectionPolicy;
 import com.google.devtools.build.lib.remote.disk.DiskCacheGarbageCollectorIdleTask;
@@ -304,6 +306,41 @@ public final class RemoteModuleTest {
           return channel;
         });
     remoteOptions = Options.getDefaults(RemoteOptions.class);
+  }
+
+  @Test
+  public void capabilitiesHandshakeRemainsInFlightAfterSubscriberReturns() throws Exception {
+    var channel = mock(ManagedChannel.class);
+    var client = mock(RemoteServerCapabilities.class);
+    var reply = SettableFuture.<ServerCapabilities>create();
+    when(client.get(channel)).thenReturn(reply);
+    var factory =
+        new GoogleChannelConnectionFactory(
+            (target, proxy, options, interceptors, serviceConfig) -> channel,
+            cacheServerName,
+            /* proxy= */ null,
+            remoteOptions,
+            ImmutableMap.of(),
+            Options.getDefaults(AuthAndTLSOptions.class),
+            ImmutableList.of(),
+            /* maxConcurrency= */ 1,
+            mock(Reporter.class),
+            client,
+            Value.SHA256,
+            ServerCapabilitiesRequirement.CACHE);
+
+    var trace =
+        RemoteTrace.record(
+            profiler -> {
+              var connection = factory.create().test().assertEmpty();
+              try (var scope = profiler.profile("other work")) {
+                reply.set(CACHE_ONLY_CAPS);
+              }
+              connection.assertComplete().assertNoErrors();
+            });
+
+    assertThat(trace.laneOf("getAndVerifyServerCapabilities"))
+        .isNotEqualTo(trace.laneOf("other work"));
   }
 
   @Test
