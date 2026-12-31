@@ -22,6 +22,14 @@ java_library(
 )
 
 java_library(
+    name = "exec_lock",
+    srcs = ["ExecLock.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/vfs",
+    ],
+)
+
+java_library(
     name = "terminal_size_monitor",
     srcs = ["TerminalSizeMonitor.java"],
     deps = [
@@ -104,6 +112,7 @@ java_library(
     srcs = ["CommandServer.java"],
     deps = [
         ":command_manager",
+        ":exec_lock",
         ":grpc_command_server",
         ":pid_file_watcher",
         ":server_watcher_runnable",
