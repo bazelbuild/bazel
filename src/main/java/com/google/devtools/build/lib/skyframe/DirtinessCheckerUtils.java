@@ -19,6 +19,7 @@ import static com.google.devtools.build.lib.vfs.FileStateKey.FILE_STATE;
 import com.google.common.base.Objects;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.actions.FileStateValue;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.skyframe.ExternalFilesHelper.FileType;
@@ -207,10 +208,10 @@ public class DirtinessCheckerUtils {
 
   /** {@link SkyValueDirtinessChecker} that encompasses a union of other dirtiness checkers. */
   public static final class UnionDirtinessChecker extends SkyValueDirtinessChecker {
-    private final Iterable<SkyValueDirtinessChecker> dirtinessCheckers;
+    private final SkyValueDirtinessChecker[] dirtinessCheckers;
 
     public UnionDirtinessChecker(Iterable<SkyValueDirtinessChecker> dirtinessCheckers) {
-      this.dirtinessCheckers = dirtinessCheckers;
+      this.dirtinessCheckers = Iterables.toArray(dirtinessCheckers, SkyValueDirtinessChecker.class);
     }
 
     @Nullable

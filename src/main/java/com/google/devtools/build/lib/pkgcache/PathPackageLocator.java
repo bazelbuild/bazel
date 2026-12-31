@@ -55,6 +55,7 @@ public final class PathPackageLocator {
   // Transient because this is an injected value in Skyframe, and as such, its serialized
   // representation is used as a key. We want a change to output base not to invalidate things.
   @Nullable private final transient Path outputBase;
+  @Nullable private final transient Path externalRepoDir;
 
   private final ImmutableList<BuildFileName> buildFilesByPriority;
 
@@ -62,6 +63,10 @@ public final class PathPackageLocator {
   public PathPackageLocator(
       @Nullable Path outputBase, List<Root> pathEntries, List<BuildFileName> buildFilesByPriority) {
     this.outputBase = outputBase;
+    this.externalRepoDir =
+        outputBase == null
+            ? null
+            : outputBase.getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION);
     this.pathEntries = ImmutableList.copyOf(pathEntries);
     this.buildFilesByPriority = ImmutableList.copyOf(buildFilesByPriority);
   }
@@ -96,7 +101,7 @@ public final class PathPackageLocator {
       }
     } else {
       Verify.verify(
-          outputBase != null,
+          externalRepoDir != null,
           "External package '%s' needs to be loaded but this PathPackageLocator instance does not "
               + "support external packages",
           packageIdentifier);
@@ -106,8 +111,7 @@ public final class PathPackageLocator {
       // invocation in Parser#include().
       for (BuildFileName buildFileName : buildFilesByPriority) {
         Path buildFile =
-            outputBase
-                .getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION)
+            externalRepoDir
                 .getRelative(packageIdentifier.getRepository().getName())
                 .getRelative(packageIdentifier.getSourceRoot())
                 .getRelative(buildFileName.getFilenameFragment());
@@ -328,6 +332,11 @@ public final class PathPackageLocator {
     }
     return Objects.equals(pathEntries, pathPackageLocator.pathEntries)
         && Objects.equals(outputBase, pathPackageLocator.outputBase);
+  }
+
+  /** Returns whether {@code path} is {@code <output_base>/external} or one of its descendants. */
+  public boolean isUnderExternalRepoDir(Path path) {
+    return externalRepoDir != null && path.startsWith(externalRepoDir);
   }
 
   @Nullable
