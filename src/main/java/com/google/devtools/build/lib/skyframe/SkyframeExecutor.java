@@ -293,7 +293,6 @@ import com.google.errorprone.annotations.ForOverride;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -306,11 +305,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountedCompleter;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
-import java.util.concurrent.RecursiveAction;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
@@ -4500,7 +4499,9 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       List<Future<?>> futures = Lists.newArrayListWithCapacity(Iterables.size(visitationRoots));
       for (ActionLookupKey key : visitationRoots) {
         if (seen.add(key)) {
-          futures.add(executorService.submit(new VisitActionLookupKey(key, seen, alvTraversal)));
+          futures.add(
+              executorService.submit(
+                  new VisitActionLookupKey(/* parent= */ null, key, seen, alvTraversal)));
         }
       }
       try {
@@ -4517,15 +4518,17 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
       }
     }
 
-    private final class VisitActionLookupKey extends RecursiveAction {
+    private final class VisitActionLookupKey extends CountedCompleter<Void> {
       private final ActionLookupKey key;
       private final Set<ActionLookupKey> seen;
       private final ActionLookupValuesTraversal alvTraversal;
 
       private VisitActionLookupKey(
+          @Nullable CountedCompleter<?> parent,
           ActionLookupKey key,
           Set<ActionLookupKey> seen,
           ActionLookupValuesTraversal alvTraversal) {
+        super(parent);
         this.key = key;
         this.seen = seen;
         this.alvTraversal = alvTraversal;
@@ -4533,6 +4536,11 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
 
       @Override
       public void compute() {
+        visit();
+        tryComplete();
+      }
+
+      private void visit() {
         SkyValue value = null;
         try {
           value = walkableGraph.getValue(key);
@@ -4552,7 +4560,6 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
           Thread.currentThread().interrupt();
           return;
         }
-        var subtasks = new ArrayList<VisitActionLookupKey>();
         for (SkyKey dep : directDeps) {
           // Besides PlatformFunction, the subgraph of dependencies of ActionLookupKeys never has
           // a non-ActionLookupKey depending on an ActionLookupKey. So we can skip any other
@@ -4564,10 +4571,10 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
             continue;
           }
           if (seen.add(depKey)) {
-            subtasks.add(new VisitActionLookupKey(depKey, seen, alvTraversal));
+            addToPendingCount(1);
+            new VisitActionLookupKey(this, depKey, seen, alvTraversal).fork();
           }
         }
-        invokeAll(subtasks);
       }
     }
   }
