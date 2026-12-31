@@ -34,11 +34,15 @@ import com.google.devtools.build.v1.PublishLifecycleEventRequest;
 import com.google.devtools.build.v1.StreamId;
 import com.google.devtools.build.v1.StreamId.BuildComponent;
 import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
 import java.time.Instant;
 
 /** Utility methods to create BES proto messages. */
 public final class BuildEventServiceProtoUtil {
+
+  private static final String BAZEL_EVENT_TYPE_URL =
+      Any.pack(BuildEventStreamProtos.BuildEvent.getDefaultInstance()).getTypeUrl();
 
   private BuildEventServiceProtoUtil() {}
 
@@ -128,15 +132,14 @@ public final class BuildEventServiceProtoUtil {
   public static PublishBuildToolEventStreamRequest publishBuildToolEventStreamRequest(
       CommandContext commandContext, StreamEvent streamEvent, boolean includePublishToken) {
     return switch (streamEvent) {
-      case StreamEvent.BazelEvent(
-              Instant eventTime,
-              long sequenceNumber,
-              BuildEventStreamProtos.BuildEvent payload) ->
+      case StreamEvent.BazelEvent(Instant eventTime, long sequenceNumber, ByteString payload) ->
           streamRequest(
               commandContext,
               sequenceNumber,
               toProtoTimestamp(eventTime),
-              BuildEvent.newBuilder().setBazelEvent(Any.pack(payload)),
+              BuildEvent.newBuilder()
+                  .setBazelEvent(
+                      Any.newBuilder().setTypeUrl(BAZEL_EVENT_TYPE_URL).setValue(payload)),
               includePublishToken);
       case StreamEvent.StreamFinished(Instant eventTime, long sequenceNumber) ->
           streamRequest(

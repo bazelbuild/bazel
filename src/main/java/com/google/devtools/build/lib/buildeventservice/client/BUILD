@@ -36,6 +36,7 @@ java_library(
     deps = [
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//third_party/java/guava:base",
+        "//third_party/java/protobuf",
     ],
 )
 
@@ -88,5 +89,6 @@ java_library(
         "//third_party/google/protobuf:any_java_proto",
         "//third_party/google/protobuf:timestamp_java_proto",
         "//third_party/java/guava:annotations",
+        "//third_party/java/protobuf",
     ],
 )

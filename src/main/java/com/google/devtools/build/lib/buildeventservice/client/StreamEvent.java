@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.buildeventservice.client;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.devtools.build.lib.buildeventstream.BuildEventStreamProtos;
+import com.google.protobuf.ByteString;
 import java.time.Instant;
 
 /** An event sent over a {@link BuildEventServiceClient.StreamContext}. */
@@ -30,10 +31,9 @@ public sealed interface StreamEvent {
   /**
    * An event containing a {@link BuildEventStreamProtos.BuildEvent}.
    *
-   * @param payload the {@link BuildEventStreamProtos.BuildEvent}
+   * @param payload the {@link BuildEventStreamProtos.BuildEvent} in wire format
    */
-  record BazelEvent(
-      Instant eventTime, long sequenceNumber, BuildEventStreamProtos.BuildEvent payload)
+  record BazelEvent(Instant eventTime, long sequenceNumber, ByteString payload)
       implements StreamEvent {
     public BazelEvent {
       checkNotNull(eventTime, "eventTime");

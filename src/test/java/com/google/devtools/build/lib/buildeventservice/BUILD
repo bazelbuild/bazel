@@ -31,6 +31,7 @@ java_library(
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:build_event_service_proto_util",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:command_context",
         "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:lifecycle_event",
+        "//src/main/java/com/google/devtools/build/lib/buildeventservice/client:stream_event",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream",
         "//src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_java_proto",
         "//src/main/java/com/google/devtools/build/lib/buildtool:build_request",
@@ -46,6 +47,7 @@ java_library(
         "//src/main/java/com/google/devtools/common/options",
         "//src/main/protobuf:failure_details_java_proto",
         "//src/test/java/com/google/devtools/build/lib/testutil",
+        "//third_party:guava-testlib",
         "//third_party/google/devtools/build/v1:build_events_java_proto",
         "//third_party/google/devtools/build/v1:publish_build_event_java_proto",
         "//third_party/google/protobuf:any_java_proto",
@@ -58,6 +60,7 @@ java_library(
         "//third_party/java/junit",
         "//third_party/java/mockito",
         "//third_party/java/netty4:common",
+        "//third_party/java/protobuf",
         "//third_party/java/truth",
     ],
 )
