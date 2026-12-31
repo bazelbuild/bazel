@@ -1651,7 +1651,7 @@ public class BuildWithoutTheBytesIntegrationTest extends BuildWithoutTheBytesInt
 
     // Populate remote cache
     buildTarget("//a:bar");
-    assertThat(getOutputPath("a/foo.out").getDirectoryEntries()).isEmpty();
+    assertOutputDoesNotExist("a/foo.out");
     assertOutputDoesNotExist("a/bar.out");
     getOutputBase().getRelative("action_cache").deleteTreesBelow();
     restartServer();

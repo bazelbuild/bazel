@@ -1454,6 +1454,18 @@ public class RemoteExecutionService {
     for (Map.Entry<Path, DirectoryMetadata> entry : metadata.directories()) {
       PathFragment treeRootExecPath = entry.getKey().relativeTo(execRoot);
 
+      // An empty directory would not be created or injected implicitly as the parent of one of its
+      // entries.
+      if (entry.getValue().files().isEmpty() && entry.getValue().symlinks().isEmpty()) {
+        Path emptyDir = entry.getKey();
+        if (shouldDownload(result, treeRootExecPath, /* treeRootExecPath= */ null)) {
+          emptyDir.createDirectoryAndParents();
+        } else if (!hasBazelOutputService) {
+          checkNotNull(remoteActionFileSystem).injectEmptyRemoteDirectory(emptyDir.asFragment());
+        }
+        continue;
+      }
+
       for (FileMetadata file : entry.getValue().files()) {
         if (realToTmpPath.containsKey(file.path)) {
           continue;

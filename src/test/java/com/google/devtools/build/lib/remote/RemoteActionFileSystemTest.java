@@ -446,7 +446,8 @@ public final class RemoteActionFileSystemTest extends RemoteActionFileSystemTest
     assertThat(fs.getPath(getOutputPath("missing")).exists()).isFalse();
     helper.createActionFsOutputDirectories(
         ImmutableList.of(ActionsTestUtil.createArtifact(outputRoot, outputPath)),
-        ArtifactPathResolver.createPathResolver(actionFs, execRoot));
+        ArtifactPathResolver.createPathResolver(actionFs, execRoot),
+        /* createTreeArtifactDirectories= */ false);
 
     assertThat(actionFs.getPath(getOutputPath(outputPath)).getParentDirectory().isDirectory())
         .isTrue();
