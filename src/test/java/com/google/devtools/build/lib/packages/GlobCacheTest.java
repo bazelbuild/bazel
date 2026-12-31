@@ -34,6 +34,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -385,6 +386,65 @@ public class GlobCacheTest {
   public void testSubpackages_doubleStarWithTrailingPattern() throws Exception {
     assertThat(cache.globUnsorted(list("**/bar"), list(), Globber.Operation.SUBPACKAGES, true))
         .isEmpty();
+  }
+
+  @Test
+  public void testConcurrentOverlappingGlobs_deterministicFilesystemOpCost() throws Exception {
+    List<String> patterns =
+        list("**/*.js", "**/*.txt", "foo/*.js", "bar/*.js", "*", "**", "**/*", "foo/**");
+
+    // Compute exact reference cost with sequential single-threaded execution.
+    ExecutorService singleThread = Executors.newSingleThreadExecutor();
+    long expectedCost;
+    try {
+      GlobCache sequentialCache =
+          new GlobCache(
+              packageDirectory,
+              PackageIdentifier.createInMainRepo("isolated"),
+              IgnoredSubdirectories.EMPTY,
+              new CachingPackageLocator() {
+                @Override
+                public Path getBuildFileForPackage(PackageIdentifier packageId) {
+                  String packageName = packageId.getPackageFragment().getPathString();
+                  if (packageName.equals("isolated")) {
+                    return scratch.resolve("isolated/BUILD");
+                  } else if (packageName.equals("isolated/sub")) {
+                    return scratch.resolve("isolated/sub/BUILD");
+                  }
+                  return null;
+                }
+
+                @Override
+                public String getBaseNameForLoadedPackage(PackageIdentifier packageName) {
+                  Path buildFileForPackage = getBuildFileForPackage(packageName);
+                  return buildFileForPackage == null ? null : buildFileForPackage.getBaseName();
+                }
+              },
+              SyscallCache.NO_CACHE,
+              singleThread,
+              -1,
+              ThreadStateReceiver.NULL_INSTANCE);
+      for (String pattern : patterns) {
+        sequentialCache.safeGlobUnsorted(pattern, Globber.Operation.FILES).get();
+      }
+      expectedCost = sequentialCache.getGlobFilesystemOperationCost();
+    } finally {
+      singleThread.shutdownNow();
+    }
+
+    assertThat(expectedCost).isGreaterThan(0L);
+
+    // Run overlapping patterns concurrently on the 10-thread pool and verify identical cost.
+    List<Future<List<Path>>> futures = new ArrayList<>();
+    for (int round = 0; round < 4; round++) {
+      for (String pattern : patterns) {
+        futures.add(cache.safeGlobUnsorted(pattern, Globber.Operation.FILES));
+      }
+    }
+    for (Future<List<Path>> future : futures) {
+      future.get();
+    }
+    assertThat(cache.getGlobFilesystemOperationCost()).isEqualTo(expectedCost);
   }
 
   private void assertEmpty(Collection<?> glob) {
