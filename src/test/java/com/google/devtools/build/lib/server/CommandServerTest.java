@@ -43,7 +43,9 @@ import com.google.devtools.build.lib.util.io.CommandExtensionReporter;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
@@ -54,7 +56,9 @@ import io.grpc.Server;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -62,6 +66,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -88,6 +93,15 @@ public final class CommandServerTest {
 
   private ServerAndStub createServerAndStub(
       CommandDispatcher dispatcher, ShutdownHooks shutdownHooks) throws Exception {
+    return createServerAndStub(
+        dispatcher,
+        shutdownHooks,
+        new PidFileWatcher(fileSystem.getPath("/thread-not-running-dont-need"), SERVER_PID));
+  }
+
+  private ServerAndStub createServerAndStub(
+      CommandDispatcher dispatcher, ShutdownHooks shutdownHooks, PidFileWatcher pidFileWatcher)
+      throws Exception {
     Path serverDirectory = fileSystem.getPath("/bazel_server_directory");
     serverDirectory.createDirectoryAndParents();
 
@@ -110,7 +124,7 @@ public final class CommandServerTest {
             grpcCommandServer,
             dispatcher,
             shutdownHooks,
-            new PidFileWatcher(fileSystem.getPath("/thread-not-running-dont-need"), SERVER_PID),
+            pidFileWatcher,
             new JavaClock(),
             /* port= */ 0,
             REQUEST_COOKIE,
@@ -1178,6 +1192,51 @@ public final class CommandServerTest {
             idleTaskResults.get().stream()
                 .map(s -> new IdleTask.Result(s.name(), s.status(), Duration.ZERO)))
         .containsExactly(new IdleTask.Result("task", IdleTask.Status.SUCCESS, Duration.ZERO));
+  }
+
+  @Test
+  public void testPrepareForAbruptShutdownClosesPidFile() throws Exception {
+    CountDownLatch pidFileRead = new CountDownLatch(1);
+    AtomicBoolean pidFileClosed = new AtomicBoolean();
+    FileSystem pidFileSystem =
+        new InMemoryFileSystem(DigestHashFunction.SHA256) {
+          @Override
+          public InputStream getInputStream(PathFragment path) throws IOException {
+            return new FilterInputStream(super.getInputStream(path)) {
+              @Override
+              public void close() throws IOException {
+                pidFileRead.countDown();
+                try {
+                  // Keep the file open until the watcher is stopped.
+                  new CountDownLatch(1).await();
+                } catch (InterruptedException e) {
+                  super.close();
+                  pidFileClosed.set(true);
+                }
+              }
+            };
+          }
+        };
+    Path pidFile = pidFileSystem.getPath("/server.pid.txt");
+    FileSystemUtils.writeContentAsLatin1(pidFile, Integer.toString(SERVER_PID));
+    PidFileWatcher pidFileWatcher = new PidFileWatcher(pidFile, SERVER_PID);
+    CommandServer server =
+        createServerAndStub(
+                (policy, args, outErr, timeout, verbosity, desc, startMs, opts, idle, exts, rep) ->
+                    BlazeCommandResult.success(),
+                ShutdownHooks.createUnregistered(),
+                pidFileWatcher)
+            .server();
+
+    pidFileWatcher.start();
+    pidFileRead.await();
+    server.prepareForAbruptShutdown();
+    boolean closedBeforeExpunge = pidFileClosed.get();
+    pidFileWatcher.endWatch();
+    server.shutdown();
+    server.awaitTermination();
+
+    assertThat(closedBeforeExpunge).isTrue();
   }
 
   private List<String> runCommandWithOutputBaseCleanup(

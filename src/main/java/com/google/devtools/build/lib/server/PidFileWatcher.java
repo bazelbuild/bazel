@@ -27,7 +27,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /** A class that watches if the PID file changes and shuts down the server immediately if so. */
 public class PidFileWatcher {
@@ -36,7 +35,6 @@ public class PidFileWatcher {
   private final Path pidFile;
   private final int serverPid;
   private final Runnable onPidFileChange;
-  private final AtomicBoolean shuttingDown;
 
   private ScheduledFuture<?> iteration;
 
@@ -55,7 +53,6 @@ public class PidFileWatcher {
     this.pidFile = pidFile;
     this.serverPid = serverPid;
     this.onPidFileChange = onPidFileChange;
-    this.shuttingDown = new AtomicBoolean(false);
     this.executorService =
         Executors.newSingleThreadScheduledExecutor(
             new ThreadFactoryBuilder()
@@ -67,15 +64,8 @@ public class PidFileWatcher {
   /** Starts the watching. Can only be called once per instance. */
   public void start() {
     Preconditions.checkState(iteration == null); // Can only be called once
-    iteration = executorService.scheduleWithFixedDelay(this::iteration, 3, 3, TimeUnit.SECONDS);
-  }
-
-  /**
-   * Signals a shutdown is in progress, thus PID file changes can be expected and should not trigger
-   * an aggressive shutdown.
-   */
-  void signalShutdown() {
-    shuttingDown.set(true);
+    iteration =
+        executorService.scheduleWithFixedDelay(this::runPidFileChecks, 3, 3, TimeUnit.SECONDS);
   }
 
   /**
@@ -89,27 +79,14 @@ public class PidFileWatcher {
     Uninterruptibles.awaitTerminationUninterruptibly(executorService);
   }
 
-  private void iteration() {
-    if (runPidFileChecks()) {
-      return;
-    }
-
-    iteration.cancel(false);
-  }
-
   /**
-   * Runs one iteration of PID file checks. Returns whether or not the main loop should continue, or
-   * crashes the program via {@link #onPidFileChange} callback.
+   * Runs one iteration of PID file checks. Crashes the program via the {@link #onPidFileChange}
+   * callback if the PID file changed.
    */
   @VisibleForTesting
-  boolean runPidFileChecks() {
+  void runPidFileChecks() {
     if (pidFileValid(pidFile, serverPid)) {
-      return true;
-    }
-
-    if (shuttingDown.get()) {
-      logger.atWarning().log("PID file deleted or overwritten but shutdown is already in progress");
-      return false;
+      return;
     }
 
     // Someone overwrote the PID file. Maybe it's another server, so shut down as quickly

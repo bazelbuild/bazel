@@ -78,7 +78,7 @@ public class PidFileWatcherTest {
   public void testPidFileContinuesExecution() throws IOException {
     FileSystemUtils.writeContent(pidFile, "42".getBytes(US_ASCII));
 
-    assertThat(underTest.runPidFileChecks()).isTrue();
+    underTest.runPidFileChecks();
   }
 
   @Test
@@ -86,14 +86,6 @@ public class PidFileWatcherTest {
     FileSystemUtils.writeContent(pidFile, "42\n".getBytes(US_ASCII));
 
     assertPidCheckHaltsProgram();
-  }
-
-  @Test
-  public void testPidFileChangeAfterShutdownNotificationStopsWatcher() throws IOException {
-    FileSystemUtils.writeContent(pidFile, "42\n".getBytes(US_ASCII));
-
-    underTest.signalShutdown();
-    assertThat(underTest.runPidFileChecks()).isFalse();
   }
 
   private void assertPidCheckHaltsProgram() {
