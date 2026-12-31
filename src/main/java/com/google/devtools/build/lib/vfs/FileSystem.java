@@ -21,6 +21,7 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
+import com.google.common.hash.Hasher;
 import com.google.common.io.CharStreams;
 import com.google.devtools.build.lib.concurrent.ThreadSafety.ThreadSafe;
 import com.google.devtools.build.lib.util.StringEncoding;
@@ -83,17 +84,41 @@ public abstract class FileSystem {
   private static final class DigestBuffersHolder {
     private static final int DIGEST_BUFFER_SIZE = 8192;
 
-    /**
-     * A bounded pool of buffers for {@link #getDigest}, meant to reduce allocations while also
-     * supporting virtual threads.
-     */
-    static final AtomicReferenceArray<byte[]> digestBuffers =
-        new AtomicReferenceArray<>(
-            Integer.highestOneBit(Runtime.getRuntime().availableProcessors() * 4 - 1));
+    // Each slot is null until first use, then holds either its buffer or IN_USE.
+    private static final byte[] IN_USE = new byte[0];
+    private static final int MAX_SLOT_ATTEMPTS = 4;
+    // Allow more concurrent readers than CPUs even on a small machine.
+    private static final int SLOT_COUNT =
+        Math.max(64, Integer.highestOneBit(Runtime.getRuntime().availableProcessors() * 4 - 1));
+    private static final AtomicReferenceArray<byte[]> digestBuffers =
+        new AtomicReferenceArray<>(SLOT_COUNT);
 
-    static {
-      for (int i = 0; i < digestBuffers.length(); i++) {
-        digestBuffers.set(i, new byte[DIGEST_BUFFER_SIZE]);
+    static void hashStream(Hasher hasher, InputStream in) throws IOException {
+      int start = (int) Thread.currentThread().threadId();
+      for (int i = 0; i < MAX_SLOT_ATTEMPTS; i++) {
+        int slot = (start + i) & (SLOT_COUNT - 1);
+        byte[] buffer = digestBuffers.getAndSet(slot, IN_USE);
+        if (buffer == IN_USE) {
+          continue;
+        }
+        try {
+          if (buffer == null) {
+            buffer = new byte[DIGEST_BUFFER_SIZE];
+          }
+          hashStream(hasher, in, buffer);
+          return;
+        } finally {
+          digestBuffers.set(slot, buffer);
+        }
+      }
+      hashStream(hasher, in, new byte[DIGEST_BUFFER_SIZE]);
+    }
+
+    private static void hashStream(Hasher hasher, InputStream in, byte[] buffer)
+        throws IOException {
+      int read;
+      while ((read = in.read(buffer)) != -1) {
+        hasher.putBytes(buffer, 0, read);
       }
     }
   }
@@ -425,21 +450,8 @@ public abstract class FileSystem {
    */
   public byte[] getDigest(PathFragment path) throws IOException {
     var hasher = digestFunction.getHashFunction().newHasher();
-    int slot =
-        (int) Thread.currentThread().threadId() & (DigestBuffersHolder.digestBuffers.length() - 1);
-    // Only reuse the buffers created during initialization to avoid promoting newly allocated
-    // buffers to the old gen.
-    byte[] pooled = DigestBuffersHolder.digestBuffers.getAndSet(slot, null);
-    byte[] buffer = pooled != null ? pooled : new byte[DigestBuffersHolder.DIGEST_BUFFER_SIZE];
     try (var in = getInputStream(path)) {
-      int read;
-      while ((read = in.read(buffer)) != -1) {
-        hasher.putBytes(buffer, 0, read);
-      }
-    } finally {
-      if (pooled != null) {
-        DigestBuffersHolder.digestBuffers.set(slot, pooled);
-      }
+      DigestBuffersHolder.hashStream(hasher, in);
     }
     return hasher.hash().asBytes();
   }
