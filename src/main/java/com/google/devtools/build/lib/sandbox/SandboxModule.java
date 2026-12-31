@@ -347,6 +347,15 @@ public final class SandboxModule extends BlazeModule {
           "windows-sandbox");
     }
 
+    // Path mapped spawns can't run in the main execroot, so the local strategy rejects them. This
+    // strategy gives them a separate execroot on hosts without another sandbox, such as Windows.
+    // It doesn't isolate spawns, so it is never registered as "sandboxed".
+    SpawnRunner hardlinkSpawnRunner =
+        new HardlinkSandboxedSpawnRunner(cmdEnv, sandboxBase, treeDeleter);
+    spawnRunners.add(hardlinkSpawnRunner);
+    builder.registerStrategy(
+        new HardlinkSandboxedStrategy(hardlinkSpawnRunner, executionOptions), "hardlink-sandbox");
+
     if (processWrapperSupported
         || linuxSandboxSupported
         || darwinSandboxSupported
