@@ -239,6 +239,10 @@ public class JavaIoFileSystem extends DiskBackedFileSystem {
 
   @Override
   public void createDirectoryAndParents(PathFragment path) throws IOException {
+    // Files.createDirectories throws and catches an exception if the directory exists.
+    if (isDirectory(path, /* followSymlinks= */ true)) {
+      return;
+    }
     try {
       java.nio.file.Path nioPath = getNioPath(path);
       Files.createDirectories(nioPath);
