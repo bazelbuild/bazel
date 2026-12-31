@@ -20,8 +20,11 @@ import static com.google.common.truth.Truth.assertThat;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.devtools.build.lib.testutil.TestUtils;
 import com.google.devtools.build.lib.util.OS;
+import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import jdk.jfr.Recording;
@@ -85,5 +88,66 @@ public class JavaSubprocessFactoryTest {
             .filter(t -> t.threadId() == recordedForkThread.getJavaThreadId())
             .collect(onlyElement());
     assertThat(forkThread.isDaemon()).isTrue();
+  }
+
+  @Test
+  public void destroyAndWait_processIgnoresSignal_isKilledAfterGracePeriod() throws Exception {
+    try (Subprocess process =
+        start("trap '' TERM; echo ready; while :; do /bin/sleep 0.1; done")) {
+      assertThat(process.getInputStream().read()).isEqualTo('r');
+
+      process.destroyAndWait(Duration.ofMillis(500));
+
+      assertThat(process.isAlive()).isFalse();
+      assertThat(process.exitValue()).isEqualTo(128 + 9);
+    }
+  }
+
+  @Test
+  public void destroyAndWait_processEndsByItself_isNotKilled() throws Exception {
+    try (Subprocess process =
+        start("trap 'exit 3' TERM; echo ready; while :; do /bin/sleep 0.1; done")) {
+      assertThat(process.getInputStream().read()).isEqualTo('r');
+
+      process.destroyAndWait(Duration.ofDays(1));
+
+      assertThat(process.exitValue()).isEqualTo(3);
+    }
+  }
+
+  @Test
+  public void destroyAndWait_processIgnoresSignalAndInput_isKilledAfterGracePeriod()
+      throws Exception {
+    try (Subprocess process =
+        start(
+            "trap '' TERM; head -c 1 >/dev/null; echo ready; while :; do /bin/sleep 0.1; done")) {
+      // Far more than a pipe holds, so this write is blocked once the process has read one byte.
+      Thread writer =
+          new Thread(
+              () -> {
+                try {
+                  process.getOutputStream().write(new byte[16 << 20]);
+                } catch (IOException e) {
+                  // Expected when the process is killed.
+                }
+              });
+      writer.setDaemon(true);
+      writer.start();
+      assertThat(process.getInputStream().read()).isEqualTo('r');
+
+      Thread destroyer = new Thread(() -> process.destroyAndWait(Duration.ofMillis(500)));
+      destroyer.setDaemon(true);
+      destroyer.start();
+      destroyer.join(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
+
+      assertThat(destroyer.isAlive()).isFalse();
+      assertThat(process.exitValue()).isEqualTo(128 + 9);
+    }
+  }
+
+  private static Subprocess start(String script) throws IOException {
+    return new SubprocessBuilder(ImmutableMap.of(), JavaSubprocessFactory.INSTANCE)
+        .setArgv(ImmutableList.of("/bin/sh", "-c", script))
+        .start();
   }
 }

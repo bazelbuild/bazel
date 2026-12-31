@@ -15,6 +15,8 @@
 package com.google.devtools.build.lib.worker;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.util.concurrent.CompletableFuture.supplyAsync;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
@@ -24,10 +26,15 @@ import com.google.common.hash.HashCode;
 import com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtocolFormat;
 import com.google.devtools.build.lib.actions.UserExecException;
 import com.google.devtools.build.lib.clock.BlazeClock;
+import com.google.devtools.build.lib.testutil.TestThread;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
+import com.google.devtools.build.lib.worker.WorkerTestUtils.FakeSubprocess;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.util.concurrent.CountDownLatch;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -122,5 +129,45 @@ public class WorkerMultiplexerManagerTest {
     WorkerMultiplexerManager.removeInstance(workerKey1);
 
     assertThat(WorkerMultiplexerManager.getInstanceCount()).isEqualTo(0);
+  }
+
+  @Test
+  public void removeInstance_waitingForExit_doesNotBlockGetInstance() throws Exception {
+    Path logFile = fileSystem.getPath("/tmp/logFilePath");
+    WorkerKey key = WorkerTestUtils.createWorkerKey(fileSystem, "mnemonic1", true, "fakeBinary");
+    WorkerKey otherKey =
+        WorkerTestUtils.createWorkerKey(fileSystem, "mnemonic2", true, "fakeBinary");
+    CountDownLatch waiting = new CountDownLatch(1);
+    CountDownLatch exit = new CountDownLatch(1);
+    WorkerMultiplexer removed = WorkerMultiplexerManager.getInstance(key, logFile);
+    removed.setProcessFactory(
+        params ->
+            new FakeSubprocess(new PipedInputStream(new PipedOutputStream())) {
+              @Override
+              public void waitFor() throws InterruptedException {
+                waiting.countDown();
+                exit.await();
+              }
+            });
+    removed.createProcess(fileSystem.getPath("/workDir"), ImmutableMap.of());
+    TestThread remover = new TestThread(() -> WorkerMultiplexerManager.removeInstance(key));
+    remover.start();
+    assertThat(waiting.await(30, SECONDS)).isTrue();
+
+    WorkerMultiplexer created =
+        supplyAsync(() -> WorkerMultiplexerManager.getInstance(key, logFile))
+            .completeOnTimeout(null, 30, SECONDS)
+            .get();
+    WorkerMultiplexer other =
+        supplyAsync(() -> WorkerMultiplexerManager.getInstance(otherKey, logFile))
+            .completeOnTimeout(null, 30, SECONDS)
+            .get();
+    exit.countDown();
+
+    remover.joinAndAssertState(SECONDS.toMillis(30));
+    assertThat(created).isNotNull();
+    assertThat(created).isNotSameInstanceAs(removed);
+    assertThat(WorkerMultiplexerManager.getMultiplexer(key)).isSameInstanceAs(created);
+    assertThat(WorkerMultiplexerManager.getMultiplexer(otherKey)).isSameInstanceAs(other);
   }
 }

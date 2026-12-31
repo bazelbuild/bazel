@@ -38,6 +38,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.time.Instant;
 
 /** Utilities that come in handy when unit-testing the worker code. */
 public class WorkerTestUtils {
@@ -350,6 +351,9 @@ public class WorkerTestUtils {
       public ImmutableSet<Integer> getIdleWorkers() throws InterruptedException {
         return ImmutableSet.of();
       }
+
+      @Override
+      public void freeIdleWorkerMemory(long neededKb, Instant requestTime) {}
 
       @Override
       public Worker borrowWorker(WorkerKey key) throws IOException, InterruptedException {

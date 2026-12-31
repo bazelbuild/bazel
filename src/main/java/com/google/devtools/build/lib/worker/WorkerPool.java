@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.worker;
 
 import com.google.common.collect.ImmutableSet;
 import java.io.IOException;
+import java.time.Instant;
 
 /**
  * A worker pool that spawns multiple workers and delegates work to them. Allows separate
@@ -66,6 +67,17 @@ public interface WorkerPool {
 
   /** Returns the idle workers in the pool (note that these workers can still become active). */
   ImmutableSet<Integer> getIdleWorkers() throws InterruptedException;
+
+  /**
+   * Ends idle workers until their measured memory adds up to {@code neededKb}, starting with the
+   * one whose last request began first. Does nothing if all of them together use less than that.
+   * Active workers, workers whose memory use is unknown and the maximum size of the pool are left
+   * alone. Memory is measured after {@code requestTime}, so requests that wait for each other can
+   * share a measurement.
+   *
+   * <p>Blocks until the processes have exited.
+   */
+  void freeIdleWorkerMemory(long neededKb, Instant requestTime) throws InterruptedException;
 
   /**
    * Borrows a persistent worker from the pool, creating if necessary and blocking if unavailable.

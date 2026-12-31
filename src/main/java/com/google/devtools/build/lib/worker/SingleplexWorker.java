@@ -216,7 +216,7 @@ class SingleplexWorker extends Worker {
     }
     if (process != null) {
       wasDestroyed = true;
-      process.destroyAndWait();
+      process.destroyAndWait(TERMINATION_GRACE_PERIOD);
     }
     if (cgroupFactory != null) {
       cgroupFactory.remove(workerId);

@@ -82,8 +82,16 @@ public class PsInfoCollector {
         pidToMemoryInKb.buildOrThrow(), currentPsSnapshot.collectionTime());
   }
 
+  /** Makes the next collection run ps again if the last run began before the given time. */
+  public synchronized void discardSnapshotStartedBefore(Instant time) {
+    if (currentPsSnapshot != null && currentPsSnapshot.startTime().isBefore(time)) {
+      currentPsSnapshot = null;
+    }
+  }
+
   /** Updates current snapshot of all processes state, using ps command. */
   private void updatePsSnapshot(Clock clock, ImmutableSet<Long> processIds) {
+    Instant startTime = clock.now();
     ImmutableMap<Long, PsInfo> pidToPsInfo = collectDataFromPs();
 
     ImmutableSetMultimap<Long, PsInfo> pidToChildrenPsInfo =
@@ -91,7 +99,8 @@ public class PsInfoCollector {
             .collect(toImmutableSetMultimap(PsInfo::parentPid, Function.identity()));
 
     currentPsSnapshot =
-        new PsSnapshot(pidToPsInfo, pidToChildrenPsInfo, clock.now(), processIds.hashCode());
+        new PsSnapshot(
+            pidToPsInfo, pidToChildrenPsInfo, startTime, clock.now(), processIds.hashCode());
   }
 
   /** Collects memory usage for every process. */
@@ -168,11 +177,13 @@ public class PsInfoCollector {
   private record PsSnapshot(
       ImmutableMap<Long, PsInfo> pidToPsInfo,
       ImmutableSetMultimap<Long, PsInfo> pidToChildrenPsInfo,
+      Instant startTime,
       Instant collectionTime,
       long processPidsHash) {
     public PsSnapshot {
       Objects.requireNonNull(pidToPsInfo);
       Objects.requireNonNull(pidToChildrenPsInfo);
+      Objects.requireNonNull(startTime);
       Objects.requireNonNull(collectionTime);
     }
   }

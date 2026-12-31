@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.shell;
 import java.io.Closeable;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.time.Duration;
 import javax.annotation.Nullable;
 
 /** A process started by Bazel. */
@@ -106,5 +107,13 @@ public interface Subprocess extends Closeable {
   default void destroyAndWait() {
     destroy();
     waitForUninterruptibly();
+  }
+
+  /**
+   * Like {@link #destroyAndWait()}, but if the subprocess can ignore {@link #destroy()} and hasn't
+   * ended after {@code gracePeriod}, kills it in a way that it can't ignore.
+   */
+  default void destroyAndWait(Duration gracePeriod) {
+    destroyAndWait();
   }
 }
