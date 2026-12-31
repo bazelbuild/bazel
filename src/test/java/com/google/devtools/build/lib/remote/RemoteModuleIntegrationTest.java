@@ -23,8 +23,6 @@ import com.google.devtools.build.lib.remote.util.IntegrationTestUtils.WorkerInst
 import com.google.devtools.build.lib.runtime.BlazeRuntime;
 import com.google.devtools.build.lib.runtime.BlockWaitingModule;
 import com.google.devtools.common.options.OptionsBase;
-import java.util.Set;
-import java.util.stream.Collectors;
 import org.junit.After;
 import org.junit.ClassRule;
 import org.junit.Rule;
@@ -60,27 +58,21 @@ public final class RemoteModuleIntegrationTest extends BuildIntegrationTestCase 
   }
 
   @Test
-  public void executorThreads_doNotAccumulateAcrossCommands() throws Exception {
+  public void commands_reuseVirtualThreadExecutorForCacheTraffic() throws Exception {
     addOptions("--remote_cache=grpc://localhost:" + worker.getPort(), "--jobs=1");
     write("BUILD", "genrule(name = 'copy', srcs = ['input'], outs = ['output'], cmd = 'cp $< $@')");
-    var threadsBefore = remoteExecutorThreads();
+    var executor = remoteModule.getExecutorService();
+    assertThat(executor.submit(Thread::currentThread).get().isVirtual()).isTrue();
 
     for (int i = 0; i < 3; i++) {
       // Force a new action and cache traffic on each command.
       write("input", "build " + i);
+      long before = executor.getCompletedTaskCount();
       buildTarget("//:copy");
 
-      var threads = remoteExecutorThreads();
-      threads.removeAll(threadsBefore);
-      // Count live threads across all pools, including pools abandoned by previous commands.
-      // Requiring one thread also verifies that the build actually exercised the executor.
-      assertThat(threads).hasSize(1);
+      // Each build must run its cache tasks on the original executor.
+      assertThat(executor.getCompletedTaskCount()).isGreaterThan(before);
+      assertThat(executor.getLargestPoolSize()).isEqualTo(1);
     }
-  }
-
-  private static Set<Thread> remoteExecutorThreads() {
-    return Thread.getAllStackTraces().keySet().stream()
-        .filter(thread -> thread.getName().startsWith("remote-executor-"))
-        .collect(Collectors.toSet());
   }
 }
