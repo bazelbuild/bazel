@@ -125,6 +125,8 @@ public final class BuiltinRestriction {
           mainRepoAllowlistEntry("third_party/bazel_rules/rules_rust/rust"),
           mainRepoAllowlistEntry("third_party/crubit"),
           externalRepoAllowlistEntry("rules_rust", "rust/private"),
+          externalRepoAllowlistEntry("rules_rs", "rs/private"),
+          externalRepoAllowlistEntry("rules_rs", "rust/private"),
 
           // Go rules
           mainRepoAllowlistEntry("tools/build_defs/go"),
