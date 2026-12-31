@@ -50,10 +50,10 @@ import com.google.devtools.build.lib.query2.aquery.AqueryUtils;
 import com.google.devtools.build.lib.skyframe.RuleConfiguredTargetValue;
 import com.google.devtools.build.lib.util.Pair;
 import java.io.IOException;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 import net.starlark.java.eval.EvalException;
 
@@ -79,7 +79,10 @@ public class ActionGraphDump {
   private final ExtendedEventHandler eventHandler;
   @Nullable private Set<ActionAnalysisMetadata> reachableActions;
 
-  private Map<String, Iterable<String>> paramFileNameToContentMap;
+  private final Map<String, ParameterFileWriteAction> paramFileNameToActionMap =
+      new ConcurrentHashMap<>();
+  private final Map<ParameterFileWriteAction, Iterable<String>> paramFileActionToContentMap =
+      new ConcurrentHashMap<>();
 
   public ActionGraphDump(
       boolean includeActionCmdLine,
@@ -154,13 +157,12 @@ public class ActionGraphDump {
           IOException,
           TemplateExpansionException {
 
-    // Store the content of param files.
+    // Expanding the content can fail, so only do it for selected actions that use the file.
     if (includeParamFiles
         && (action instanceof ParameterFileWriteAction parameterFileWriteAction)) {
 
-      Iterable<String> fileContent = parameterFileWriteAction.getArguments();
       String paramFileExecPath = action.getPrimaryOutput().getExecPathString();
-      getParamFileNameToContentMap().put(paramFileExecPath, fileContent);
+      paramFileNameToActionMap.put(paramFileExecPath, parameterFileWriteAction);
     }
 
     if (!AqueryUtils.matchesAqueryFilters(
@@ -239,11 +241,12 @@ public class ActionGraphDump {
       // to provide params to the command.
       for (Artifact input : getActionInputs(action, includePrunedInputs).toList()) {
         String inputFileExecPath = input.getExecPathString();
-        if (getParamFileNameToContentMap().containsKey(inputFileExecPath)) {
+        ParameterFileWriteAction paramFileAction = paramFileNameToActionMap.get(inputFileExecPath);
+        if (paramFileAction != null) {
           AnalysisProtosV2.ParamFile.Builder paramFile =
               AnalysisProtosV2.ParamFile.newBuilder()
                   .setExecPath(internalToUnicode(inputFileExecPath));
-          for (String argument : getParamFileNameToContentMap().get(inputFileExecPath)) {
+          for (String argument : getParamFileContent(paramFileAction)) {
             paramFile.addArguments(internalToUnicode(argument));
           }
           actionBuilder.addParamFiles(paramFile.build());
@@ -348,11 +351,13 @@ public class ActionGraphDump {
     }
   }
 
-  /** Lazy initialization of paramFileNameToContentMap. */
-  private Map<String, Iterable<String>> getParamFileNameToContentMap() {
-    if (paramFileNameToContentMap == null) {
-      paramFileNameToContentMap = new HashMap<>();
+  private Iterable<String> getParamFileContent(ParameterFileWriteAction action)
+      throws CommandLineExpansionException, InterruptedException {
+    Iterable<String> content = paramFileActionToContentMap.get(action);
+    if (content == null) {
+      content = action.getArguments();
+      paramFileActionToContentMap.put(action, content);
     }
-    return paramFileNameToContentMap;
+    return content;
   }
 }
