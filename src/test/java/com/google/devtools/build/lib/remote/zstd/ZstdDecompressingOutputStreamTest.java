@@ -19,7 +19,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import com.github.luben.zstd.Zstd;
 import com.github.luben.zstd.ZstdOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.util.Random;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -60,6 +62,29 @@ public class ZstdDecompressingOutputStreamTest {
     }
 
     assertThat(baos.toByteArray()).isEqualTo(data);
+  }
+
+  @Test
+  public void overlappingDecodersPreserveOutput() throws IOException {
+    byte[] data = new byte[128 * 1024 + 1];
+    new Random(42).nextBytes(data);
+    byte[] otherFrame = Zstd.compress(new byte[1024]);
+    var result = new ByteArrayOutputStream();
+    try (var other = new ZstdDecompressingOutputStream(OutputStream.nullOutputStream())) {
+      var destination =
+          new FilterOutputStream(result) {
+            @Override
+            public void write(byte[] b, int off, int len) throws IOException {
+              // The first decoder still owns b until this write returns.
+              other.write(otherFrame);
+              result.write(b, off, len);
+            }
+          };
+      try (var decoder = new ZstdDecompressingOutputStream(destination)) {
+        decoder.write(Zstd.compress(data));
+      }
+    }
+    assertThat(result.toByteArray()).isEqualTo(data);
   }
 
   @Test
