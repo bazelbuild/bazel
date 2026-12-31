@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.skyframe;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
@@ -23,6 +24,7 @@ import com.google.devtools.build.lib.actions.ActionExecutionException;
 import com.google.devtools.build.lib.actions.ActionInputMap;
 import com.google.devtools.build.lib.actions.ActionResult;
 import com.google.devtools.build.lib.actions.Artifact;
+import com.google.devtools.build.lib.actions.BuildFailedException;
 import com.google.devtools.build.lib.actions.InputMetadataProvider;
 import com.google.devtools.build.lib.actions.util.TestAction;
 import com.google.devtools.build.lib.clock.BlazeClock;
@@ -67,6 +69,29 @@ public class LateDiscoveredInputsTest extends TimestampBuilderTestCase {
         };
       }
     };
+  }
+
+  @Test
+  public void unreadableInputDiscoveredAfterExecution_reportsActionFailure() throws Exception {
+    reporter.removeHandler(failFastHandler);
+    Artifact late = createSourceArtifact("blocked/header.h");
+    var dir = late.getPath().getParentDirectory();
+    dir.createDirectoryAndParents();
+    FileSystemUtils.writeContentAsLatin1(late.getPath(), "header");
+    dir.setExecutable(false);
+    Artifact output = createDerivedArtifact("out");
+    registerAction(
+        new LateInputDiscoveringAction(
+            TestAction.NO_EFFECT,
+            NestedSetBuilder.emptySet(Order.STABLE_ORDER),
+            ImmutableSet.of(output),
+            late,
+            /* inputMetadataProvider= */ new AtomicReference<>()));
+
+    BuildFailedException failure =
+        assertThrows(BuildFailedException.class, () -> buildArtifacts(cachingBuilder(), output));
+    assertThat(failure).hasMessageThat().contains("discovered input");
+    assertContainsEvent("blocked/header.h");
   }
 
   /**
