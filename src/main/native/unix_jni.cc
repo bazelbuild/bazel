@@ -207,6 +207,8 @@ static jobject GetPosixError(JNIEnv* env, int saved_errno) {
       getStaticObjectField(env, error_class, "EACCES", field_sig);
   static const jobject error_eloop =
       getStaticObjectField(env, error_class, "ELOOP", field_sig);
+  static const jobject error_emlink =
+      getStaticObjectField(env, error_class, "EMLINK", field_sig);
   static const jobject error_etimedout =
       getStaticObjectField(env, error_class, "ETIMEDOUT", field_sig);
   static const jobject error_other =
@@ -221,6 +223,8 @@ static jobject GetPosixError(JNIEnv* env, int saved_errno) {
       return error_eacces;
     case ELOOP:  // Too many symbolic links encountered
       return error_eloop;
+    case EMLINK:  // Too many links
+      return error_emlink;
     default:
       return error_other;
   }

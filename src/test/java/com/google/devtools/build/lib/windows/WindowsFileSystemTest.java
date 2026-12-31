@@ -33,6 +33,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.SymlinkTargetType;
 import com.google.devtools.build.lib.vfs.Symlinks;
+import com.google.devtools.build.lib.vfs.TooManyHardLinksException;
 import com.google.devtools.build.lib.windows.util.WindowsTestUtil;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
@@ -119,6 +120,32 @@ public class WindowsFileSystemTest {
     // Test deleting a dangling junction.
     assertThat(juncBadPath.delete()).isTrue();
     assertThat(juncBadPath.exists(Symlinks.NOFOLLOW)).isFalse();
+  }
+
+  @Test
+  public void testCreateHardLinkAtLinkLimit() throws Exception {
+    Path file = scratchRoot.getRelative("file");
+    FileSystemUtils.createEmptyFile(file);
+
+    // NTFS allows 1024 links per file.
+    for (int i = 1; i < 1024; i++) {
+      file.createHardLink(scratchRoot.getRelative("link" + i));
+    }
+    Path another = scratchRoot.getRelative("another-link");
+    assertThrows(TooManyHardLinksException.class, () -> file.createHardLink(another));
+
+    assertThat(scratchRoot.getRelative("link1").delete()).isTrue();
+    file.createHardLink(another);
+  }
+
+  @Test
+  public void testCreateHardLinkInMissingDirectory() throws Exception {
+    Path file = scratchRoot.getRelative("file");
+    FileSystemUtils.createEmptyFile(file);
+
+    assertThrows(
+        FileNotFoundException.class,
+        () -> file.createHardLink(scratchRoot.getRelative("missing/link")));
   }
 
   @Test

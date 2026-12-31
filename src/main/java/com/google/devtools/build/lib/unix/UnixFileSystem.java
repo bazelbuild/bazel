@@ -30,6 +30,7 @@ import com.google.devtools.build.lib.vfs.FileSymlinkLoopException;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.SymlinkTargetType;
+import com.google.devtools.build.lib.vfs.TooManyHardLinksException;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -471,6 +472,8 @@ public class UnixFileSystem extends DiskBackedFileSystem {
       result = new FileAccessException(e.getMessage());
     } else if (error == NativePosixFilesException.PosixError.ELOOP) {
       result = new FileSymlinkLoopException(e.getMessage());
+    } else if (error == NativePosixFilesException.PosixError.EMLINK) {
+      result = new TooManyHardLinksException(e.getMessage());
     } else if (error == NativePosixFilesException.PosixError.ENOENT) {
       result = new FileNotFoundException(e.getMessage());
     } else if (error == NativePosixFilesException.PosixError.ETIMEDOUT) {

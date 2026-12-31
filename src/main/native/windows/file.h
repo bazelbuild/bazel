@@ -118,6 +118,17 @@ struct CreateSymlinkResult {
 };
 
 // Keep in sync with j.c.g.devtools.build.lib.windows.WindowsFileOperations
+struct CreateHardlinkResult {
+  enum {
+    kSuccess = 0,
+    kError = 1,
+    kDoesNotExist = 2,
+    kAccessDenied = 3,
+    kTooManyLinks = 4,
+  };
+};
+
+// Keep in sync with j.c.g.devtools.build.lib.windows.WindowsFileOperations
 struct ReadSymlinkOrJunctionResult {
   enum {
     kSuccess = 0,
@@ -183,6 +194,15 @@ int CreateJunction(const wstring& junction_name, const wstring& junction_target,
 // error message.
 int CreateSymlink(const wstring& symlink_name, const wstring& symlink_target,
                   bool is_directory, wstring* error);
+
+// Creates a hard link at `link_name` to the file `existing_name`.
+// Returns a value from `CreateHardlinkResult`. When it is
+// CreateHardlinkResult::kError and `error` is non-null then `error` receives an
+// error message.
+//
+// Not called CreateHardLink because that is a macro in windows.h.
+int CreateHardlink(const wstring& link_name, const wstring& existing_name,
+                   wstring* error);
 
 // Reads the symlink or junction into 'result'.
 // Returns a value from 'ReadSymlinkOrJunctionResult'.

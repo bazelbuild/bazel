@@ -522,6 +522,30 @@ int CreateSymlink(const wstring& symlink_name, const wstring& symlink_target,
   return CreateSymlinkResult::kSuccess;
 }
 
+int CreateHardlink(const wstring& link_name, const wstring& existing_name,
+                   wstring* error) {
+  if (CreateHardLinkW(AddUncPrefixMaybe(link_name).c_str(),
+                      AddUncPrefixMaybe(existing_name).c_str(), nullptr)) {
+    return CreateHardlinkResult::kSuccess;
+  }
+  DWORD err = GetLastError();
+  switch (err) {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+      return CreateHardlinkResult::kDoesNotExist;
+    case ERROR_ACCESS_DENIED:
+      return CreateHardlinkResult::kAccessDenied;
+    case ERROR_TOO_MANY_LINKS:
+      return CreateHardlinkResult::kTooManyLinks;
+    default:
+      if (error) {
+        *error = MakeErrorMessage(WSTR(__FILE__), __LINE__, L"CreateHardLinkW",
+                                  link_name, err);
+      }
+      return CreateHardlinkResult::kError;
+  }
+}
+
 int ReadSymlinkOrJunction(const wstring& path, wstring* result,
                           wstring* error) {
   if (!IsAbsoluteNormalizedWindowsPath(path)) {

@@ -34,6 +34,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.SymlinkAwareFileSystemTest;
 import com.google.devtools.build.lib.vfs.Symlinks;
+import com.google.devtools.build.lib.vfs.TooManyHardLinksException;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -80,6 +81,26 @@ public class UnixFileSystemTest extends SymlinkAwareFileSystemTest {
   public void testPermissionsError() throws Exception {
     Path file = absolutize("/");
     assertThrows(IOException.class, () -> file.chmod(0777));
+  }
+
+  @Test
+  public void testCreateHardLinkAtLinkLimit() throws Exception {
+    Path file = absolutize("file");
+    FileSystemUtils.createEmptyFile(file);
+
+    // ext4 allows 65000 links per file.
+    TooManyHardLinksException failure = null;
+    for (int i = 0; i < 65000 && failure == null; i++) {
+      try {
+        file.createHardLink(absolutize("link" + i));
+      } catch (TooManyHardLinksException e) {
+        failure = e;
+      }
+    }
+    assumeTrue("The file system has a higher limit or none", failure != null);
+
+    assertThat(absolutize("link0").delete()).isTrue();
+    file.createHardLink(absolutize("another-link"));
   }
 
   @Test
