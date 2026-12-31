@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.buildeventstream;
 import static com.google.common.truth.Truth.assertThat;
 
 import com.google.devtools.build.lib.buildeventstream.PathConverter.FileUriPathConverter;
+import java.net.URI;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -35,5 +36,27 @@ public class PathConverterTest {
     // See https://blogs.msdn.microsoft.com/ie/2006/12/06/file-uris-in-windows/
     assertThat(FileUriPathConverter.pathToUriString("C:/Temp/Foo Bar.txt"))
         .isEqualTo("file:///C:/Temp/Foo%20Bar.txt");
+  }
+
+  @Test
+  public void matchesJavaUriForEachAsciiCharacter() throws Exception {
+    for (char c = 0; c < 128; c++) {
+      assertMatchesJavaUri("/root/" + c + "/file");
+    }
+  }
+
+  @Test
+  public void matchesJavaUriForWindowsAndEscapedPaths() throws Exception {
+    assertMatchesJavaUri("");
+    assertMatchesJavaUri("//host/share");
+    assertMatchesJavaUri("C:/bin/external/rules_cc+/tool.exe");
+    assertMatchesJavaUri("C:\\Temp\\file.txt");
+    assertMatchesJavaUri("/é/%2F?#");
+  }
+
+  private static void assertMatchesJavaUri(String path) throws Exception {
+    String absolutePath = path.startsWith("/") ? path : "/" + path;
+    URI uri = new URI("file", "", absolutePath, null, null);
+    assertThat(FileUriPathConverter.pathToUriString(path)).isEqualTo(uri.toString());
   }
 }
