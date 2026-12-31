@@ -33,6 +33,8 @@ public final class NativePosixFilesExceptionTest {
         .isEqualTo(PosixError.EACCES);
     assertThat(new NativePosixFilesException("msg", PosixError.ELOOP).getError())
         .isEqualTo(PosixError.ELOOP);
+    assertThat(new NativePosixFilesException("msg", PosixError.EMLINK).getError())
+        .isEqualTo(PosixError.EMLINK);
     assertThat(new NativePosixFilesException("msg", PosixError.ETIMEDOUT).getError())
         .isEqualTo(PosixError.ETIMEDOUT);
     assertThat(new NativePosixFilesException("msg", PosixError.OTHER).getError())

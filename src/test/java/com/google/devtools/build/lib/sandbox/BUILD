@@ -53,6 +53,7 @@ java_test(
         [
             "AbstractContainerizingSandboxedSpawnTest.java",
             "AsynchronousTreeDeleterTest.java",
+            "HardlinkedSandboxedSpawnTest.java",
             "SandboxHelpersTest.java",
             "SandboxModuleTest.java",
             "SandboxOptionsTest.java",

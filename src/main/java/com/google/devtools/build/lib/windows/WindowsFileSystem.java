@@ -117,6 +117,18 @@ public class WindowsFileSystem extends JavaIoFileSystem {
     }
   }
 
+  // Files.createLink doesn't tell apart why a link failed, except in a translated message.
+  @Override
+  public void createFSDependentHardLink(PathFragment linkPath, PathFragment originalPath)
+      throws IOException {
+    try {
+      WindowsFileOperations.createHardLink(
+          getNioPath(linkPath).toString(), getNioPath(originalPath).toString());
+    } catch (InvalidPathException e) {
+      throw new IOException(linkPath.getPathString() + ERR_NO_SUCH_FILE_OR_DIR, e);
+    }
+  }
+
   @Override
   public PathFragment readSymbolicLink(PathFragment path) throws IOException {
     return PathFragment.create(readSymbolicLinkRaw(path));

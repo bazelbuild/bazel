@@ -28,6 +28,7 @@ import com.google.devtools.build.lib.vfs.FileStatus;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.Symlinks;
+import com.google.devtools.build.lib.vfs.TooManyHardLinksException;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.HashSet;
@@ -101,15 +102,22 @@ public class HardlinkedSandboxedSpawn extends AbstractContainerizingSandboxedSpa
   }
 
   private void hardLinkOrCopy(Path source, Path target) throws IOException {
-    try {
-      source.createHardLink(target);
-    } catch (IOException e) {
-      if (sandboxDebug) {
-        logger.atInfo().log(
-            "File %s could not be hardlinked, file will be copied instead.", source);
+    boolean retry;
+    do {
+      try {
+        source.createHardLink(target);
+        return;
+      } catch (TooManyHardLinksException e) {
+        // Sandboxes that wait for their deletion hold some of the links.
+        retry = !Thread.currentThread().isInterrupted() && treeDeleter.deletePendingTree();
+      } catch (IOException e) {
+        retry = false;
       }
-      FileSystemUtils.copyFile(source, target);
+    } while (retry);
+    if (sandboxDebug) {
+      logger.atInfo().log("File %s could not be hardlinked, file will be copied instead.", source);
     }
+    FileSystemUtils.copyFile(source, target);
   }
 
   /**

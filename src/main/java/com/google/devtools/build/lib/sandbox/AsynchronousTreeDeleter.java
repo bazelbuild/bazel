@@ -151,6 +151,17 @@ public class AsynchronousTreeDeleter implements TreeDeleter {
   }
 
   @Override
+  public boolean deletePendingTree() {
+    Runnable deletion =
+        checkNotNull(service, "Cannot call deletePendingTree after shutdown").getQueue().poll();
+    if (deletion == null) {
+      return false;
+    }
+    deletion.run();
+    return true;
+  }
+
+  @Override
   public void shutdown() {
     if (service != null) {
       logger.atInfo().log("Finishing %d pending async tree deletions", service.getTaskCount());

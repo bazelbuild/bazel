@@ -17,8 +17,10 @@ package com.google.devtools.build.lib.windows;
 import static com.google.devtools.build.lib.util.StringEncoding.platformToInternal;
 
 import com.google.devtools.build.lib.jni.JniLoader;
+import com.google.devtools.build.lib.vfs.FileAccessException;
 import com.google.devtools.build.lib.vfs.FileSystem.NotASymlinkException;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.TooManyHardLinksException;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.AccessDeniedException;
@@ -79,6 +81,13 @@ public class WindowsFileOperations {
   private static final int CREATE_SYMLINK_SUCCESS = 0;
   // CREATE_SYMLINK_ERROR = 1;
 
+  // Keep CREATE_HARD_LINK_* values in sync with src/main/native/windows/file.h.
+  private static final int CREATE_HARD_LINK_SUCCESS = 0;
+  // CREATE_HARD_LINK_ERROR = 1;
+  private static final int CREATE_HARD_LINK_DOES_NOT_EXIST = 2;
+  private static final int CREATE_HARD_LINK_ACCESS_DENIED = 3;
+  private static final int CREATE_HARD_LINK_TOO_MANY_LINKS = 4;
+
   // Keep DELETE_PATH_* values in sync with src/main/native/windows/file.h.
   private static final int DELETE_PATH_SUCCESS = 0;
   // DELETE_PATH_ERROR = 1;
@@ -103,6 +112,8 @@ public class WindowsFileOperations {
 
   private static native int nativeCreateSymlink(
       String name, String target, boolean isDirectory, String[] error);
+
+  private static native int nativeCreateHardLink(String name, String target, String[] error);
 
   private static native int nativeReadSymlinkOrJunction(
       String name, String[] result, String[] error);
@@ -225,6 +236,37 @@ public class WindowsFileOperations {
         platformToInternal(
             String.format(
                 "Cannot create symlink (name=%s, target=%s): %s", name, target, error[0])));
+  }
+
+  /**
+   * Creates a hard link at {@code name} to the file {@code target}.
+   *
+   * @throws TooManyHardLinksException if the file has as many links as the file system allows
+   */
+  public static void createHardLink(String name, String target) throws IOException {
+    String[] error = new String[] {null};
+    int result =
+        nativeCreateHardLink(
+            WindowsPathOperations.addUncPrefixAndUseBackslashes(name),
+            WindowsPathOperations.addUncPrefixAndUseBackslashes(target),
+            error);
+    if (result == CREATE_HARD_LINK_SUCCESS) {
+      return;
+    }
+    String paths = platformToInternal(name + " -> " + target);
+    throw switch (result) {
+      case CREATE_HARD_LINK_DOES_NOT_EXIST ->
+          new FileNotFoundException(paths + " (No such file or directory)");
+      case CREATE_HARD_LINK_ACCESS_DENIED ->
+          new FileAccessException(paths + " (Permission denied)");
+      case CREATE_HARD_LINK_TOO_MANY_LINKS ->
+          new TooManyHardLinksException(paths + " (Too many links)");
+      // This is CREATE_HARD_LINK_ERROR (1). The JNI code puts a custom message in 'error[0]'.
+      default ->
+          new IOException(
+              String.format(
+                  "Cannot create hard link (%s): %s", paths, platformToInternal(error[0])));
+    };
   }
 
   public static String readSymlinkOrJunction(String name) throws IOException {

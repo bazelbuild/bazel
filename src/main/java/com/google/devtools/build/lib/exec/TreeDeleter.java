@@ -36,6 +36,15 @@ public interface TreeDeleter {
    */
   void deleteTree(Path path) throws IOException;
 
+  /**
+   * Deletes one of the trees that still wait for their deletion, on the calling thread.
+   *
+   * @return whether there was such a tree
+   */
+  default boolean deletePendingTree() {
+    return false;
+  }
+
   /** Shuts down the tree deleter and cleans up pending operations, if any. */
   void shutdown();
 }
