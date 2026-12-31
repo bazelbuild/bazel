@@ -17,7 +17,9 @@ import static com.google.common.truth.Truth.assertThat;
 
 import com.google.devtools.build.lib.testutil.MoreAsserts;
 import com.google.devtools.build.lib.util.io.AnsiTerminalPrinter.Mode;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -47,6 +49,31 @@ public class AnsiTerminalPrinterTest {
 
   private void assertRegex(String regex) {
     MoreAsserts.assertStdoutContainsRegex(regex, stream.toString(), "");
+  }
+
+  @Test
+  public void defaultPrinterFlushesStandaloneColorChange() {
+    printer = new AnsiTerminalPrinter(new BufferedOutputStream(stream), /* useColor= */ true);
+
+    printer.print(Mode.INFO.toString());
+
+    assertThat(stream.toString(StandardCharsets.US_ASCII)).isEqualTo("\033[0m\033[32m");
+  }
+
+  @Test
+  public void rawOutputFollowsBufferedTextAndColors() throws Exception {
+    printer = AnsiTerminalPrinter.buffered(stream, /* useColor= */ true);
+
+    printer.print("before" + Mode.INFO + "green");
+    assertThat(stream.size()).isEqualTo(0);
+
+    printer.getOutputStream().write('!');
+    assertThat(stream.toString(StandardCharsets.US_ASCII)).isEqualTo("before\033[0m\033[32mgreen!");
+
+    printer.print(Mode.DEFAULT + "after");
+    printer.flush();
+    assertThat(stream.toString(StandardCharsets.US_ASCII))
+        .isEqualTo("before\033[0m\033[32mgreen!\033[0mafter");
   }
 
   @Test

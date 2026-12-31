@@ -109,11 +109,6 @@ public class TestCommand implements BlazeCommand {
       env.getReporter().handle(Event.warn(STREAMED_OUTPUT_WARNING));
     }
 
-    AnsiTerminalPrinter printer =
-        new AnsiTerminalPrinter(
-            env.getReporter().getOutErr().getOutputStream(),
-            options.getOptions(UiOptions.class).useColor());
-
     // Initialize test handler.
     AggregatingTestListener testListener =
         new AggregatingTestListener(
@@ -122,14 +117,11 @@ public class TestCommand implements BlazeCommand {
             env.getEventBus());
 
     env.getEventBus().register(testListener);
-    return doTest(env, options, testListener, printer);
+    return doTest(env, options, testListener);
   }
 
   private BlazeCommandResult doTest(
-      CommandEnvironment env,
-      OptionsParsingResult options,
-      AggregatingTestListener testListener,
-      AnsiTerminalPrinter printer) {
+      CommandEnvironment env, OptionsParsingResult options, AggregatingTestListener testListener) {
     BlazeRuntime runtime = env.getRuntime();
     // Run simultaneous build and test.
     List<String> targets;
@@ -241,17 +233,26 @@ public class TestCommand implements BlazeCommand {
       return BlazeCommandResult.detailedExitCode(detailedExitCode);
     }
 
-    DetailedExitCode testResults =
-        analyzeTestResults(
-            request, buildResult, testListener, options, env, printer, mainRepoMapping);
+    DetailedExitCode testResults;
+    var printer =
+        AnsiTerminalPrinter.buffered(
+            env.getReporter().getOutErr().getOutputStream(),
+            options.getOptions(UiOptions.class).useColor());
+    try {
+      testResults =
+          analyzeTestResults(
+              request, buildResult, testListener, options, env, printer, mainRepoMapping);
 
-    if (testResults.isSuccess() && !buildResult.getSuccess()) {
-      // If all tests run successfully, test summary should include warning if
-      // there were build errors not associated with the test targets.
-      printer.printLn(
-          AnsiTerminalPrinter.Mode.ERROR
-              + "All tests passed but there were other errors during the build.\n"
-              + AnsiTerminalPrinter.Mode.DEFAULT);
+      if (testResults.isSuccess() && !buildResult.getSuccess()) {
+        // If all tests run successfully, test summary should include warning if
+        // there were build errors not associated with the test targets.
+        printer.printLn(
+            AnsiTerminalPrinter.Mode.ERROR
+                + "All tests passed but there were other errors during the build.\n"
+                + AnsiTerminalPrinter.Mode.DEFAULT);
+      }
+    } finally {
+      printer.flush();
     }
 
     DetailedExitCode detailedExitCode =

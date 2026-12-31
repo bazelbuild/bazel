@@ -39,6 +39,24 @@ import org.junit.runners.JUnit4;
 public class SynchronizedOutputStreamTest {
 
   @Test
+  public void chunksNeverSplitASupplementaryCharacter() throws IOException {
+    String globe = "\uD83C\uDF0D";
+    byte[] bytes = ("a" + globe + globe + "b").getBytes(StandardCharsets.UTF_8);
+
+    for (int chunkSize : ImmutableList.of(1, 2)) {
+      var stream =
+          new SynchronizedOutputStream(
+              /* maxBufferedLength= */ 1, chunkSize, /* isStderr= */ false);
+      BuildEventStreamer streamer = mock(BuildEventStreamer.class);
+      doAnswer(inv -> true).when(streamer).canBufferProgressWrite(false);
+      stream.registerStreamer(streamer);
+      stream.write(bytes);
+
+      assertThat(stream.readAndReset()).containsExactly("a", globe, globe, "b").inOrder();
+    }
+  }
+
+  @Test
   public void testReadAndResetReturnsChunkedWritesSinceLastCall() throws IOException {
     SynchronizedOutputStream underTest =
         new SynchronizedOutputStream(
