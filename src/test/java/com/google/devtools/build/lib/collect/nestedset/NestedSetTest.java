@@ -40,6 +40,7 @@ import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.protobuf.ByteString;
+import java.lang.ref.Reference;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -481,6 +482,22 @@ public final class NestedSetTest {
 
     assertThat(second).isEqualTo(first);
     assertThat(second).isNotSameInstanceAs(first);
+  }
+
+  @Test
+  public void toList_withCachedTransitiveChild_preservesFirstOccurrenceInEveryOrder() {
+    for (Order order : Order.values()) {
+      var pair = NestedSetBuilder.<String>newBuilder(order).add("a").add("b").build();
+      var child = NestedSetBuilder.<String>newBuilder(order).addTransitive(pair).add("c").build();
+      var parent =
+          NestedSetBuilder.<String>newBuilder(order).addTransitive(child).add("b").add("d").build();
+      var cold = parent.toList();
+      parent.clearCachedListRepresentation();
+
+      var cachedChild = child.toList();
+      assertWithMessage("order %s", order).that(parent.toList()).isEqualTo(cold);
+      Reference.reachabilityFence(cachedChild);
+    }
   }
 
   @Test
