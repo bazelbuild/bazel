@@ -382,17 +382,15 @@ public class SandboxHelpersTest {
     Map<PathFragment, Path> files = new HashMap<>();
     files.put(emptyInput, null);
     SandboxInputs inputs = new SandboxInputs(files, ImmutableMap.of(), ImmutableMap.of());
+    Path realExecRoot = scratch.getFileSystem().getPath("/real_execroot");
     SandboxContents contents =
         SandboxHelpers.createContentMap(
-            workDir,
-            scratch.getFileSystem().getPath("/real_execroot"),
-            inputs,
-            SandboxOutputs.getEmptyInstance());
+            workDir, realExecRoot, inputs, SandboxOutputs.getEmptyInstance());
     clock.advanceMillis(1);
     long timestamp = SandboxHelpers.takeContentMapTimestamp(workDir.getParentDirectory());
 
     Path unexpectedFile = scratch.file("/execroot/api/unexpected", "unexpected");
-    SandboxHelpers.updateContentMap(workDir.getParentDirectory(), timestamp, contents);
+    SandboxHelpers.updateContentMap(workDir.getParentDirectory(), realExecRoot, timestamp, contents);
 
     assertThat(emptyFile.isFile()).isTrue();
     assertThat(unexpectedFile.exists()).isFalse();
@@ -411,27 +409,50 @@ public class SandboxHelpersTest {
     knownSymlink.getParentDirectory().createDirectoryAndParents();
     knownSymlink.createSymbolicLink(sourceFile.asFragment());
 
+    PathFragment retargetedInput = PathFragment.create("pkg/retargeted.txt");
+    Path retargeted = workDir.getRelative(retargetedInput);
+    retargeted.createSymbolicLink(sourceFile);
+    PathFragment explicitInput = PathFragment.create("pkg/explicit.txt");
+    PathFragment literalTarget = PathFragment.create("input.txt");
+    Path explicit = workDir.getRelative(explicitInput);
+    explicit.createSymbolicLink(literalTarget);
+    PathFragment changedExplicitInput = PathFragment.create("pkg/changed-explicit.txt");
+    Path changedExplicit = workDir.getRelative(changedExplicitInput);
+    changedExplicit.createSymbolicLink(literalTarget);
+
     Map<PathFragment, Path> files = new HashMap<>();
     files.put(knownInput, sourceFile);
-    SandboxInputs inputs = new SandboxInputs(files, ImmutableMap.of(), ImmutableMap.of());
+    files.put(retargetedInput, sourceFile);
+    SandboxInputs inputs =
+        new SandboxInputs(
+            files,
+            ImmutableMap.of(),
+            ImmutableMap.of(explicitInput, literalTarget, changedExplicitInput, literalTarget));
+    Path realExecRoot = sourceFile.getParentDirectory();
     SandboxContents contents =
         SandboxHelpers.createContentMap(
-            workDir, sourceFile.getParentDirectory(), inputs, SandboxOutputs.getEmptyInstance());
+            workDir, realExecRoot, inputs, SandboxOutputs.getEmptyInstance());
     clock.advanceMillis(1);
     long timestamp = SandboxHelpers.takeContentMapTimestamp(workDir.getParentDirectory());
 
     Path unexpectedSymlink = workDir.getRelative("pkg/unexpected");
     unexpectedSymlink.createSymbolicLink(sourceFile.asFragment());
+    retargeted.delete();
+    retargeted.createSymbolicLink(PathFragment.create("/other/input.txt"));
+    changedExplicit.delete();
+    changedExplicit.createSymbolicLink(sourceFile);
     FileSystemUtils.appendIsoLatin1(sourceFile, "_modified");
 
-    SandboxHelpers.updateContentMap(workDir.getParentDirectory(), timestamp, contents);
+    SandboxHelpers.updateContentMap(workDir.getParentDirectory(), realExecRoot, timestamp, contents);
 
-    assertThat(knownSymlink.isSymbolicLink()).isTrue();
-    assertThat(unexpectedSymlink.exists()).isFalse();
-    assertThat(contents.dirMap().get("execroot").dirMap().get("pkg").fileMap())
-        .containsEntry("input.txt", PathFragment.create("input.txt"));
-    assertThat(contents.dirMap().get("execroot").dirMap().get("pkg").fileMap())
-        .doesNotContainKey("unexpected");
+    assertThat(knownSymlink.readSymbolicLink()).isEqualTo(sourceFile.asFragment());
+    assertThat(explicit.readSymbolicLink()).isEqualTo(literalTarget);
+    assertThat(unexpectedSymlink.exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(retargeted.exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(changedExplicit.exists(Symlinks.NOFOLLOW)).isFalse();
+    SandboxContents pkg = contents.dirMap().get("execroot").dirMap().get("pkg");
+    assertThat(pkg.fileMap()).containsExactly("input.txt", PathFragment.create("input.txt"));
+    assertThat(pkg.symlinkMap()).containsExactly("explicit.txt", literalTarget);
   }
 
   @Test
@@ -900,41 +921,72 @@ public class SandboxHelpersTest {
   }
 
   @Test
-  public void updateContentMap_detectsAndDeletesModifiedRegularFiles() throws Exception {
+  public void updateContentMap_detectsModifiedEmptyInputInUnchangedDirectory(
+      @TestParameter boolean changePermissions) throws Exception {
     ManualClock clock = new ManualClock();
     Scratch scratch = new Scratch(new InMemoryFileSystem(clock, DigestHashFunction.SHA256));
     Path workDir = scratch.dir("/execroot");
-    Path unmodifiedFile = scratch.file("/execroot/api/unmodified.txt", "");
-    Path modifiedFile = scratch.file("/execroot/api/modified.txt", "");
+    Path unmodifiedFile = scratch.file("/execroot/api/unmodified.txt");
+    Path modifiedFile = scratch.file("/execroot/api/modified.txt");
     PathFragment unmodifiedInput = PathFragment.create("api/unmodified.txt");
     PathFragment modifiedInput = PathFragment.create("api/modified.txt");
     Map<PathFragment, Path> files = new HashMap<>();
     files.put(unmodifiedInput, null);
     files.put(modifiedInput, null);
     SandboxInputs inputs = new SandboxInputs(files, ImmutableMap.of(), ImmutableMap.of());
+    Path realExecRoot = scratch.getFileSystem().getPath("/real_execroot");
     SandboxContents contents =
         SandboxHelpers.createContentMap(
-            workDir,
-            scratch.getFileSystem().getPath("/real_execroot"),
-            inputs,
-            SandboxOutputs.getEmptyInstance());
+            workDir, realExecRoot, inputs, SandboxOutputs.getEmptyInstance());
     clock.advanceMillis(1);
     long timestamp = SandboxHelpers.takeContentMapTimestamp(workDir.getParentDirectory());
 
-    Path unexpectedFile = scratch.file("/execroot/api/unexpected.txt", "unexpected");
-    FileSystemUtils.appendIsoLatin1(modifiedFile, "modified");
+    long parentCtime = modifiedFile.getParentDirectory().stat().getLastChangeTimeNanos();
+    if (changePermissions) {
+      modifiedFile.setReadable(false);
+    } else {
+      FileSystemUtils.appendIsoLatin1(modifiedFile, "modified");
+    }
+    assertThat(modifiedFile.getParentDirectory().stat().getLastChangeTimeNanos())
+        .isEqualTo(parentCtime);
+    assertThat(modifiedFile.stat().getLastChangeTimeNanos()).isEqualTo(timestamp);
 
-    SandboxHelpers.updateContentMap(workDir.getParentDirectory(), timestamp, contents);
+    SandboxHelpers.updateContentMap(workDir.getParentDirectory(), realExecRoot, timestamp, contents);
 
     assertThat(unmodifiedFile.exists()).isTrue();
     assertThat(modifiedFile.exists()).isFalse();
-    assertThat(unexpectedFile.exists()).isFalse();
     assertThat(contents.dirMap().get("execroot").dirMap().get("api").fileMap())
         .containsEntry("unmodified.txt", null);
     assertThat(contents.dirMap().get("execroot").dirMap().get("api").fileMap())
         .doesNotContainKey("modified.txt");
-    assertThat(contents.dirMap().get("execroot").dirMap().get("api").fileMap())
-        .doesNotContainKey("unexpected.txt");
+  }
+
+  @Test
+  public void updateContentMap_doesNotFollowReplacedEmptyInput() throws Exception {
+    ManualClock clock = new ManualClock();
+    Scratch scratch = new Scratch(new InMemoryFileSystem(clock, DigestHashFunction.SHA256));
+    Path workDir = scratch.dir("/sandbox/execroot");
+    Path realExecRoot = scratch.dir("/real_execroot");
+    Path input = scratch.file("/sandbox/execroot/api/empty");
+    Path target = scratch.file("/real_execroot/empty");
+    Map<PathFragment, Path> files = new HashMap<>();
+    files.put(PathFragment.create("api/empty"), null);
+    SandboxContents contents =
+        SandboxHelpers.createContentMap(
+            workDir,
+            realExecRoot,
+            new SandboxInputs(files, ImmutableMap.of(), ImmutableMap.of()),
+            SandboxOutputs.getEmptyInstance());
+    clock.advanceMillis(1);
+    long timestamp = SandboxHelpers.takeContentMapTimestamp(workDir.getParentDirectory());
+    input.delete();
+    input.createSymbolicLink(target);
+
+    SandboxHelpers.updateContentMap(workDir.getParentDirectory(), realExecRoot, timestamp, contents);
+
+    assertThat(input.exists(Symlinks.NOFOLLOW)).isFalse();
+    assertThat(target.exists()).isTrue();
+    assertThat(contents.dirMap().get("execroot").dirMap().get("api").fileMap()).isEmpty();
   }
 
   @Test
@@ -989,7 +1041,7 @@ public class SandboxHelpersTest {
     Path sandbox1 = trackingScratch.dir("/sandbox_stash_reuse/1");
     Path execroot1 = sandbox1.getChild("execroot");
     execroot1.createDirectoryAndParents();
-    Path file1 = trackingScratch.file("/sandbox_stash_reuse/1/execroot/file.txt", "content");
+    Path file1 = trackingScratch.file("/sandbox_stash_reuse/1/execroot/file.txt");
 
     SandboxOptions options =
         Options.parse(
@@ -1009,6 +1061,7 @@ public class SandboxHelpersTest {
 
       SandboxStash.stashSandbox(
           sandbox1,
+          sandboxBase,
           "Mnemonic",
           ImmutableMap.of(),
           SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
@@ -1060,7 +1113,7 @@ public class SandboxHelpersTest {
     Path sandbox1 = scratch.dir("/sandbox_stash_immediate/1");
     Path execroot1 = sandbox1.getChild("execroot");
     execroot1.createDirectoryAndParents();
-    Path file1 = scratch.file("/sandbox_stash_immediate/1/execroot/file.txt", "content");
+    Path file1 = scratch.file("/sandbox_stash_immediate/1/execroot/file.txt");
 
     SandboxStash.initialize(sandboxBase, options, new SynchronousTreeDeleter());
     try {
@@ -1074,6 +1127,7 @@ public class SandboxHelpersTest {
 
       SandboxStash.stashSandbox(
           sandbox1,
+          sandboxBase,
           "Mnemonic",
           ImmutableMap.of(),
           SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
@@ -1127,10 +1181,7 @@ public class SandboxHelpersTest {
         Path sandbox = scratch.dir("/sandbox_stash_concurrent/source_" + i);
         Path execroot = sandbox.getChild("execroot");
         execroot.createDirectoryAndParents();
-        Path file =
-            scratch.file(
-                execroot.getChild("file_" + i + ".txt").asFragment().getPathString(),
-                "content_" + i);
+        Path file = scratch.file(execroot.getChild("file_" + i + ".txt").getPathString());
         SandboxContents contents = new SandboxContents();
         contents.fileMap().put("file_" + i + ".txt", null);
         SandboxStash.setPathContents(sandbox, contents);
@@ -1138,6 +1189,7 @@ public class SandboxHelpersTest {
 
         SandboxStash.stashSandbox(
             sandbox,
+            sandboxBase,
             "Mnemonic",
             ImmutableMap.of(),
             SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
@@ -1244,7 +1296,13 @@ public class SandboxHelpersTest {
       assertThat(stash).isNotNull();
 
       SandboxStash.stashSandbox(
-          sandbox1, "TestRunner", firstEnv, testOutputs, new SynchronousTreeDeleter(), null);
+          sandbox1,
+          sandboxBase,
+          "TestRunner",
+          firstEnv,
+          testOutputs,
+          new SynchronousTreeDeleter(),
+          null);
 
       Path stashDir = sandboxBase.getChild(SandboxStash.SANDBOX_STASH_BASE).getChild("TestRunner");
       Path stashedSandbox = Iterables.getOnlyElement(stashDir.getDirectoryEntries());
@@ -1354,6 +1412,7 @@ public class SandboxHelpersTest {
         scratch.file(sandbox.getRelative("execroot/" + pkg + "/marker").getPathString());
         SandboxStash.stashSandbox(
             sandbox,
+            sandboxBase,
             "Mnemonic",
             ImmutableMap.of(),
             outputs,
@@ -1391,7 +1450,7 @@ public class SandboxHelpersTest {
     Path sandbox = scratch.dir("/sandbox_stash_cache/1");
     Path execroot = sandbox.getChild("execroot");
     execroot.createDirectoryAndParents();
-    Path file = scratch.file("/sandbox_stash_cache/1/execroot/file.txt", "content");
+    Path file = scratch.file("/sandbox_stash_cache/1/execroot/file.txt");
 
     SandboxStash.initialize(sandboxBase, options, new SynchronousTreeDeleter());
     try {
@@ -1405,6 +1464,7 @@ public class SandboxHelpersTest {
 
       SandboxStash.stashSandbox(
           sandbox,
+          sandboxBase,
           "Mnemonic",
           ImmutableMap.of(),
           SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
@@ -1462,9 +1522,7 @@ public class SandboxHelpersTest {
                     Path sandbox = scratch.dir("/sandbox_stash_clear_race/thread_" + threadId);
                     Path execroot = sandbox.getChild("execroot");
                     execroot.createDirectoryAndParents();
-                    Path file =
-                        scratch.file(
-                            execroot.getChild("file.txt").asFragment().getPathString(), "data");
+                    Path file = scratch.file(execroot.getChild("file.txt").getPathString());
 
                     SandboxContents contents = new SandboxContents();
                     contents.fileMap().put("file.txt", null);
@@ -1473,6 +1531,7 @@ public class SandboxHelpersTest {
 
                     SandboxStash.stashSandbox(
                         sandbox,
+                        sandboxBase,
                         "Mnemonic_" + threadId,
                         ImmutableMap.of(),
                         SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),
@@ -1537,6 +1596,7 @@ public class SandboxHelpersTest {
               ImmutableSet.of(PathFragment.create("test.xml")), ImmutableSet.of());
       SandboxStash.stashSandbox(
           xmlSpawnSandbox,
+          sandboxBase,
           "TestRunner",
           ImmutableMap.of(),
           singleOutput,
@@ -1552,6 +1612,7 @@ public class SandboxHelpersTest {
       SandboxStash.setPathContents(abortedSandbox, new SandboxContents());
       SandboxStash.stashSandbox(
           abortedSandbox,
+          sandboxBase,
           "Mnemonic",
           ImmutableMap.of(),
           SandboxOutputs.create(ImmutableSet.of(), ImmutableSet.of()),

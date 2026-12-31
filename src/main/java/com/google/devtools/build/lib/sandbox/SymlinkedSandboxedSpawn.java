@@ -140,7 +140,7 @@ public class SymlinkedSandboxedSpawn extends AbstractContainerizingSandboxedSpaw
   @Override
   public void delete() {
     SandboxStash.stashSandbox(
-        sandboxPath, mnemonic, getEnvironment(), outputs, treeDeleter, targetLabel);
+        sandboxPath, execRoot, mnemonic, getEnvironment(), outputs, treeDeleter, targetLabel);
     super.delete();
   }
 
