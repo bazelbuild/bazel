@@ -49,9 +49,9 @@ public abstract non-sealed class InMemoryContentInfo implements FileStatus, Inod
   @GuardedBy("this")
   private long lastChangeTimeNanos;
 
-  /** Stores the file's permission bits. */
-  @GuardedBy("this")
-  private int permissions = 0644;
+  // Path traversal reads this word for every component. Writers still hold the inode lock
+  // across read-modify-write operations and changes to the timestamp.
+  private volatile int permissions = 0644;
 
   protected InMemoryContentInfo(Clock clock) {
     this.clock = checkNotNull(clock, "clock");
@@ -185,7 +185,7 @@ public abstract non-sealed class InMemoryContentInfo implements FileStatus, Inod
     markChangeTime();
   }
 
-  private synchronized boolean checkPermissions(int mask) {
+  private boolean checkPermissions(int mask) {
     return (permissions & mask) != 0;
   }
 

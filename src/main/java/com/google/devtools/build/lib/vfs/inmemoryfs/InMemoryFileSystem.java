@@ -42,6 +42,7 @@ import java.util.Collection;
 import java.util.Deque;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import javax.annotation.Nullable;
 
 /**
@@ -155,11 +156,12 @@ public class InMemoryFileSystem extends FileSystem {
    * succeeds even if 'child' names a non-empty directory; we need that for renameTo. 'child' must
    * be a member of its parent directory, however. Fails if the directory was read-only.
    */
-  private static void unlink(InMemoryDirectoryInfo dir, String child, PathFragment errorPath)
+  private void unlink(InMemoryDirectoryInfo dir, String child, PathFragment errorPath)
       throws IOException {
     if (!dir.isExecutable() || !dir.isWritable()) {
       throw Errno.EACCES.exception(errorPath);
     }
+    directory = null;
     dir.removeChild(child);
   }
 
@@ -353,12 +355,25 @@ public class InMemoryFileSystem extends FileSystem {
    *
    * <p>May fail with ENOTDIR, or any exception from pathWalk.
    */
-  private InodeOrErrno getDirectoryErrno(PathFragment path) {
-    return switch (pathWalkErrno(path, OnEnoent.HALT)) {
-      case Errno error -> error;
-      case InMemoryContentInfo dirInfo -> dirInfo.isDirectory() ? dirInfo : Errno.ENOTDIR;
-    };
+  private synchronized InodeOrErrno getDirectoryErrno(PathFragment path) {
+    if (directory != null && directory.path().equals(path)) {
+      return directory.inode();
+    }
+    InodeOrErrno result = pathWalkErrno(path, OnEnoent.HALT);
+    if (result instanceof InMemoryContentInfo inode) {
+      if (!inode.isDirectory()) {
+        return Errno.ENOTDIR;
+      }
+      directory = new DirectoryLookup(path, inode.asDirectory());
+    }
+    return result;
   }
+
+  // Sibling lookups tend to arrive together. A successful walk remains valid until a component
+  // is unlinked (including renames) or an ancestor's search permission changes. Never cache misses.
+  private record DirectoryLookup(PathFragment path, InMemoryDirectoryInfo inode) {}
+
+  @Nullable private transient DirectoryLookup directory;
 
   /**
    * Given 'path', returns the existing directory inode it designates, following symbolic links.
@@ -401,10 +416,18 @@ public class InMemoryFileSystem extends FileSystem {
   /** Version of stat that returns an InodeOrErrno of the input path. */
   @CheckReturnValue
   protected InodeOrErrno inodeStatErrno(PathFragment path, boolean followSymlinks) {
-    if (followSymlinks) {
-      return pathWalkErrno(path, OnEnoent.HALT);
+    if (!followSymlinks) {
+      return isRootDirectory(path) ? rootInode : noFollowStatErrno(path);
     }
-    return isRootDirectory(path) ? rootInode : noFollowStatErrno(path);
+    if (path.getDriveStrLength() == 1 && !isRootDirectory(path)) {
+      // Plain children can reuse their parent lookup. A final symlink needs a complete
+      // walk to honor the traversal limit and relative targets that reach into the parent.
+      InodeOrErrno leaf = noFollowStatErrno(path);
+      if (!(leaf instanceof InMemoryLinkInfo)) {
+        return leaf;
+      }
+    }
+    return pathWalkErrno(path, OnEnoent.HALT);
   }
 
   private InMemoryContentInfo inodeStat(PathFragment path, boolean followSymlinks)
@@ -436,8 +459,19 @@ public class InMemoryFileSystem extends FileSystem {
 
   @Override
   public void chmod(PathFragment path, int permissions) throws IOException {
-    InMemoryContentInfo status = inodeStat(path, true);
-    status.chmod(permissions);
+    chmod(inodeStat(path, true), permissions);
+  }
+
+  /** Changes permissions on an already resolved inode. */
+  protected final void chmod(InMemoryContentInfo inode, int permissions) {
+    if (inode.isDirectory()) {
+      synchronized (this) {
+        directory = null;
+        inode.chmod(permissions);
+      }
+    } else {
+      inode.chmod(permissions);
+    }
   }
 
   @Override
@@ -473,6 +507,9 @@ public class InMemoryFileSystem extends FileSystem {
   @Override
   public synchronized void setExecutable(PathFragment path, boolean executable) throws IOException {
     InMemoryContentInfo status = inodeStat(path, true);
+    if (status.isDirectory()) {
+      directory = null;
+    }
     status.setExecutable(executable);
   }
 
@@ -528,6 +565,27 @@ public class InMemoryFileSystem extends FileSystem {
       throw error.exception(path);
     }
     return true;
+  }
+
+  /**
+   * Adds ordinary files to a newly created directory, walking the parent path just once. The
+   * caller must still validate repository paths before constructing the entries. An existing
+   * entry must never be overwritten or followed through a symlink by this operation.
+   */
+  protected final synchronized void insertFiles(
+      PathFragment directory, Map<String, ? extends FileInfo> files) throws IOException {
+    InMemoryDirectoryInfo parent = getDirectory(directory);
+    if (!parent.isExecutable() || !parent.isWritable()) {
+      throw Errno.EACCES.exception(directory);
+    }
+    for (var entry : files.entrySet()) {
+      String name = entry.getKey();
+      PathFragment child = directory.getChild(name);
+      if (parent.getChild(name) != null) {
+        throw Errno.EEXIST.exception(child);
+      }
+      parent.addChild(name, entry.getValue());
+    }
   }
 
   @Override
