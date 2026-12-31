@@ -76,8 +76,10 @@ import com.google.devtools.common.options.ConstructionException;
 import com.google.devtools.common.options.OpaqueOptionsData;
 import com.google.devtools.common.options.OptionAndRawValue;
 import com.google.devtools.common.options.OptionPriority.PriorityCategory;
+import com.google.devtools.common.options.OptionValueDescription;
 import com.google.devtools.common.options.OptionsParser;
 import com.google.devtools.common.options.OptionsParsingResult;
+import com.google.devtools.common.options.ParsedOptionDescription;
 import com.google.devtools.common.options.TriState;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.protobuf.Any;
@@ -449,7 +451,11 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
     } else if (commonOptions.getEnableTracer() == TriState.AUTO) {
       boolean commandSupportsProfile =
           commandName.equals("query") || commandAnnotation.buildPhase().analyzes();
-      tracerEnabled = commandSupportsProfile || commonOptions.getProfilePath() != null;
+      // Ignore inherited or --config-expanded --profile on non-profiling commands.
+      tracerEnabled =
+          commandSupportsProfile
+              || (commonOptions.getProfilePath() != null
+                  && isProfileExplicitlySetOnCommandLine(options));
     }
     MemoryOptimizations.allowNonDeterministicEfficacy.set(
         commonOptions.getExperimentalNonDeterministicMemoryOptimizations());
@@ -1070,6 +1076,20 @@ public class BlazeCommandDispatcher implements CommandDispatcher {
 
   private void setShutdownReason(String shutdownReason) {
     this.shutdownReason.compareAndSet(null, shutdownReason);
+  }
+
+  private static boolean isProfileExplicitlySetOnCommandLine(OptionsParsingResult options) {
+    OptionValueDescription valueDescription = options.getOptionValueDescription("profile");
+    if (valueDescription == null || valueDescription.getCanonicalInstances() == null) {
+      return false;
+    }
+    for (ParsedOptionDescription instance : valueDescription.getCanonicalInstances()) {
+      if (instance.getPriority().getPriorityCategory() == PriorityCategory.COMMAND_LINE
+          && instance.isExplicit()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static BlazeCommandResult createDetailedCommandResult(

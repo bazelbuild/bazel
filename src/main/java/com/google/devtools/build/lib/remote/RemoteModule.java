@@ -555,6 +555,7 @@ public final class RemoteModule extends BlazeModule {
             : ImmutableList.of();
 
     boolean executes = env.getCommand().buildPhase().executes();
+    boolean isLoadingCommand = env.getCommand().buildPhase().loads();
     remoteOutputChecker =
         new RemoteOutputChecker(
             env.getCommandName(),
@@ -574,7 +575,9 @@ public final class RemoteModule extends BlazeModule {
 
     Path logDir =
         env.getOutputBase().getRelative(env.getRuntime().getProductName() + "-remote-logs");
-    cleanAndCreateRemoteLogsDir(logDir);
+    if (isLoadingCommand) {
+      cleanAndCreateRemoteLogsDir(logDir);
+    }
 
     BuildRequestOptions buildRequestOptions =
         env.getOptions().getOptions(BuildRequestOptions.class);
@@ -711,7 +714,7 @@ public final class RemoteModule extends BlazeModule {
     }
 
     ClientInterceptor loggingInterceptor = null;
-    if (remoteOptions.getRemoteGrpcLog() != null) {
+    if (isLoadingCommand && remoteOptions.getRemoteGrpcLog() != null) {
       try {
         rpcLogFile =
             openRpcLogFile(
@@ -1153,7 +1156,9 @@ public final class RemoteModule extends BlazeModule {
     if (env.getCommand().buildPhase().executes()) {
       lastRemoteOutputChecker = remoteOutputChecker;
     }
-    lastBuildId = env.getCommandId().toString();
+    if (env.getCommand().buildPhase().loads()) {
+      lastBuildId = env.getCommandId().toString();
+    }
 
     buildEventArtifactUploaderFactoryDelegate.reset();
     repositoryRemoteHelpersFactoryDelegate.reset();

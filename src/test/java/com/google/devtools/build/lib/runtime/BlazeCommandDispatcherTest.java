@@ -54,6 +54,8 @@ import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.util.ExitCode;
 import com.google.devtools.build.lib.util.io.OutErr;
 import com.google.devtools.build.lib.util.io.RecordingOutErr;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
+import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.common.options.Option;
 import com.google.devtools.common.options.OptionDocumentationCategory;
 import com.google.devtools.common.options.OptionEffectTag;
@@ -926,6 +928,54 @@ public final class BlazeCommandDispatcherTest {
         .isFalse();
     assertThat(idInBeforeCommand.get()).isEqualTo(secondId);
     assertThat(runtime.getMostRecentInvocationId()).isEqualTo(secondId);
+  }
+
+  @Test
+  public void testNonProfilingCommandIgnoresInheritedProfileUnlessExplicitOnCommandLine()
+      throws Exception {
+    Path buildProfile = scratch.file("build.profile.json", "original build profile");
+    Path infoProfile = scratch.resolve("info.profile.json");
+    runtime.overrideCommands(ImmutableList.of(foo, new WizCommand()));
+    BlazeCommandDispatcher dispatch = new BlazeCommandDispatcher(runtime);
+
+    BlazeCommandResult rcResult =
+        dispatch.exec(
+            ImmutableList.of(
+                "wiz",
+                "--rc_source=/home/jrluser/.blazerc",
+                "--default_override=0:foo=--profile=" + buildProfile.getPathString()),
+            "test",
+            outErr);
+    assertThat(rcResult.getExitCode()).isEqualTo(ExitCode.SUCCESS);
+    assertThat(FileSystemUtils.readContent(buildProfile, US_ASCII))
+        .isEqualTo("original build profile\n");
+
+    BlazeCommandResult configResult =
+        dispatch.exec(
+            ImmutableList.of(
+                "wiz",
+                "--rc_source=/home/jrluser/.blazerc",
+                "--default_override=0:foo:ci=--profile=" + buildProfile.getPathString(),
+                "--config=ci"),
+            "test",
+            outErr);
+    assertThat(configResult.getExitCode()).isEqualTo(ExitCode.SUCCESS);
+    assertThat(FileSystemUtils.readContent(buildProfile, US_ASCII))
+        .isEqualTo("original build profile\n");
+
+    BlazeCommandResult cliResult =
+        dispatch.exec(
+            ImmutableList.of(
+                "wiz",
+                "--rc_source=/home/jrluser/.blazerc",
+                "--default_override=0:foo=--profile=" + buildProfile.getPathString(),
+                "--profile=" + infoProfile.getPathString()),
+            "test",
+            outErr);
+    assertThat(cliResult.getExitCode()).isEqualTo(ExitCode.SUCCESS);
+    assertThat(FileSystemUtils.readContent(buildProfile, US_ASCII))
+        .isEqualTo("original build profile\n");
+    assertThat(FileSystemUtils.readContent(infoProfile, US_ASCII)).contains("traceEvents");
   }
 
   @Command(

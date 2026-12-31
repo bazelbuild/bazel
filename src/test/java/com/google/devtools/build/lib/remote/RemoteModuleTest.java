@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.remote;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.extensions.proto.ProtoTruth.assertThat;
 import static com.google.devtools.build.lib.util.io.CommandExtensionReporter.NO_OP_COMMAND_EXTENSION_REPORTER;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -84,6 +85,7 @@ import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
+import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.vfs.inmemoryfs.InMemoryFileSystem;
@@ -1096,6 +1098,47 @@ public final class RemoteModuleTest {
     }
     if (remoteOptions.getCircuitBreakerStrategy() == null) {
       assertThat(circuitBreaker).isEqualTo(Retrier.ALLOW_ALL_CALLS);
+    }
+  }
+
+  @Test
+  public void infoCommand_preservesRemoteLogsAndPreviousOutputChecker() throws Exception {
+    Server cacheServer = createFakeServer(cacheServerName, new CapabilitiesImpl(CACHE_ONLY_CAPS));
+    cacheServer.start();
+
+    try {
+      BlazeWorkspace workspace = createTestWorkspace(remoteModule, scratch -> {});
+      remoteOptions =
+          parseRemoteOptions(
+              "--remote_cache=" + cacheServerName,
+              "--remote_grpc_log=grpc.log",
+              "--remote_download_outputs=toplevel");
+
+      var buildEnv = beforeCommand(workspace, BuildCommand.class);
+      var firstChecker = remoteModule.getRemoteOutputChecker();
+      Path remoteLogFile =
+          buildEnv.getOutputBase().getRelative("bazel-remote-logs").getRelative("action.log");
+      FileSystemUtils.writeContentAsLatin1(remoteLogFile, "build remote log");
+      afterCommand(buildEnv);
+
+      Path grpcLog = buildEnv.getWorkingDirectory().getRelative("grpc.log");
+      assertThat(grpcLog.exists()).isTrue();
+      FileSystemUtils.writeContentAsLatin1(grpcLog, "build grpc log");
+
+      var infoEnv = beforeCommand(workspace, InfoCommand.class);
+      afterCommand(infoEnv);
+
+      assertThat(FileSystemUtils.readContent(grpcLog, ISO_8859_1)).isEqualTo("build grpc log");
+      assertThat(FileSystemUtils.readContent(remoteLogFile, ISO_8859_1))
+          .isEqualTo("build remote log");
+
+      var nextBuildEnv = beforeCommand(workspace, BuildCommand.class);
+      assertThat(remoteModule.getRemoteOutputChecker().getLastRemoteOutputChecker())
+          .isSameInstanceAs(firstChecker);
+      afterCommand(nextBuildEnv);
+    } finally {
+      cacheServer.shutdownNow();
+      cacheServer.awaitTermination();
     }
   }
 
