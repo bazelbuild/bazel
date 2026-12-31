@@ -294,8 +294,7 @@ public class ProjectFunctionTest extends BuildViewTestCase {
 
   @Test
   public void buildableUnitSchemaDefaults() throws Exception {
-    scratch.file(
-        "test/PROJECT.scl",
+    assertBuildableUnitDefaults(
         """
         load(
             "//test:project_proto.scl",
@@ -309,7 +308,15 @@ public class ProjectFunctionTest extends BuildViewTestCase {
           ],
         )
         """);
+  }
 
+  @Test
+  public void buildableUnitStructDefaults() throws Exception {
+    assertBuildableUnitDefaults("project = struct(buildable_units = [struct(name = 'foo')])");
+  }
+
+  private void assertBuildableUnitDefaults(String projectFileContents) throws Exception {
+    scratch.file("test/PROJECT.scl", projectFileContents);
     scratch.file("test/BUILD");
     ProjectValue.Key key = new ProjectValue.Key(Label.parseCanonical("//test:PROJECT.scl"));
     EvaluationResult<ProjectValue> result =
@@ -368,6 +375,20 @@ public class ProjectFunctionTest extends BuildViewTestCase {
         SkyframeExecutorTestUtils.evaluate(skyframeExecutor, key, false, reporter);
 
     assertThat(result.hasError()).isFalse();
+  }
+
+  @Test
+  public void projectStruct_missingBuildableUnits() throws Exception {
+    assertParseError(
+        "project = struct()",
+        "buildable_units must be a list of buildable unit definitions, but the field is missing");
+  }
+
+  @Test
+  public void buildableUnitStruct_missingName() throws Exception {
+    assertParseError(
+        "project = struct(buildable_units = [struct()])",
+        "buildable_unit names must be strings, but the field is missing");
   }
 
   @Test
