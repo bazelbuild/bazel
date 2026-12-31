@@ -18,6 +18,7 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.MICROSECONDS;
 
+import com.google.common.collect.MapMaker;
 import com.google.common.flogger.GoogleLogger;
 import java.io.ByteArrayOutputStream;
 import java.io.FileDescriptor;
@@ -392,7 +393,6 @@ final class CpuProfiler {
     private static final int LABEL_NUM_UNIT = 4; // int64
     private static final int LOCATION_ID = 1; // uint64
     private static final int LOCATION_MAPPING_ID = 2; // uint64
-    private static final int LOCATION_ADDRESS = 3; // uint64
     private static final int LOCATION_LINE = 4; // repeated Line
     private static final int LINE_FUNCTION_ID = 1; // uint64
     private static final int LINE_LINE = 2; // int64
@@ -405,8 +405,13 @@ final class CpuProfiler {
     // Every string, function, and PC location is emitted once
     // and thereafter referred to by its identifier, a Long.
     private final Map<String, Long> stringIDs = new HashMap<>();
-    private final Map<Long, Long> functionIDs = new HashMap<>(); // key is "address" of function
-    private final Map<Long, Long> locationIDs = new HashMap<>(); // key is "address" of PC location
+    // Use callable identity without keeping sampled closures or receivers alive.
+    private final Map<StarlarkCallable, SampledFunction> functions =
+        new MapMaker().weakKeys().makeMap();
+    private long nextFunctionID = 1;
+    private long nextLocationID = 1;
+
+    private record SampledFunction(long id, Map<Integer, Long> locationIDs) {}
 
     // Returns the ID of the specified string,
     // emitting a pprof string record the first time it is encountered.
@@ -419,15 +424,11 @@ final class CpuProfiler {
       return i;
     }
 
-    // Returns the ID of a StarlarkCallable for use in Line.FunctionId,
-    // emitting a pprof Function record the first time fn is encountered.
-    // The ID is the same as the function's logical address,
-    // which is supplied by the caller to avoid the need to recompute it.
-    private long getFunctionID(StarlarkCallable fn, long addr) throws IOException {
-      Long id = functionIDs.get(addr);
-      if (id == null) {
-        id = addr;
-
+    // Emit a pprof Function record the first time we sample a callable.
+    private SampledFunction getFunction(StarlarkCallable fn) throws IOException {
+      SampledFunction function = functions.get(fn);
+      if (function == null) {
+        function = new SampledFunction(nextFunctionID++, new HashMap<>(2));
         Location loc = fn.getLocation();
         String filename = loc.file(); // TODO(adonovan): make WORKSPACE-relative
         String name = fn.getName();
@@ -438,58 +439,41 @@ final class CpuProfiler {
         long nameID = getStringID(name);
 
         ByteArrayOutputStream fun = new ByteArrayOutputStream();
-        writeLong(fun, FUNCTION_ID, id);
+        writeLong(fun, FUNCTION_ID, function.id());
         writeLong(fun, FUNCTION_NAME, nameID);
         writeLong(fun, FUNCTION_SYSTEM_NAME, nameID);
         writeLong(fun, FUNCTION_FILENAME, getStringID(filename));
         writeLong(fun, FUNCTION_START_LINE, (long) loc.line());
         writeByteArray(gz, PROFILE_FUNCTION, fun.toByteArray());
 
-        functionIDs.put(addr, id);
+        functions.put(fn, function);
       }
-      return id;
+      return function;
     }
 
     // Returns the ID of the location denoted by fr,
     // emitting a pprof Location record the first time it is encountered.
-    // For Starlark frames, this is the Frame pc.
     private long getLocationID(Debug.Frame fr) throws IOException {
-      StarlarkCallable fn = fr.getFunction();
-      // fnAddr identifies a function as a whole.
-      int fnAddr = System.identityHashCode(fn); // very imperfect
-
-      // pcAddr identifies the current program point.
-      //
-      // For now, this is the same as fnAddr, because
-      // we don't track the syntax node currently being
-      // evaluated. Statement-level profile information
-      // in the leaf function (displayed by 'pprof list <fn>')
-      // is thus unreliable for now.
-      long pcAddr = fnAddr;
-      if (fn instanceof StarlarkFunction) {
-        // TODO(adonovan): when we use a byte code representation
-        // of function bodies, mix the program counter fr.pc into fnAddr.
-        // TODO(adonovan): even cleaner: treat each function's byte
-        // code segment as its own Profile.Mapping, indexed by pc.
-        //
-        // pcAddr = (pcAddr << 16) ^ fr.pc;
-      }
-
-      Long id = locationIDs.get(pcAddr);
+      // The leaf frame has the interpreter's last recorded location. In callers this is
+      // the call site, so distinguish calls on different lines of the same function.
+      SampledFunction function = getFunction(fr.getFunction());
+      int lineNumber = fr.getLocation().line();
+      Long id = function.locationIDs().get(lineNumber);
       if (id == null) {
-        id = pcAddr;
+        id = nextLocationID++;
 
         ByteArrayOutputStream line = new ByteArrayOutputStream();
-        writeLong(line, LINE_FUNCTION_ID, getFunctionID(fn, fnAddr));
-        writeLong(line, LINE_LINE, (long) fr.getLocation().line());
+        writeLong(line, LINE_FUNCTION_ID, function.id());
+        writeLong(line, LINE_LINE, lineNumber);
 
         ByteArrayOutputStream loc = new ByteArrayOutputStream();
         writeLong(loc, LOCATION_ID, id);
-        writeLong(loc, LOCATION_ADDRESS, pcAddr);
+        // Leave the machine address unset. When pprof combines profiles, the same
+        // address in another profile could represent a different Starlark line.
         writeByteArray(loc, LOCATION_LINE, line.toByteArray());
         writeByteArray(gz, PROFILE_LOCATION, loc.toByteArray());
 
-        locationIDs.put(pcAddr, id);
+        function.locationIDs().put(lineNumber, id);
       }
       return id;
     }
