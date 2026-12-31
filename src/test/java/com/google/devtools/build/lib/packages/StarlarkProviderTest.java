@@ -33,6 +33,7 @@ import java.lang.reflect.Modifier;
 import java.util.Optional;
 import net.starlark.java.eval.Dict;
 import net.starlark.java.eval.EvalException;
+import net.starlark.java.eval.Module;
 import net.starlark.java.eval.Mutability;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.eval.StarlarkCallable;
@@ -43,6 +44,7 @@ import net.starlark.java.eval.StarlarkThread;
 import net.starlark.java.eval.SymbolGenerator;
 import net.starlark.java.eval.Tuple;
 import net.starlark.java.syntax.Location;
+import net.starlark.java.syntax.ParserInput;
 import net.starlark.java.syntax.StarlarkType;
 import net.starlark.java.syntax.Types;
 import org.junit.Test;
@@ -53,6 +55,33 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public final class StarlarkProviderTest {
   private final SymbolGenerator<?> generator = SymbolGenerator.create("test");
+
+  @Test
+  public void dotReadsUseTheCurrentProvidersFieldLayoutAndValue() throws Exception {
+    var first =
+        StarlarkProvider.builder(Location.BUILTIN)
+            .setSchema(ImmutableList.of("name", "path"))
+            .buildWithIdentityToken(generator.generate());
+    var second =
+        StarlarkProvider.builder(Location.BUILTIN)
+            .setSchema(ImmutableList.of("data", "name"))
+            .buildWithIdentityToken(generator.generate());
+    try (Mutability mu = Mutability.create()) {
+      StarlarkThread thread = StarlarkThread.createTransient(mu, StarlarkSemantics.DEFAULT);
+      Module module = Module.create();
+      Starlark.execFile(
+          ParserInput.fromString("def read(p): return p.name", "read.bzl"), module, thread);
+      StarlarkCallable read = (StarlarkCallable) module.getGlobal("read");
+      var a = StarlarkInfoWithSchema.create(first, new Object[] {"a", "file"});
+      var b = StarlarkInfoWithSchema.create(second, new Object[] {"metadata", "b"});
+      var c = StarlarkInfoWithSchema.create(first, new Object[] {"c", "other"});
+      var missing = StarlarkInfoWithSchema.create(first, new Object[] {null, "file"});
+      assertThat(Starlark.positionalOnlyCall(thread, read, a)).isEqualTo("a");
+      assertThat(Starlark.positionalOnlyCall(thread, read, b)).isEqualTo("b");
+      assertThat(Starlark.positionalOnlyCall(thread, read, c)).isEqualTo("c");
+      assertThrows(EvalException.class, () -> Starlark.positionalOnlyCall(thread, read, missing));
+    }
+  }
 
   @Test
   public void unexportedProvider_accessors() {
