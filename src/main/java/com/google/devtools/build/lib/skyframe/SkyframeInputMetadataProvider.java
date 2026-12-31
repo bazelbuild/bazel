@@ -188,6 +188,9 @@ final class SkyframeInputMetadataProvider implements InputMetadataProvider {
     SkyframeLookup lookup = skyframeLookups.computeIfAbsent(key, SkyframeLookup::new);
     SkyValue value = lookup.tryLookup();
     seen.put(artifact.getExecPath(), artifact);
+    if (value instanceof FileArtifactValue file) {
+      return file;
+    }
     ActionExecutionValue actionExecutionValue = (ActionExecutionValue) value;
     return actionExecutionValue.getExistingFileArtifactValue(artifact);
   }

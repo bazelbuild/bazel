@@ -260,4 +260,39 @@ EOF
 
 }
 
+function test_timestamp_change_does_not_invalidate_info_file() {
+  create_new_workspace
+  cat > BUILD <<'EOF'
+load(":status.bzl", "status_copy")
+status_copy(name = "stable")
+status_copy(name = "volatile", volatile = True)
+EOF
+  cat > status.bzl <<'EOF'
+def _impl(ctx):
+    src = ctx.version_file if ctx.attr.volatile else ctx.info_file
+    out = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.run_shell(
+        inputs = [src],
+        outputs = [out],
+        arguments = [src.path, out.path],
+        command = 'cat "$1" > "$2"',
+        mnemonic = "CopyVersion" if ctx.attr.volatile else "CopyInfo",
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+status_copy = rule(implementation = _impl, attrs = {"volatile": attr.bool()})
+EOF
+  local log="$TEST_TMPDIR/spawns.json"
+  # Disable the action cache so a Skyframe recheck is observable as a spawn.
+  local args=(build --nouse_action_cache --execution_log_json_file="$log" //:stable //:volatile)
+  SOURCE_DATE_EPOCH=1 bazel "${args[@]}" || fail "initial build failed"
+  assert_contains "CopyInfo" "$log"
+
+  SOURCE_DATE_EPOCH=2 bazel "${args[@]}" || fail "incremental build failed"
+  assert_contains "BUILD_TIMESTAMP 2" bazel-bin/volatile.txt
+  if grep -q CopyInfo "$log"; then
+    fail "changing ctx.version_file invalidated a consumer of ctx.info_file"
+  fi
+}
+
 run_suite "workspace status tests"

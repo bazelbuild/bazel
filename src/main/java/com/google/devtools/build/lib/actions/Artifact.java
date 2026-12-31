@@ -165,8 +165,9 @@ public abstract sealed class Artifact
 
   /**
    * Returns a {@link SkyKey} that, when built, will produce this artifact. For source artifacts and
-   * generated artifacts that may aggregate other artifacts, returns the artifact itself. For normal
-   * generated artifacts, returns the key of the generating action.
+   * tree artifacts, returns the artifact itself. Workspace status artifacts also use their own keys
+   * so Skyframe can prune changes to each file independently. Other generated artifacts use the
+   * key of the generating action.
    *
    * <p>Callers should use this method (or the related ones below) in preference to directly
    * requesting an {@link Artifact} to be built by Skyframe, since ordinary derived artifacts should
@@ -178,7 +179,8 @@ public abstract sealed class Artifact
       return artifact;
     }
 
-    return ((DerivedArtifact) artifact).getGeneratingActionKey();
+    var derived = (DerivedArtifact) artifact;
+    return derived.isWorkspaceStatusArtifact() ? derived : derived.getGeneratingActionKey();
   }
 
   public RootedPath getRootedPath() {
@@ -298,6 +300,15 @@ public abstract sealed class Artifact
       return owner instanceof ActionLookupKey lookupKey
           ? lookupKey
           : getGeneratingActionKey().getActionLookupKey();
+    }
+
+    public final boolean isWorkspaceStatusArtifact() {
+      return SkyFunctions.BUILD_INFO.equals(getArtifactOwner().functionName());
+    }
+
+    @Override
+    public boolean valueIsShareable() {
+      return !isWorkspaceStatusArtifact();
     }
 
     /**
