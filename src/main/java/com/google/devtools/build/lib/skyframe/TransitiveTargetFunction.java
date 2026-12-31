@@ -15,8 +15,6 @@ package com.google.devtools.build.lib.skyframe;
 
 import com.google.devtools.build.lib.bugreport.BugReport;
 import com.google.devtools.build.lib.cmdline.Label;
-import com.google.devtools.build.lib.collect.nestedset.NestedSet;
-import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.events.EventHandler;
 import com.google.devtools.build.lib.packages.AdvertisedProviderSet;
@@ -53,9 +51,7 @@ final class TransitiveTargetFunction
   @Override
   TransitiveTargetValueBuilder processTarget(
       TargetLoadingUtil.TargetAndErrorIfAny targetAndErrorIfAny) {
-    Target target = targetAndErrorIfAny.getTarget();
-    boolean packageLoadedSuccessfully = targetAndErrorIfAny.isPackageLoadedSuccessfully();
-    return new TransitiveTargetValueBuilder(target, packageLoadedSuccessfully);
+    return new TransitiveTargetValueBuilder(targetAndErrorIfAny.isPackageLoadedSuccessfully());
   }
 
   @Override
@@ -87,7 +83,6 @@ final class TransitiveTargetFunction
                 "TransitiveTargetValue " + skyKey + " was missing, this should never happen"));
         continue;
       }
-      builder.getTransitiveTargets().addTransitive(transitiveTargetValue.getTransitiveTargets());
       if (transitiveTargetValue.encounteredLoadingError()) {
         successfulTransitiveLoading = false;
         if (transitiveTargetValue.getErrorLoadingTarget() != null) {
@@ -168,16 +163,9 @@ final class TransitiveTargetFunction
    */
   static class TransitiveTargetValueBuilder {
     private boolean successfulTransitiveLoading;
-    private final NestedSetBuilder<Label> transitiveTargets;
 
-    public TransitiveTargetValueBuilder(Target target, boolean packageLoadedSuccessfully) {
-      this.transitiveTargets = NestedSetBuilder.stableOrder();
+    public TransitiveTargetValueBuilder(boolean packageLoadedSuccessfully) {
       this.successfulTransitiveLoading = packageLoadedSuccessfully;
-      transitiveTargets.add(target.getLabel());
-    }
-
-    public NestedSetBuilder<Label> getTransitiveTargets() {
-      return transitiveTargets;
     }
 
     public boolean isSuccessfulTransitiveLoading() {
@@ -189,10 +177,9 @@ final class TransitiveTargetFunction
     }
 
     public SkyValue build(@Nullable NoSuchTargetException errorLoadingTarget) {
-      NestedSet<Label> loadedTargets = transitiveTargets.build();
       return successfulTransitiveLoading
-          ? TransitiveTargetValue.successfulTransitiveLoading(loadedTargets)
-          : TransitiveTargetValue.unsuccessfulTransitiveLoading(loadedTargets, errorLoadingTarget);
+          ? TransitiveTargetValue.successfulTransitiveLoading()
+          : TransitiveTargetValue.unsuccessfulTransitiveLoading(errorLoadingTarget);
     }
   }
 }
