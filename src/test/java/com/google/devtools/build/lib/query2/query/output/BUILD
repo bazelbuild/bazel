@@ -22,6 +22,7 @@ java_test(
         "//src/main/java/com/google/devtools/build/lib/query2/query/output",
         "//src/main/java/com/google/devtools/build/lib/vfs",
         "//src/main/java/com/google/devtools/common/options",
+        "//src/main/java/net/starlark/java/eval",
         "//src/main/protobuf:build_java_proto",
         "//src/test/java/com/google/devtools/build/lib/packages:testutil",
         "//third_party/java/error_prone:annotations",

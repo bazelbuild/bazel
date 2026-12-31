@@ -102,6 +102,13 @@ public class ProtoOutputFormatter extends AbstractUnorderedFormatter {
           BuildType.TRISTATE,
           BuildType.LICENSE);
 
+  // Adjacent BUILD files often load the same modules. Share just the last immutable
+  // result across output workers, so distinct load graphs cannot accumulate.
+  @Nullable private volatile Subincludes lastSubincludes;
+
+  private record Subincludes(
+      LabelPrinter printer, ImmutableList<Label> labels, List<String> names) {}
+
   private AspectResolver aspectResolver;
   private DependencyFilter dependencyFilter;
   private boolean packageGroupIncludesDoubleSlash;
@@ -127,6 +134,11 @@ public class ProtoOutputFormatter extends AbstractUnorderedFormatter {
   }
 
   @Override
+  public final void clearQueryCaches() {
+    lastSubincludes = null;
+  }
+
+  @Override
   public void setOptions(
       CommonQueryOptions options, AspectResolver aspectResolver, HashFunction hashFunction) {
     super.setOptions(options, aspectResolver, hashFunction);
@@ -145,6 +157,7 @@ public class ProtoOutputFormatter extends AbstractUnorderedFormatter {
     this.includeAttributeSourceAspects = options.getProtoIncludeAttributeSourceAspects();
     this.includeStarlarkRuleEnv = options.getProtoIncludeStarlarkRuleEnv();
     this.hashFunction = hashFunction;
+    clearQueryCaches();
     this.ruleClassInfoFormatter =
         options.getProtoRuleClasses() ? new RuleClassInfoFormatter() : null;
   }
@@ -318,14 +331,22 @@ public class ProtoOutputFormatter extends AbstractUnorderedFormatter {
         input.setLocation(internalToUnicode(FormatUtils.getLocation(target, relativeLocations)));
       }
 
+      ImmutableList<Label> loadsToCache = null;
       if (inputFile.isBuildFile()) {
         Iterable<Label> starlarkLoadLabels =
             aspectResolver == null
                 ? inputFile.getPackageDeclarations().getOrComputeTransitivelyLoadedStarlarkFiles()
                 : aspectResolver.computeBuildFileDependencies(inputFile);
 
-        for (Label starlarkLoadLabel : starlarkLoadLabels) {
-          input.addSubinclude(internalToUnicode(labelPrinter.toString(starlarkLoadLabel)));
+        var labels = starlarkLoadLabels instanceof ImmutableList<Label> list ? list : null;
+        Subincludes cached = lastSubincludes;
+        if (cached != null && cached.printer() == labelPrinter && cached.labels().equals(labels)) {
+          input.addAllSubinclude(cached.names());
+        } else {
+          for (Label starlarkLoadLabel : starlarkLoadLabels) {
+            input.addSubinclude(internalToUnicode(labelPrinter.toString(starlarkLoadLabel)));
+          }
+          loadsToCache = labels;
         }
 
         for (String feature :
@@ -353,6 +374,12 @@ public class ProtoOutputFormatter extends AbstractUnorderedFormatter {
 
       targetPb.setType(SOURCE_FILE);
       targetPb.setSourceFile(input);
+      if (loadsToCache != null) {
+        // Use the completed message's immutable list without copying it or retaining the message.
+        lastSubincludes =
+            new Subincludes(
+                labelPrinter, loadsToCache, targetPb.getSourceFile().getSubincludeList());
+      }
     } else if (target instanceof FakeLoadTarget) {
       Label label = target.getLabel();
       SourceFile.Builder input =

@@ -41,6 +41,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import net.starlark.java.eval.StarlarkSemantics;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -115,6 +116,7 @@ public final class StreamedProtoOutputFormatterTest extends PackageLoadingTestCa
         ImmutableList.of(
             ruleA,
             ruleB,
+            getTarget("//pkg:BUILD"),
             getTarget("//pkg:files"),
             getTarget("//pkg:input.txt"),
             getTarget("//pkg:out.txt"),
@@ -186,6 +188,36 @@ public final class StreamedProtoOutputFormatterTest extends PackageLoadingTestCa
 
     assertThat(formatter.threadNames).containsExactly(Thread.currentThread().getName());
     assertNoParallelOutputThreads();
+  }
+
+  @Test
+  public void subincludesRespectLoadOrderAndLabelPrinter() throws Exception {
+    scratch.file("defs/BUILD");
+    scratch.file("defs/a.bzl", "a = 1");
+    scratch.file("defs/b.bzl", "b = 2");
+    String loadA = "load('//defs:a.bzl', 'a')";
+    String loadB = "load('//defs:b.bzl', 'b')";
+    scratch.file("ab/BUILD", loadA, loadB);
+    scratch.file("ba/BUILD", loadB, loadA);
+    scratch.file("other/BUILD", loadB, loadA);
+    var formatter = new StreamedProtoOutputFormatter();
+    var legacy = LabelPrinter.legacy();
+    var ab = formatter.toTargetProtoBuffer(getTarget("//ab:BUILD"), legacy).getSourceFile();
+    var ba = formatter.toTargetProtoBuffer(getTarget("//ba:BUILD"), legacy).getSourceFile();
+    Target other = getTarget("//other:BUILD");
+    var repeated = formatter.toTargetProtoBuffer(other, legacy).getSourceFile();
+
+    assertThat(ab.getSubincludeList()).containsExactly("//defs:a.bzl", "//defs:b.bzl").inOrder();
+    assertThat(ba.getSubincludeList()).containsExactly("//defs:b.bzl", "//defs:a.bzl").inOrder();
+    assertThat(repeated.getName()).isEqualTo("//other:BUILD");
+    assertThat(repeated.getSubincludeList()).isEqualTo(ba.getSubincludeList());
+    assertThat(repeated.getSubinclude(0)).isSameInstanceAs(ba.getSubinclude(0));
+
+    var consistent =
+        options("--consistent_labels").getLabelPrinterLegacy(StarlarkSemantics.DEFAULT);
+    assertThat(formatter.toTargetProtoBuffer(other, consistent).getSourceFile().getSubincludeList())
+        .containsExactly("@@//defs:b.bzl", "@@//defs:a.bzl")
+        .inOrder();
   }
 
   @Test
