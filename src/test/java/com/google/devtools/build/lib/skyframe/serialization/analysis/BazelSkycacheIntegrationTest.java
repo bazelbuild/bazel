@@ -227,4 +227,20 @@ public final class BazelSkycacheIntegrationTest extends SkycacheIntegrationTestB
                 .collect(toImmutableList()))
         .containsExactly(ActionLookupData.create(WorkspaceStatusValue.BUILD_INFO_KEY, 0));
   }
+
+  @Test
+  public void alternatePackageRoot_doesNotUploadToWorkspaceCache() throws Exception {
+    write("p/BUILD", "filegroup(name = 'x', srcs = ['workspace.txt'])");
+    write("p/workspace.txt");
+    write("shadow/p/BUILD", "filegroup(name = 'x', srcs = ['shadow.txt'])");
+    write("shadow/p/shadow.txt");
+
+    addOptions("--nobuild", UPLOAD_MODE_OPTION, "--package_path=%workspace%/shadow:%workspace%");
+    buildTarget("//p:x");
+    assertThat(getSkycacheListener().getSerializedKeys()).isEmpty();
+
+    getSkyframeExecutor().resetEvaluator();
+    addOptions("--package_path=%workspace%");
+    assertUploadSuccess("//p:x");
+  }
 }
