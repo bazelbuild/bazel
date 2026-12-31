@@ -483,6 +483,8 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
           if (!prevEntry.hasAtLeastOneDep()) {
             if (newValue.equals(prevEntry.getValue())
                 && !valuesToDirty.contains(key)
+                // Deleting a parent can orphan and collect this leaf after pruning.
+                && (valuesToDelete.isEmpty() || !key.canBeDeletedWhenUnreferenced())
                 && !valuesToDelete.contains(key)
                 && Objects.equals(newMtsv, oldMtsv)) {
               it.remove();

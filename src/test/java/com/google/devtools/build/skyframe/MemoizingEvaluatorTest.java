@@ -439,10 +439,9 @@ public abstract class MemoizingEvaluatorTest {
     assertWithMessage(result.toString()).that(result.getError(interruptedKey)).isNull();
   }
 
-  private record CollectibleKey(String name) implements SkyKey {
-    @Override
-    public SkyFunctionName functionName() {
-      return NODE_TYPE;
+  private record CollectibleKey(String name, SkyFunctionName functionName) implements SkyKey {
+    CollectibleKey(String name) {
+      this(name, NODE_TYPE);
     }
 
     @Override
@@ -5492,6 +5491,22 @@ public abstract class MemoizingEvaluatorTest {
     assertThat(tester.evalAndGet(/* keepGoing= */ false, key)).isEqualTo(delta.newValue());
     tester.differencer.inject(ImmutableMap.of(key, delta));
     assertThat(tester.evalAndGet(/* keepGoing= */ false, key)).isEqualTo(delta.newValue());
+  }
+
+  @Test
+  public void valueInjection_survivesOrphanCollection() throws Exception {
+    SkyKey parent = nonHermeticKey("parent");
+    SkyKey leaf = new CollectibleKey("leaf", parent.functionName());
+    StringValue injected = new StringValue("injected");
+    tester.getOrCreate(leaf).setConstantValue(new StringValue("computed"));
+    tester.getOrCreate(parent).addDependency(leaf).setComputedValue(COPY);
+    tester.differencer.inject(leaf, Delta.justNew(injected));
+    assertThat(tester.evalAndGet(/* keepGoing= */ false, parent)).isEqualTo(injected);
+
+    tester.evaluator.delete(parent::equals);
+    tester.differencer.inject(leaf, Delta.justNew(injected));
+
+    assertThat(tester.evalAndGet(/* keepGoing= */ false, leaf)).isEqualTo(injected);
   }
 
   @Test
