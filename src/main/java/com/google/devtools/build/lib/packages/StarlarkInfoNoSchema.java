@@ -44,7 +44,7 @@ public class StarlarkInfoNoSchema extends StarlarkInfo {
   // followed by the n corresponding legal Starlark values.
   private final Object[] table;
 
-  private StarlarkInfoNoSchema(Provider provider, Object[] table) {
+  StarlarkInfoNoSchema(Provider provider, Object[] table) {
     this.provider = provider;
     this.table = table;
   }
@@ -242,6 +242,10 @@ public class StarlarkInfoNoSchema extends StarlarkInfo {
     }
   }
 
+  // An index from another struct can be reused only if the exact field name occupies that slot.
+  // No field names, providers, or instances are retained by this cache.
+  private static final short[] recentFieldIndices = new short[2048];
+
   @Nullable
   @Override
   public Object getValue(String name) {
@@ -254,6 +258,17 @@ public class StarlarkInfoNoSchema extends StarlarkInfo {
           i = j;
           break;
         }
+      }
+    } else if (n >= 12 && n <= 2048) {
+      int hash = name.hashCode();
+      int slot = (hash ^ (hash >>> 16)) & (recentFieldIndices.length - 1);
+      int previous = recentFieldIndices[slot];
+      if (previous < n && name.equals(table[previous])) {
+        return table[n + previous];
+      }
+      i = Arrays.binarySearch(table, 0, n, name);
+      if (i >= 0) {
+        recentFieldIndices[slot] = (short) i;
       }
     } else {
       i = Arrays.binarySearch(table, 0, n, name);

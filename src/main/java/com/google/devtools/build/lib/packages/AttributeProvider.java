@@ -33,6 +33,7 @@ import javax.annotation.Nullable;
 import net.starlark.java.eval.EvalException;
 import net.starlark.java.eval.Starlark;
 import net.starlark.java.spelling.SpellChecker;
+import net.starlark.java.syntax.Identifier;
 
 /** Provides access to the attributes of a rule or macro class. */
 public class AttributeProvider {
@@ -131,6 +132,98 @@ public class AttributeProvider {
    */
   public ImmutableList<Attribute> getAttributes() {
     return attributes;
+  }
+
+  public static boolean ignoreForStarlark(Attribute a) {
+    Type<?> type = a.getType();
+    String skyname = a.getPublicName();
+
+    // Some legacy native attribute types do not have a valid Starlark type. Avoid exposing
+    // these to Starlark.
+    if (type == BuildType.TRISTATE) {
+      return true;
+    }
+
+    // Don't expose invalid attributes via the rule ctx.attr. Ordinarily, this case cannot happen,
+    // and currently only applies to subrule attributes
+    // TODO: b/293304174 - let subrules explicitly mark attributes as not-visible-to-starlark
+    if (!Identifier.isValid(skyname)) {
+      return true;
+    }
+
+    // Don't expose exec_group_compatible_with to Starlark. There is no reason for it to be used
+    // by the rule implementation function and its type (LABEL_LIST_DICT) is not available to
+    // Starlark.
+    if (a.getName().equals(RuleClass.EXEC_GROUP_COMPATIBLE_WITH_ATTR)) {
+      return true;
+    }
+
+    return false;
+  }
+
+  /** Immutable field definitions shared across all configurations of a rule class. */
+  public record RuleContextAttributes(
+      ImmutableList<Attribute> attributes,
+      ImmutableList<Attribute> outputs,
+      ImmutableList<Attribute> splitAttributes,
+      ImmutableList<Boolean> exposed,
+      StructProvider.FieldLayout attr,
+      ImmutableList<Attribute> files,
+      StructProvider.FieldLayout file,
+      StructProvider.FieldLayout executable) {}
+
+  @Nullable private transient volatile RuleContextAttributes ruleContextAttributes;
+
+  /** Keep declaration order, including reads of ignored attributes. First exposed name wins. */
+  public RuleContextAttributes getRuleContextAttributes() {
+    RuleContextAttributes result = ruleContextAttributes;
+    if (result == null) {
+      var visible = ImmutableList.<Attribute>builderWithExpectedSize(attributes.size());
+      var outputs = ImmutableList.<Attribute>builder();
+      var split = ImmutableList.<Attribute>builder();
+      var exposed = ImmutableList.<Boolean>builderWithExpectedSize(attributes.size());
+      var attrKeys = new LinkedHashSet<String>();
+      var files = ImmutableList.<Attribute>builder();
+      var file = ImmutableList.<String>builder();
+      var executable = ImmutableList.<String>builder();
+      for (Attribute attr : attributes) {
+        if (attr.getName().equals(RuleClass.ASPECT_HINTS_ATTR)) {
+          continue;
+        }
+        visible.add(attr);
+        if (attr.getType().getLabelClass() == Type.LabelClass.OUTPUT) {
+          outputs.add(attr);
+        }
+        if (attr.getTransitionFactory().isSplit()) {
+          split.add(attr);
+        }
+        String name = attr.getPublicName();
+        boolean include = !ignoreForStarlark(attr) && attrKeys.add(name);
+        exposed.add(include);
+        if (!include || attr.getType().getLabelClass() != Type.LabelClass.DEPENDENCY) {
+          continue;
+        }
+        files.add(attr);
+        if (attr.isExecutable() && attr.getType() == BuildType.LABEL) {
+          executable.add(name);
+        }
+        if (attr.isSingleArtifact()) {
+          file.add(name);
+        }
+      }
+      result =
+          new RuleContextAttributes(
+              visible.build(),
+              outputs.build(),
+              split.build(),
+              exposed.build(),
+              new StructProvider.FieldLayout(ImmutableList.copyOf(attrKeys)),
+              files.build(),
+              new StructProvider.FieldLayout(file.build()),
+              new StructProvider.FieldLayout(executable.build()));
+      ruleContextAttributes = result;
+    }
+    return result;
   }
 
   /**
