@@ -17,6 +17,7 @@ package com.google.devtools.build.lib.bazel.repository.downloader;
 import static com.google.common.base.Preconditions.checkArgument;
 
 import com.google.auth.Credentials;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Iterables;
@@ -36,8 +37,10 @@ import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -57,8 +60,10 @@ import java.util.function.Function;
  */
 public class HttpDownloader implements Downloader {
   private static final Clock CLOCK = new JavaClock();
-  private static final Sleeper SLEEPER = new JavaSleeper();
   private static final Locale LOCALE = Locale.getDefault();
+  // Leave a margin beyond the JVM's default negative DNS cache lifetime.
+  private static final int FIRST_UNKNOWN_HOST_RETRY_DELAY_MS = 11_000;
+  private static final int MAX_UNKNOWN_HOST_RETRIES = 2;
 
   /**
    * Registry files are small, so fetching them is bound by latency rather than bandwidth and
@@ -71,12 +76,33 @@ public class HttpDownloader implements Downloader {
   private final float timeoutScaling;
   private final int maxAttempts;
   private final Duration maxRetryTimeout;
+  private final Sleeper sleeper;
+  private final Function<Map<String, String>, ProxyHelper> proxyHelperFactory;
 
   public HttpDownloader(
       int maxAttempts,
       Duration maxRetryTimeout,
       int maxParallelDownloadsPerHost,
       float timeoutScaling) {
+    this(
+        maxAttempts,
+        maxRetryTimeout,
+        maxParallelDownloadsPerHost,
+        timeoutScaling,
+        new JavaSleeper(),
+        ProxyHelper::new);
+  }
+
+  @VisibleForTesting
+  HttpDownloader(
+      int maxAttempts,
+      Duration maxRetryTimeout,
+      int maxParallelDownloadsPerHost,
+      float timeoutScaling,
+      Sleeper sleeper,
+      Function<Map<String, String>, ProxyHelper> proxyHelperFactory) {
+    this.sleeper = sleeper;
+    this.proxyHelperFactory = proxyHelperFactory;
     this.maxAttempts = maxAttempts;
     this.maxRetryTimeout = maxRetryTimeout;
     downloadLimiter = new HostLimiter(maxParallelDownloadsPerHost);
@@ -229,8 +255,8 @@ public class HttpDownloader implements Downloader {
   /**
    * Connects to each of {@code urls} in order and hands the first one that succeeds to {@code
    * processor}, returning its result. On failure it falls back to the next URL; if every URL fails,
-   * it throws the exception that {@code onAllUrlsFailed} builds from the collected per-URL
-   * failures.
+   * an unknown host can trigger a retry of the entire list. The final failure is built by {@code
+   * onAllUrlsFailed} from the last pass's errors.
    *
    * <p>This is the shared engine behind {@link #download} (which streams the payload to a file) and
    * {@link #downloadAndRead} (which reads it into memory). They differ only in how the payload is
@@ -253,39 +279,57 @@ public class HttpDownloader implements Downloader {
       throws IOException, InterruptedException {
     HttpConnectorMultiplexer multiplexer = setUpConnectorMultiplexer(eventHandler, clientEnv);
 
-    // Iterate over the URLs, attempting each in turn and falling back to the next one if the
-    // previous one failed, until one succeeds.
-    List<IOException> ioExceptions = ImmutableList.of();
+    for (int retry = 0; ; retry++) {
+      List<IOException> ioExceptions = ImmutableList.of();
 
-    for (URI url : urls) {
-      Semaphore semaphore = limiter.semaphoreFor(url);
-      semaphore.acquire();
-      boolean success = false;
+      for (URI url : urls) {
+        Semaphore semaphore = limiter.semaphoreFor(url);
+        semaphore.acquire();
+        boolean success = false;
 
-      try (HttpStream payload = multiplexer.connect(url, checksum, headers, credentials, type)) {
-        T result = processor.process(payload);
-        success = true;
-        return result;
-      } catch (SocketTimeoutException e) {
-        // SocketTimeoutExceptions are InterruptedIOExceptions; however they do not signify an
-        // external interruption, but simply a failed download due to some server timing out. So
-        // treat them as ordinary IOExceptions and fall back to the next URL.
-        ioExceptions =
-            recordFailure(
-                ioExceptions, new IOException(e), url, eventHandler, reportProgressEvents);
-      } catch (InterruptedIOException e) {
-        throw new InterruptedException(e.getMessage());
-      } catch (IOException e) {
-        ioExceptions = recordFailure(ioExceptions, e, url, eventHandler, reportProgressEvents);
-      } finally {
-        semaphore.release();
-        if (reportProgressEvents) {
-          eventHandler.post(new FetchEvent(url.toString(), FetchId.Downloader.HTTP, success));
+        try (HttpStream payload = multiplexer.connect(url, checksum, headers, credentials, type)) {
+          T result = processor.process(payload);
+          success = true;
+          return result;
+        } catch (SocketTimeoutException e) {
+          // SocketTimeoutExceptions are InterruptedIOExceptions; however they do not signify an
+          // external interruption, but simply a failed download due to some server timing out. So
+          // treat them as ordinary IOExceptions and fall back to the next URL.
+          ioExceptions =
+              recordFailure(
+                  ioExceptions, new IOException(e), url, eventHandler, reportProgressEvents);
+        } catch (InterruptedIOException e) {
+          throw new InterruptedException(e.getMessage());
+        } catch (IOException e) {
+          ioExceptions = recordFailure(ioExceptions, e, url, eventHandler, reportProgressEvents);
+        } finally {
+          semaphore.release();
+          if (reportProgressEvents) {
+            eventHandler.post(new FetchEvent(url.toString(), FetchId.Downloader.HTTP, success));
+          }
         }
       }
-    }
 
-    throw onAllUrlsFailed.apply(ioExceptions);
+      int delayMillis = FIRST_UNKNOWN_HOST_RETRY_DELAY_MS << retry;
+      if (retry == MAX_UNKNOWN_HOST_RETRIES
+          || (maxAttempts > 0 && retry + 1 >= maxAttempts)
+          || (!maxRetryTimeout.isZero()
+              && maxRetryTimeout.compareTo(Duration.ofMillis(delayMillis)) < 0)
+          || ioExceptions.stream().noneMatch(HttpDownloader::failedToResolveHost)) {
+        throw onAllUrlsFailed.apply(ioExceptions);
+      }
+      // Try every mirror and release its permit before waiting on DNS.
+      eventHandler.handle(
+          Event.progress(
+              "Unknown host while downloading, retrying all URLs in " + delayMillis + "ms"));
+      sleeper.sleepMillis(delayMillis);
+    }
+  }
+
+  private static boolean failedToResolveHost(IOException failure) {
+    // HttpConnector retains the DNS exception while preserving the download error message.
+    return failure instanceof UnrecoverableHttpException
+        && Arrays.stream(failure.getSuppressed()).anyMatch(UnknownHostException.class::isInstance);
   }
 
   /**
@@ -361,13 +405,13 @@ public class HttpDownloader implements Downloader {
 
   private HttpConnectorMultiplexer setUpConnectorMultiplexer(
       ExtendedEventHandler eventHandler, Map<String, String> clientEnv) {
-    ProxyHelper proxyHelper = new ProxyHelper(clientEnv);
+    ProxyHelper proxyHelper = proxyHelperFactory.apply(clientEnv);
     HttpConnector connector =
         new HttpConnector(
             LOCALE,
             eventHandler,
             proxyHelper,
-            SLEEPER,
+            sleeper,
             timeoutScaling,
             maxAttempts,
             maxRetryTimeout);

@@ -56,6 +56,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLConnection;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -187,10 +188,19 @@ public class HttpConnectorTest {
   }
 
   @Test
-  public void badHost_throwsIOException() throws Exception {
-    thrown.expect(IOException.class);
-    thrown.expectMessage("Unknown host: bad.example");
-    connector.connect(URI.create("http://bad.example"), url -> ImmutableMap.of());
+  public void badHost_failsWithoutWaiting() throws Exception {
+    URI url = URI.create("http://bad.example");
+    UnknownHostException unknownHost = new UnknownHostException(url.getHost());
+    when(proxyHelper.createProxyIfNeeded(url)).thenThrow(unknownHost);
+
+    UnrecoverableHttpException failure =
+        assertThrows(
+            UnrecoverableHttpException.class, () -> connector.connect(url, u -> ImmutableMap.of()));
+
+    assertThat(failure).hasMessageThat().isEqualTo("Unknown host: bad.example");
+    assertThat(failure.getSuppressed()).asList().containsExactly(unknownHost);
+    verify(proxyHelper).createProxyIfNeeded(url);
+    assertThat(clock.currentTimeMillis()).isEqualTo(0);
   }
 
   @Test
