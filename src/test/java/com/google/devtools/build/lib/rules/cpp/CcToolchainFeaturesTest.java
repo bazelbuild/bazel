@@ -525,6 +525,18 @@ public final class CcToolchainFeaturesTest extends BuildViewTestCase {
   }
 
   @Test
+  public void testVariableExpansionAfterDeserialization() throws Exception {
+    CcToolchainVariables original = createVariables("source", "in.cc", "output", "out.o");
+
+    CcToolchainVariables copy = RoundTripping.roundTrip(original);
+
+    assertThat(copy).isEqualTo(original);
+    assertThat(copy.hashCode()).isEqualTo(original.hashCode());
+    assertThat(getExpansionOfFlag("-c %{source} -o %{output}", copy))
+        .isEqualTo("-c in.cc -o out.o");
+  }
+
+  @Test
   public void testVariableExpansion() throws Exception {
     assertThat(getExpansionOfFlag("%%")).isEqualTo("%");
     assertThat(getExpansionOfFlag("%% a %% b %%")).isEqualTo("% a % b %");
