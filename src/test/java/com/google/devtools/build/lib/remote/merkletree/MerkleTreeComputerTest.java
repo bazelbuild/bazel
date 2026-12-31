@@ -84,9 +84,11 @@ import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -399,6 +401,64 @@ public class MerkleTreeComputerTest {
     assertThat(uploader.ensureInputsPresentCount.get()).isEqualTo(1);
   }
 
+  @Test(timeout = 30_000)
+  public void forcedUpload_olderUploadRepopulatesSubtreeCache() throws Exception {
+    var metadata = new FakeActionInputFileCache();
+    var file = addTreeArtifactWithFile(metadata, "tree", "content");
+    var spawn = new SpawnBuilder().withInputs(file.getParent()).build();
+    var client = new InMemoryCacheClient();
+    var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
+    var cache = createRemoteExecutionCache(client, digestUtil);
+    var pool = Executors.newVirtualThreadPerTaskExecutor();
+    var deliverReply = new CountDownLatch(1);
+    try {
+      var uploaded = new CountDownLatch(1);
+      var uploader =
+          new CountingMerkleTreeUploader() {
+            @Override
+            public void ensureInputsPresent(
+                RemoteActionExecutionContext context, MerkleTree.Uploadable tree, boolean force)
+                throws IOException, InterruptedException {
+              cache.ensureInputsPresent(context, tree, force);
+              uploaded.countDown();
+              deliverReply.await();
+            }
+          };
+      var queued = new LinkedBlockingQueue<Runnable>();
+      var computer = new MerkleTreeComputer(digestUtil, uploader, "build", "command", queued::add);
+      Callable<MerkleTree> upload =
+          () ->
+              computer.buildForSpawn(
+                  spawn,
+                  ImmutableSet.of(),
+                  /* scrubber= */ null,
+                  createSpawnExecutionContext(spawn, metadata),
+                  MerkleTreeComputer.BlobPolicy.KEEP_AND_REUPLOAD);
+
+      var first = pool.submit(upload);
+      queued.take().run();
+      uploaded.await();
+      byte[] contents = FileSystemUtils.readContent(file.getPath());
+      var digest = digestUtil.compute(contents);
+      client.removeCasEntry(digest);
+
+      var retry = pool.submit(upload);
+      var retrySubtree = queued.take(); // The retry has invalidated the cache.
+      deliverReply.countDown();
+      first.get(); // The earlier upload has repopulated the cache.
+
+      retrySubtree.run();
+      retry.get();
+      var context = RemoteActionExecutionContext.create(RequestMetadata.getDefaultInstance());
+      assertThat(cache.downloadBlob(context, digest).get()).isEqualTo(contents);
+    } finally {
+      deliverReply.countDown();
+      pool.shutdownNow();
+      pool.close();
+      cache.release();
+    }
+  }
+
   @Test
   public void failedSubtree_remainingSubtreesAwaitedAndAllLostInputsReported() throws Exception {
     var fakeFileCache = new FakeActionInputFileCache();
@@ -622,14 +682,7 @@ public class MerkleTreeComputerTest {
     var digestUtil = new DigestUtil(SyscallCache.NO_CACHE, DigestHashFunction.SHA256);
     var digest = digestUtil.compute(contents);
     var cacheClient = new InMemoryCacheClient();
-    var cache =
-        new RemoteExecutionCache(
-            cacheClient,
-            /* diskCacheClient= */ null,
-            /* symlinkTemplate= */ null,
-            digestUtil,
-            /* chunkingFunction= */ null,
-            new ChunkLocationMap());
+    var cache = createRemoteExecutionCache(cacheClient, digestUtil);
     try {
       var tree =
           createMerkleTreeComputer(cache)
@@ -889,6 +942,17 @@ public class MerkleTreeComputerTest {
       current = Directory.parseFrom((byte[]) blobs.get(childDigest));
     }
     return current;
+  }
+
+  private static RemoteExecutionCache createRemoteExecutionCache(
+      InMemoryCacheClient client, DigestUtil digestUtil) {
+    return new RemoteExecutionCache(
+        client,
+        /* diskCacheClient= */ null,
+        /* symlinkTemplate= */ null,
+        digestUtil,
+        /* chunkingFunction= */ null,
+        new ChunkLocationMap());
   }
 
   private Artifact.TreeFileArtifact addTreeArtifactWithFile(
