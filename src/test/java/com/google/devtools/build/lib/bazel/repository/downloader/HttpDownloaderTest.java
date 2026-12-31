@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -74,6 +75,7 @@ import org.junit.rules.TemporaryFolder;
 import org.junit.rules.Timeout;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
+import org.mockito.InOrder;
 import org.mockito.stubbing.Answer;
 
 /** Tests for {@link HttpDownloader} */
@@ -255,6 +257,35 @@ public class HttpDownloaderTest {
     assertThat(result.getBaseName()).isEqualTo("vendored_lodash-4.17.21.tgz");
     assertThat(new String(ByteStreams.toByteArray(result.getInputStream()), UTF_8))
         .isEqualTo("content");
+  }
+
+  @Test
+  public void freeSpaceCheck_runsBeforeAndAfterADownload() throws Exception {
+    Downloader downloader = mock(Downloader.class);
+    DownloadManager downloadManager =
+        new DownloadManager(downloadCache, downloader, httpDownloader, eventHandler);
+    DownloadManager.FreeSpaceCheck check = mock(DownloadManager.FreeSpaceCheck.class);
+    downloadManager.setFreeSpaceCheck(check);
+
+    Path unused =
+        download(
+            downloadManager,
+            ImmutableList.of(URI.create("http://example.com/file.txt")),
+            ImmutableMap.of(),
+            ImmutableMap.of(),
+            Optional.empty(),
+            "testCanonicalId",
+            Optional.empty(),
+            fs.getPath(workingDir.newFile().getAbsolutePath()),
+            ImmutableMap.of(),
+            "testRepo");
+
+    InOrder inOrder = inOrder(check, downloader);
+    inOrder.verify(check).run();
+    inOrder
+        .verify(downloader)
+        .download(any(), any(), any(), any(), any(), any(), any(), any(), any(), eq("testRepo"));
+    inOrder.verify(check).run();
   }
 
   @Test

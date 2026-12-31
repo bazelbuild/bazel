@@ -107,6 +107,13 @@ public class WorkerPoolImpl implements WorkerPool {
   }
 
   @Override
+  public void retireWorkers() {
+    for (WorkerKeyPool pool : pools.values()) {
+      pool.retireWorkers();
+    }
+  }
+
+  @Override
   public ImmutableSet<Integer> getIdleWorkers() throws InterruptedException {
     return pools.values().stream()
         .flatMap(p -> p.getIdleWorkers().stream())
@@ -218,6 +225,9 @@ public class WorkerPoolImpl implements WorkerPool {
 
     private final Set<Worker> activeSet = new HashSet<>();
 
+    /** The active workers that are destroyed when they are returned, without shrinking the pool. */
+    private final Set<Worker> retiredWorkers = new HashSet<>();
+
     public WorkerKeyPool(WorkerKey key, int max) {
       this.key = key;
       this.max = max;
@@ -239,6 +249,23 @@ public class WorkerPoolImpl implements WorkerPool {
         }
       }
       return evictedWorkerIds;
+    }
+
+    private synchronized void retireWorkers() {
+      for (Worker worker : idleWorkers) {
+        // A multiplex worker that is being created may share its process.
+        worker.retire();
+        invalidateWorker(worker, /* shouldShrinkPool= */ false);
+        logger.atInfo().log(
+            "Destroyed idle %s worker (id %d, key hash %d).",
+            worker.getWorkerKey().getMnemonic(),
+            worker.getWorkerId(),
+            worker.getWorkerKey().hashCode());
+      }
+      for (Worker worker : activeSet) {
+        worker.retire();
+        retiredWorkers.add(worker);
+      }
     }
 
     private synchronized int getNumActive() {
@@ -271,6 +298,7 @@ public class WorkerPoolImpl implements WorkerPool {
           if (factory.validateWorker(key, worker)) {
             acquired.incrementAndGet();
             idleWorkers.remove(worker);
+            activeSet.add(worker);
             break;
           }
           invalidateWorker(worker, /* shouldShrinkPool= */ false);
@@ -298,9 +326,14 @@ public class WorkerPoolImpl implements WorkerPool {
 
       if (worker == null) {
         worker = factory.create(key);
+        synchronized (this) {
+          activeSet.add(worker);
+          // A new multiplex worker can share a process that was retired in the meantime.
+          if (worker.getStatus().get() == Status.PENDING_KILL_DUE_TO_UNKNOWN) {
+            retiredWorkers.add(worker);
+          }
+        }
       }
-
-      activeSet.add(worker);
       return worker;
     }
 
@@ -310,9 +343,7 @@ public class WorkerPoolImpl implements WorkerPool {
         return;
       }
 
-      if (activeSet.contains(worker)) {
-        activeSet.remove(worker);
-      } else {
+      if (!activeSet.contains(worker)) {
         throw new IllegalStateException(
             String.format(
                 "Worker %s (id %d) is not in the active set",
@@ -321,9 +352,10 @@ public class WorkerPoolImpl implements WorkerPool {
 
       PendingWorkerRequest pendingReq = waitingQueue.poll();
       if (pendingReq != null) {
-        // Pass the worker directly to the waiting thread.
+        // Pass the worker directly to the waiting thread. It stays active.
         pendingReq.signal(worker);
       } else {
+        activeSet.remove(worker);
         acquired.decrementAndGet();
         idleWorkers.addLast(worker);
       }
@@ -347,8 +379,10 @@ public class WorkerPoolImpl implements WorkerPool {
                 worker.getWorkerKey().getMnemonic(), worker.getWorkerId()));
       }
 
+      boolean retired = retiredWorkers.remove(worker);
+
       // We don't want to shrink the pool to 0.
-      if (shouldShrinkPool && getEffectiveMax() > 1) {
+      if (shouldShrinkPool && !retired && getEffectiveMax() > 1) {
         // When shrinking, there is no effective change in the availability, so there is no need to
         // signal a waiting thread to proceed.
         acquired.decrementAndGet();

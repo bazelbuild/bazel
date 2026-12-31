@@ -38,6 +38,7 @@ import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelpe
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialHelperProvider;
 import com.google.devtools.build.lib.authandtls.credentialhelper.CredentialModule;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphFunction;
+import com.google.devtools.build.lib.bazel.bzlmod.BazelDepGraphValue;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelFetchAllFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelLockFileFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.BazelModTidyFunction;
@@ -55,6 +56,7 @@ import com.google.devtools.build.lib.bazel.bzlmod.RepoSpecFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.SingleExtensionEvalFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.SingleExtensionFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.SingleExtensionUsagesFunction;
+import com.google.devtools.build.lib.bazel.bzlmod.SingleExtensionValue;
 import com.google.devtools.build.lib.bazel.bzlmod.VendorFileFunction;
 import com.google.devtools.build.lib.bazel.bzlmod.VendorManager;
 import com.google.devtools.build.lib.bazel.bzlmod.YankedVersionsFunction;
@@ -80,6 +82,7 @@ import com.google.devtools.build.lib.bazel.repository.downloader.UrlRewriterPars
 import com.google.devtools.build.lib.bazel.repository.starlark.StarlarkRepositoryModule;
 import com.google.devtools.build.lib.clock.Clock;
 import com.google.devtools.build.lib.cmdline.LabelConstants;
+import com.google.devtools.build.lib.cmdline.RepositoryName;
 import com.google.devtools.build.lib.events.Event;
 import com.google.devtools.build.lib.pkgcache.PackageOptions;
 import com.google.devtools.build.lib.profiler.Profiler;
@@ -97,6 +100,7 @@ import com.google.devtools.build.lib.runtime.RepositoryRemoteExecutor;
 import com.google.devtools.build.lib.runtime.RepositoryRemoteHelpersFactory;
 import com.google.devtools.build.lib.runtime.ServerBuilder;
 import com.google.devtools.build.lib.runtime.WorkspaceBuilder;
+import com.google.devtools.build.lib.server.ExecLock;
 import com.google.devtools.build.lib.server.FailureDetails.ExternalRepository;
 import com.google.devtools.build.lib.server.FailureDetails.ExternalRepository.Code;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
@@ -104,6 +108,7 @@ import com.google.devtools.build.lib.skyframe.MutableSupplier;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue;
 import com.google.devtools.build.lib.skyframe.PrecomputedValue.Injected;
 import com.google.devtools.build.lib.skyframe.SkyFunctions;
+import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import com.google.devtools.build.lib.starlarkbuildapi.repository.RepositoryBootstrap;
 import com.google.devtools.build.lib.util.AbruptExitException;
 import com.google.devtools.build.lib.util.DetailedExitCode;
@@ -113,6 +118,7 @@ import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.skyframe.MemoizingEvaluator;
 import com.google.devtools.common.options.OptionsBase;
 import com.google.devtools.common.options.OptionsParsingResult;
 import java.io.FileNotFoundException;
@@ -170,6 +176,9 @@ public class BazelRepositoryModule extends BlazeModule {
   private RepoSpecFunction repoSpecFunction;
   private YankedVersionsFunction yankedVersionsFunction;
 
+  /** Null until {@link #beforeCommand} has run, which an earlier module can prevent by failing. */
+  @Nullable private SkyframeExecutor skyframeExecutor;
+
   private final VendorCommand vendorCommand = new VendorCommand(nonstrictRepoEnvSupplier);
 
   @Nullable private CredentialModule credentialModule;
@@ -219,7 +228,12 @@ public class BazelRepositoryModule extends BlazeModule {
   public void workspaceInit(
       BlazeRuntime runtime, BlazeDirectories directories, WorkspaceBuilder builder) {
     builder.allowExternalRepositories(true);
-    builder.setRepoContentsCachePathSupplier(repositoryCache.getRepoContentsCache()::getPath);
+    builder.setRepoContentsCachePathSupplier(
+        repositoryCache.getRepoContentsCache()::getEntriesPath);
+    repositoryCache
+        .getRepoContentsCache()
+        .setExternalRepoDir(
+            directories.getOutputBase().getRelative(LabelConstants.EXTERNAL_REPOSITORY_LOCATION));
 
     repositoryFetchFunction =
         new RepositoryFetchFunction(
@@ -287,6 +301,7 @@ public class BazelRepositoryModule extends BlazeModule {
 
   @Override
   public void beforeCommand(CommandEnvironment env) throws AbruptExitException {
+    skyframeExecutor = env.getSkyframeExecutor();
     DownloadManager downloadManager =
         new DownloadManager(
             repositoryCache.getDownloadCache(),
@@ -415,32 +430,53 @@ public class BazelRepositoryModule extends BlazeModule {
                     .formatted(repoContentsCachePath, env.getWorkspace()),
                 Code.BAD_REPO_CONTENTS_CACHE));
       }
+      long minFreeSpace = repoOptions.getRepoContentsCacheGcMinFreeSpace();
+      repositoryCache.getRepoContentsCache().setMinFreeSpace(minFreeSpace);
+      downloadManager.setFreeSpaceCheck(
+          repositoryCache.getRepoContentsCache()::freeSpaceDuringCommand);
       if (repositoryCache.getRepoContentsCache().isEnabled()) {
-        try (SilentCloseable c =
-            Profiler.instance()
-                .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
-          repositoryCache.getRepoContentsCache().acquireSharedLock();
-        } catch (IOException e) {
-          throw new AbruptExitException(
-              detailedExitCode(
-                  """
-                  Could not acquire lock on the repo contents cache [%s]: %s. Disable the repo \
-                  contents cache with `--repo_contents_cache=`, or specify \
-                  `--repo_contents_cache=<path on a filesystem that supports file locks>`.
-                  """
-                      .formatted(repoContentsCachePath, e.getMessage()),
-                  Code.BAD_REPO_CONTENTS_CACHE),
-              e);
-        } catch (InterruptedException e) {
-          throw InterruptedFailureDetails.abruptExitException(
-              "interrupted while waiting for the lock on the repo contents cache", e);
+        long maxSize = repoOptions.getRepoContentsCacheGcMaxSize();
+        repositoryCache
+            .getRepoContentsCache()
+            .setMeasureNewEntries(maxSize > 0 || minFreeSpace > 0);
+        // Before startCommand, which fails on a full disk: these tasks are what frees space then.
+        if (minFreeSpace > 0) {
+          env.addIdleTask(
+              repositoryCache.getRepoContentsCache().createFreeSpaceIdleTask(minFreeSpace));
+        }
+        if (maxSize > 0) {
+          String warning = repositoryCache.getRepoContentsCache().sizeLimitWarning(maxSize);
+          if (warning != null) {
+            env.getReporter().handle(Event.warn(warning));
+          }
+          env.addIdleTask(repositoryCache.getRepoContentsCache().createSizeLimitIdleTask(maxSize));
         }
         env.addIdleTask(
             repositoryCache
                 .getRepoContentsCache()
                 .createGcIdleTask(
                     repoOptions.getRepoContentsCacheGcMaxAge(),
+                    maxSize,
                     repoOptions.getRepoContentsCacheGcIdleDelay()));
+      }
+      try (SilentCloseable c =
+          Profiler.instance()
+              .profile(ProfilerTask.REPO_CACHE_GC_WAIT, "waiting to acquire repo cache lock")) {
+        repositoryCache.getRepoContentsCache().startCommand();
+      } catch (IOException e) {
+        throw new AbruptExitException(
+            detailedExitCode(
+                """
+                Could not acquire lock on the repo contents cache [%s]: %s. Disable the repo \
+                contents cache with `--repo_contents_cache=`, or specify \
+                `--repo_contents_cache=<path on a filesystem that supports file locks>`.
+                """
+                    .formatted(repoContentsCachePath, e.getMessage()),
+                Code.BAD_REPO_CONTENTS_CACHE),
+            e);
+      } catch (InterruptedException e) {
+        throw InterruptedFailureDetails.abruptExitException(
+            "interrupted while waiting for the lock on the repo contents cache", e);
       }
 
       try {
@@ -818,18 +854,76 @@ public class BazelRepositoryModule extends BlazeModule {
   }
 
   @Override
-  public void afterCommand() throws AbruptExitException {
-    // The lock isn't held if beforeCommand rejected the repo contents cache path.
-    if (repositoryCache.getRepoContentsCache().holdsSharedLock()) {
+  public ImmutableList<ExecLock> getExecLocks() {
+    return repositoryCache.getRepoContentsCache().handOverLeases();
+  }
+
+  @Override
+  public void afterCommand() {
+    if (skyframeExecutor != null) {
       try {
-        repositoryCache.getRepoContentsCache().releaseSharedLock();
-      } catch (IOException e) {
-        throw new AbruptExitException(
-            detailedExitCode(
-                "could not release lock on repo contents cache", Code.BAD_REPO_CONTENTS_CACHE),
-            e);
+        forgetLinksOfUndefinedRepos(skyframeExecutor.getEvaluator());
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
       }
     }
+    repositoryCache.getRepoContentsCache().endCommand();
+  }
+
+  /**
+   * Lets garbage collection delete the cache entries of repos that no longer exist, such as those
+   * of the old version of a dependency. Nothing sets up these repos again, so they would keep their
+   * entries until the server exits.
+   *
+   * <p>A repo that the last command merely didn't request keeps its entry, since the next one may
+   * need it. So does one of a module extension that wasn't evaluated again, as it may still exist.
+   */
+  private void forgetLinksOfUndefinedRepos(MemoizingEvaluator evaluator)
+      throws InterruptedException {
+    // Only values that are up to date are returned.
+    if (!(evaluator.getExistingValue(BazelDepGraphValue.KEY)
+        instanceof BazelDepGraphValue depGraph)) {
+      return;
+    }
+    var repoContentsCache = repositoryCache.getRepoContentsCache();
+    var undefinedRepos = ImmutableSet.<RepositoryName>builder();
+    for (String repoName : repoContentsCache.getReposWithLinks()) {
+      var repo = RepositoryName.createUnvalidated(repoName);
+      // Requesting a repo that isn't defined leaves a Failure.
+      if (!(evaluator.getExistingValue(RepositoryDirectoryValue.key(repo))
+              instanceof RepositoryDirectoryValue.Success)
+          && isUndefined(repo, depGraph, evaluator)) {
+        undefinedRepos.add(repo);
+      }
+    }
+    ImmutableSet<RepositoryName> toForget = undefinedRepos.build();
+    if (toForget.isEmpty()) {
+      return;
+    }
+    // If such a repo comes back, Skyframe could reuse its old value without calling the function
+    // that leases its entry.
+    evaluator.delete(
+        k ->
+            k.functionName().equals(SkyFunctions.REPOSITORY_DIRECTORY)
+                && toForget.contains(k.argument()));
+    for (RepositoryName repo : toForget) {
+      repoContentsCache.forgetLink(repo.getName());
+      repoContentsCache.forgetLinkOnDisk(repo.getName());
+    }
+  }
+
+  /** Returns whether it is certain that no module or module extension defines the repo. */
+  private static boolean isUndefined(
+      RepositoryName repo, BazelDepGraphValue depGraph, MemoizingEvaluator evaluator)
+      throws InterruptedException {
+    if (depGraph.getCanonicalRepoNameLookup().containsKey(repo)) {
+      return false;
+    }
+    var extensionId = depGraph.getModuleExtensionForRepo(repo);
+    return extensionId.isEmpty()
+        || (evaluator.getExistingValue(SingleExtensionValue.key(extensionId.get()))
+                instanceof SingleExtensionValue extension
+            && !extension.canonicalRepoNameToInternalNames().containsKey(repo));
   }
 
   @Override
