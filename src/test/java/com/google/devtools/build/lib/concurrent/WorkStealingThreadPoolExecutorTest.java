@@ -16,6 +16,8 @@ package com.google.devtools.build.lib.concurrent;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -166,6 +168,67 @@ public class WorkStealingThreadPoolExecutorTest {
     uncaughtExceptionHandlerCountDown.await();
     assertThat(interrupted.get()).isFalse();
     assertThat(errorFromUncaughtExceptionHandler.get()).isNull();
+  }
+
+  @Test
+  public void idleWorkers_doNotStealFromEmptyPool() throws Exception {
+    AtomicInteger numScans = new AtomicInteger(0);
+    List<Thread> threads = new CopyOnWriteArrayList<>();
+    try (var executor =
+        new WorkStealingThreadPoolExecutor(
+            PARALLELISM,
+            runnable -> {
+              Thread thread = Thread.ofPlatform().unstarted(runnable);
+              threads.add(thread);
+              return thread;
+            }) {
+          @Override
+          Runnable scan() {
+            numScans.incrementAndGet();
+            return super.scan();
+          }
+        }) {
+      // Every worker has looked for a task once it waits for one.
+      for (Thread thread : threads) {
+        while (thread.getState() != Thread.State.WAITING) {
+          Thread.sleep(1);
+        }
+      }
+      assertThat(numScans.get()).isEqualTo(0);
+    }
+  }
+
+  @Test
+  public void execute_nullTask_poolStillTerminates() throws Exception {
+    var executor =
+        new WorkStealingThreadPoolExecutor(PARALLELISM, Thread.ofPlatform().daemon().factory());
+
+    assertThrows(NullPointerException.class, () -> executor.execute(null));
+
+    executor.shutdown();
+    assertThat(executor.awaitTermination(30, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  public void execute_whileWorkersGoIdle_noTaskIsLeftBehind() throws Exception {
+    // With few workers and only one task at a time, no other worker or task makes up for a lost
+    // wake-up.
+    for (int parallelism = 1; parallelism <= 2; parallelism++) {
+      try (var executor =
+          new WorkStealingThreadPoolExecutor(parallelism, Thread.ofPlatform().factory())) {
+        AtomicInteger numExecuted = new AtomicInteger(0);
+        for (int i = 1; i <= 10_000; i++) {
+          executor.execute(numExecuted::incrementAndGet);
+          // Don't block, so that the next task arrives while the worker is about to wait.
+          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+          while (numExecuted.get() < i && System.nanoTime() < deadline) {
+            Thread.yield();
+          }
+          // Closing the executor runs a task that was left behind.
+          assertThat(numExecuted.get()).isEqualTo(i);
+        }
+      }
+    }
   }
 
   @Test

@@ -13,8 +13,10 @@
 // limitations under the License.
 package com.google.devtools.build.lib.concurrent;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
 import java.util.concurrent.AbstractExecutorService;
@@ -43,14 +45,20 @@ import javax.annotation.concurrent.GuardedBy;
  * WorkStealingThreadPoolExecutor} accepts a {@link ThreadFactory} which allows users to use {@code
  * VirtualThread} as worker threads.
  */
-public final class WorkStealingThreadPoolExecutor extends AbstractExecutorService {
+public class WorkStealingThreadPoolExecutor extends AbstractExecutorService {
   private final ThreadFactory threadFactory;
   private final ConcurrentHashMap<Thread, Worker> workerMap;
 
   private final ImmutableList<Worker> workers;
   private final CountDownLatch deregisteredWorkersCountDown;
   private volatile boolean isShutdown;
+
+  /**
+   * An upper bound on the number of queued tasks: a task is counted before it is added to a queue
+   * and until after it has been removed from it. If this is 0, all queues are empty.
+   */
   private final AtomicInteger remainingTasks = new AtomicInteger(0);
+
   private final ReentrantLock remainingTasksAvailableLock = new ReentrantLock();
 
   /** A condition object for the condition {@code remainingTasks.get() > 0}. */
@@ -139,8 +147,10 @@ public final class WorkStealingThreadPoolExecutor extends AbstractExecutorServic
 
     /** Add a task to the worker's local queue. */
     private void addTask(Runnable task) {
-      queue.add(task);
+      // Count the task first. Otherwise, a worker that steals it before it is counted could hide
+      // another task from the workers that look at the counter.
       pool.remainingTasks.incrementAndGet();
+      queue.add(task);
     }
 
     /**
@@ -207,8 +217,9 @@ public final class WorkStealingThreadPoolExecutor extends AbstractExecutorServic
    * Retrieves and removes a task from a random worker in the pool, or returns {@code null} if no
    * task is available.
    */
+  @VisibleForTesting
   @Nullable
-  private Runnable scan() {
+  Runnable scan() {
     int numWorkers = workers.size();
     // Scan workers starting at a random location and with a fixed step. Use an arbitrary prime
     // number for the step so that it shares no common divisor with `numWorkers`, thus ensuring
@@ -236,7 +247,9 @@ public final class WorkStealingThreadPoolExecutor extends AbstractExecutorServic
   private Runnable pollOrStealOrWaitTask(Worker worker) {
     while (true) {
       Runnable task = worker.poll();
-      if (task == null) {
+      // Looking at every queue is expensive in a large pool, so only do it if there is a task. The
+      // counter is read again below before the worker waits, so missing a new task here is fine.
+      if (task == null && remainingTasks.get() != 0) {
         task = scan();
       }
       if (task != null) {
@@ -328,6 +341,8 @@ public final class WorkStealingThreadPoolExecutor extends AbstractExecutorServic
     if (isShutdown()) {
       throw new RejectedExecutionException();
     }
+    // A null task would be counted but never be taken from a queue.
+    checkNotNull(command);
 
     var worker = workerMap.get(Thread.currentThread());
     if (worker == null) {
