@@ -27,6 +27,7 @@ import com.google.devtools.build.lib.packages.RuleClass;
 import com.google.devtools.build.lib.testutil.TestRuleClassProvider;
 import com.google.devtools.build.lib.testutil.UnknownRuleConfiguredTarget;
 import com.google.devtools.build.lib.util.FileTypeSet;
+import java.util.List;
 import java.util.Set;
 import org.junit.Before;
 import org.junit.Test;
@@ -97,6 +98,23 @@ public class ConstraintsTest extends AbstractConstraintsTest {
                       .restrictedTo(
                           Label.parseCanonicalUnchecked("//buildenv/rule_class_compat:b")));
 
+  private static final MockRule RULE_WITH_NONEMPTY_COMPATIBLE_WITH_DEFAULT =
+      () ->
+          MockRule.define(
+              "has_environment_default",
+              (builder, env) ->
+                  builder
+                      .setUndocumented()
+                      .override(
+                          Attribute.attr(
+                                  RuleClass.COMPATIBLE_ENVIRONMENT_ATTR, BuildType.LABEL_LIST)
+                              .allowedFileTypes(FileTypeSet.NO_FILE)
+                              .dontCheckConstraints()
+                              .value(List.of(Label.parseCanonicalUnchecked("//env:a"))))
+                      .add(
+                          Attribute.attr("src", BuildType.LABEL)
+                              .allowedFileTypes(FileTypeSet.ANY_FILE)));
+
   private static final MockRule RULE_WITH_IMPLICIT_AND_LATEBOUND_DEFAULTS =
       () ->
           MockRule.define(
@@ -154,6 +172,7 @@ public class ConstraintsTest extends AbstractConstraintsTest {
     TestRuleClassProvider.addStandardRules(builder);
     builder.addRuleDefinition(new RuleClassDefaultRule());
     builder.addRuleDefinition(BAD_RULE_CLASS_DEFAULT_RULE);
+    builder.addRuleDefinition(RULE_WITH_NONEMPTY_COMPATIBLE_WITH_DEFAULT);
     builder.addRuleDefinition(RULE_WITH_IMPLICIT_AND_LATEBOUND_DEFAULTS);
     builder.addRuleDefinition(RULE_WITH_ENFORCED_IMPLICIT_ATTRIBUTE);
     builder.addRuleDefinition(RULE_WITH_SKIPPED_ATTRIBUTE);
@@ -613,6 +632,20 @@ public class ConstraintsTest extends AbstractConstraintsTest {
         getDependingRule(compatibleWith("//buildenv/foo:a")));
     assertThat(getConfiguredTarget("//hello:gen")).isNotNull();
     assertNoEvents();
+  }
+
+  @Test
+  public void packageDefaultContributesSecondPrerequisiteToEarlierAttribute() throws Exception {
+    new EnvironmentGroupMaker("env").setEnvironments("a", "b", "c").setDefaults("c").make();
+    scratch.file("hello/payload");
+    scratch.file(
+        "hello/BUILD",
+        "package(default_compatible_with = ['//env:b'])",
+        "has_environment_default(name = 'dep', src = 'payload')",
+        getDependingRule(compatibleWith("//env:a", "//env:b")));
+    // When Bazel adds env:b it has already visited src. The consumer requires
+    // both environments to be associated with compatible_with.
+    assertThat(getConfiguredTarget("//hello:main")).isNotNull();
   }
 
   /**
