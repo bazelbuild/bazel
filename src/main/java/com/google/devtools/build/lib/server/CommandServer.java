@@ -302,12 +302,12 @@ public class CommandServer implements GrpcCommandServer.Callback {
    *       new server
    * </ol>
    *
-   * It also disables the "die when the PID file changes" handler so that it doesn't kill the server
-   * while the "clean --expunge" command is running.
+   * It also stops the PID file watcher so that it doesn't kill the server while the "clean
+   * --expunge" command is running, or keep the PID file open, which prevents deletion on Windows.
    */
   public void prepareForAbruptShutdown() {
     shutdownHooks.disable();
-    pidFileWatcher.signalShutdown();
+    pidFileWatcher.endWatch();
   }
 
   /** Interrupts (cancels) in-flight commands. */
