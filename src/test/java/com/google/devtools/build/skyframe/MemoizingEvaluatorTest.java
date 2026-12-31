@@ -439,6 +439,190 @@ public abstract class MemoizingEvaluatorTest {
     assertWithMessage(result.toString()).that(result.getError(interruptedKey)).isNull();
   }
 
+  private record CollectibleKey(String name, SkyFunctionName functionName) implements SkyKey {
+    CollectibleKey(String name) {
+      this(name, NODE_TYPE);
+    }
+
+    @Override
+    public boolean canBeDeletedWhenUnreferenced() {
+      return true;
+    }
+  }
+
+  @Test
+  public void removedDependency_collectsOnlyUnreferencedOptInNodes() throws Exception {
+    SkyKey leaf = nonHermeticKey("leaf");
+    SkyKey shared = new CollectibleKey("shared");
+    SkyKey ordinary = skyKey("ordinary");
+    SkyKey first = nonHermeticKey("first");
+    SkyKey second = nonHermeticKey("second");
+    tester.set(leaf, new StringValue("one"));
+    tester.getOrCreate(shared).addDependency(leaf).setComputedValue(COPY);
+    tester.getOrCreate(ordinary).addDependency(leaf).setComputedValue(COPY);
+    tester.getOrCreate(first).addDependency(shared).setComputedValue(COPY);
+    tester.getOrCreate(second).addDependency(ordinary).setComputedValue(COPY);
+    tester.eval(/* keepGoing= */ true, first, second);
+    var sharedEntry = tester.evaluator.getInMemoryGraph().getIfPresent(shared);
+
+    tester
+        .getOrCreate(first, /* markAsModified= */ true)
+        .removeDependency(shared)
+        .addDependency(ordinary);
+    tester
+        .getOrCreate(second, /* markAsModified= */ true)
+        .removeDependency(ordinary)
+        .addDependency(shared);
+    tester.invalidate();
+    tester.eval(/* keepGoing= */ true, first, second);
+    tester.eval(/* keepGoing= */ true, first, second);
+    assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(shared))
+        .isSameInstanceAs(sharedEntry);
+
+    tester
+        .getOrCreate(second, /* markAsModified= */ true)
+        .removeDependency(shared)
+        .addDependency(ordinary);
+    tester.invalidate();
+    tester.eval(/* keepGoing= */ true, first, second);
+    tester.eval(/* keepGoing= */ true, first, second);
+    assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(shared)).isNull();
+
+    tester.set(leaf, new StringValue("two"));
+    tester
+        .getOrCreate(first, /* markAsModified= */ true)
+        .removeDependency(ordinary)
+        .addDependency(shared);
+    tester.invalidate();
+    assertThat(tester.eval(/* keepGoing= */ true, first).get(first))
+        .isEqualTo(new StringValue("two"));
+  }
+
+  @Test
+  public void removedDependency_collectsDirtyOptInNode() throws Exception {
+    SkyKey leaf = nonHermeticKey("leaf");
+    SkyKey inner = new CollectibleKey("inner");
+    SkyKey shared = new CollectibleKey("shared");
+    SkyKey root = nonHermeticKey("root");
+    SkyKey other = nonHermeticKey("other");
+    tester.set(leaf, new StringValue("one"));
+    tester.getOrCreate(inner).addDependency(leaf).setComputedValue(COPY);
+    tester.getOrCreate(shared).addDependency(inner).setComputedValue(COPY);
+    tester.getOrCreate(root).addDependency(shared).setComputedValue(COPY);
+    tester.getOrCreate(other).addDependency(shared).setComputedValue(COPY);
+    tester.eval(/* keepGoing= */ true, root, other);
+    var sharedEntry = tester.evaluator.getInMemoryGraph().getIfPresent(shared);
+
+    tester.set(leaf, new StringValue("two"));
+    tester
+        .getOrCreate(root, /* markAsModified= */ true)
+        .removeDependency(shared)
+        .addDependency(leaf);
+    tester.invalidate();
+    assertThat(tester.eval(/* keepGoing= */ true, root).get(root))
+        .isEqualTo(new StringValue("two"));
+    assertThat(sharedEntry.isDirty()).isTrue();
+    tester.eval(/* keepGoing= */ true, root);
+    assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(shared))
+        .isSameInstanceAs(sharedEntry);
+
+    assertThat(tester.eval(/* keepGoing= */ true, other).get(other))
+        .isEqualTo(new StringValue("two"));
+    tester.set(leaf, new StringValue("three"));
+    tester
+        .getOrCreate(other, /* markAsModified= */ true)
+        .removeDependency(shared)
+        .addDependency(leaf);
+    tester.invalidate();
+    tester.eval(/* keepGoing= */ true, other);
+    tester.eval(/* keepGoing= */ true, root, other);
+    assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(shared)).isNull();
+    assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(inner)).isNull();
+    assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(leaf).getReverseDepsForDoneEntry())
+        .containsExactly(root, other);
+
+    tester
+        .getOrCreate(root, /* markAsModified= */ true)
+        .removeDependency(leaf)
+        .addDependency(shared);
+    tester.invalidate();
+    assertThat(tester.eval(/* keepGoing= */ true, root).get(root))
+        .isEqualTo(new StringValue("three"));
+  }
+
+  @Test
+  public void deletion_collectsUnreferencedOptInDescendants() throws Exception {
+    SkyKey leaf = skyKey("leaf");
+    SkyKey inner = new CollectibleKey("inner");
+    SkyKey outer = new CollectibleKey("outer");
+    SkyKey shared = new CollectibleKey("shared");
+    SkyKey keeper = skyKey("keeper");
+    SkyKey root = skyKey("root");
+    tester.set(leaf, new StringValue("value"));
+    tester.getOrCreate(inner).addDependency(leaf).setComputedValue(COPY);
+    tester.getOrCreate(shared).addDependency(leaf).setComputedValue(COPY);
+    tester.getOrCreate(keeper).addDependency(shared).setComputedValue(COPY);
+    tester
+        .getOrCreate(outer)
+        .addDependency(inner)
+        .addDependency(shared)
+        .setComputedValue(CONCATENATE);
+    tester.getOrCreate(root).addDependency(outer).setComputedValue(COPY);
+    tester.eval(/* keepGoing= */ true, root, keeper);
+    var leafEntry = tester.evaluator.getInMemoryGraph().getIfPresent(leaf);
+    var sharedEntry = tester.evaluator.getInMemoryGraph().getIfPresent(shared);
+
+    tester.delete("root");
+    tester.eval(/* keepGoing= */ true, keeper);
+    assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(outer)).isNull();
+    assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(inner)).isNull();
+    assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(shared))
+        .isSameInstanceAs(sharedEntry);
+    assertThat(tester.evaluator.getInMemoryGraph().getIfPresent(leaf)).isSameInstanceAs(leafEntry);
+  }
+
+  @Test
+  public void deletion_rechecksSharedChildOnlyAfterAnotherParentIsCollected() throws Exception {
+    SkyKey root = skyKey("root");
+    SkyKey orphan = new CollectibleKey("orphan");
+    SkyKey first = new CollectibleKey("first");
+    SkyKey last = new CollectibleKey("last");
+    SkyKey shared = new CollectibleKey("shared");
+    tester.getOrCreate(root).addDependency(orphan).setComputedValue(COPY);
+    tester
+        .getOrCreate(orphan)
+        .addDependency(shared)
+        .addDependency(first)
+        .setComputedValue(CONCATENATE);
+    tester
+        .getOrCreate(first)
+        .addDependency(shared)
+        .addDependency(last)
+        .setComputedValue(CONCATENATE);
+    tester.getOrCreate(last).addDependency(shared).setComputedValue(COPY);
+    tester.set(shared, new StringValue("value"));
+    tester.eval(/* keepGoing= */ true, root);
+
+    AtomicInteger sharedChecks = new AtomicInteger();
+    injectGraphListenerForTesting(
+        (key, type, order, context) -> {
+          // Count only the pass that selects the orphan for deletion.
+          if (type == EventType.GET_IF_PRESENT
+              && key.equals(shared)
+              && !tester.getDeletedKeys().contains(orphan)) {
+            sharedChecks.incrementAndGet();
+          }
+        },
+        /* deterministic= */ false);
+    tester.delete("root");
+    tester.eval(/* keepGoing= */ true, new SkyKey[0]);
+
+    // Check shared before first. Collecting first leaves last as a live parent.
+    // Only collecting last should trigger a second check of shared in this batch.
+    assertThat(sharedChecks.get()).isEqualTo(2);
+    assertThat(tester.getDeletedKeys()).containsExactly(root, orphan, first, last, shared);
+  }
+
   @Test
   public void deleteValues() throws Exception {
     tester
@@ -5307,6 +5491,22 @@ public abstract class MemoizingEvaluatorTest {
     assertThat(tester.evalAndGet(/* keepGoing= */ false, key)).isEqualTo(delta.newValue());
     tester.differencer.inject(ImmutableMap.of(key, delta));
     assertThat(tester.evalAndGet(/* keepGoing= */ false, key)).isEqualTo(delta.newValue());
+  }
+
+  @Test
+  public void valueInjection_survivesOrphanCollection() throws Exception {
+    SkyKey parent = nonHermeticKey("parent");
+    SkyKey leaf = new CollectibleKey("leaf", parent.functionName());
+    StringValue injected = new StringValue("injected");
+    tester.getOrCreate(leaf).setConstantValue(new StringValue("computed"));
+    tester.getOrCreate(parent).addDependency(leaf).setComputedValue(COPY);
+    tester.differencer.inject(leaf, Delta.justNew(injected));
+    assertThat(tester.evalAndGet(/* keepGoing= */ false, parent)).isEqualTo(injected);
+
+    tester.evaluator.delete(parent::equals);
+    tester.differencer.inject(leaf, Delta.justNew(injected));
+
+    assertThat(tester.evalAndGet(/* keepGoing= */ false, leaf)).isEqualTo(injected);
   }
 
   @Test

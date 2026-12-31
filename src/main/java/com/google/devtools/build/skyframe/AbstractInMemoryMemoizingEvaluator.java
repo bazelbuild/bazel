@@ -138,6 +138,7 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
     valuesToDelete.addAll(progressReceiver.getAndClearInflightKeys());
     valuesToDelete.addAll(progressReceiver.getAndClearUnsuccessfullyRewoundKeys());
     try {
+      collectUnreferencedNodesToDelete();
       // The RecordingDifferencer implementation is not quite working as it should be at this point.
       // It clears the internal data structures after getDiff is called and will not return
       // diffs for historical versions. This makes the following code sensitive to interrupts.
@@ -482,6 +483,8 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
           if (!prevEntry.hasAtLeastOneDep()) {
             if (newValue.equals(prevEntry.getValue())
                 && !valuesToDirty.contains(key)
+                // Deleting a parent can orphan and collect this leaf after pruning.
+                && (valuesToDelete.isEmpty() || !key.canBeDeletedWhenUnreferenced())
                 && !valuesToDelete.contains(key)
                 && Objects.equals(newMtsv, oldMtsv)) {
               it.remove();
@@ -531,13 +534,70 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
     valuesToInject = new HashMap<>();
   }
 
+  private void collectUnreferencedNodesToDelete() {
+    // Evaluation is quiescent here. A node that lost a parent may have acquired another one.
+    Set<SkyKey> orphans = progressReceiver.getAndClearOrphanCandidates();
+    if (!keepEdges || orphans.isEmpty()) {
+      return;
+    }
+    var candidates = new LinkedHashSet<>(orphans);
+    // For a child we couldn't collect, remember how many parents are still live. Revisit
+    // it only when that count reaches zero, then recheck the actual reverse deps.
+    Multiset<SkyKey> liveParentCounts = HashMultiset.create();
+    while (!candidates.isEmpty()) {
+      SkyKey key = candidates.removeFirst();
+      if (valuesToDelete.contains(key)) {
+        continue;
+      }
+      InMemoryNodeEntry entry = getInMemoryGraph().getIfPresent(key);
+      if (entry == null) {
+        continue;
+      }
+      Iterable<SkyKey> savedDeps;
+      Collection<SkyKey> parents;
+      if (entry.isDone()) {
+        savedDeps = null;
+        parents = entry.getReverseDepsForDoneEntry();
+      } else if (entry instanceof IncrementalInMemoryNodeEntry incrementalEntry) {
+        savedDeps = incrementalEntry.getDirectDepsIfDirtyAndNotEvaluating();
+        if (savedDeps == null) {
+          continue;
+        }
+        // There are no reevaluation signals to preserve when consolidating these reverse deps.
+        parents = entry.getAllReverseDepsForNodeBeingDeleted();
+      } else {
+        continue;
+      }
+
+      int liveParents = 0;
+      for (SkyKey parent : parents) {
+        if (!valuesToDelete.contains(parent)) {
+          liveParents++;
+        }
+      }
+      if (liveParents > 0) {
+        liveParentCounts.setCount(key, liveParents);
+        continue;
+      }
+      valuesToDelete.add(key);
+      for (SkyKey dep : savedDeps != null ? savedDeps : entry.getDirectDeps()) {
+        // remove returns the previous count. Check an unvisited child (0) or revisit one
+        // whose last parent we just marked for deletion (1).
+        if (dep.canBeDeletedWhenUnreferenced() && liveParentCounts.remove(dep, 1) <= 1) {
+          candidates.add(dep);
+        }
+      }
+    }
+  }
+
   private void performInvalidation() throws InterruptedException {
-    EagerInvalidator.delete(
-        getInMemoryGraph(), valuesToDelete, progressReceiver, deleterState, keepEdges);
-    // Note that clearing the valuesToDelete would not do an internal resizing. Therefore, if any
-    // build has a large set of dirty values, subsequent operations (even clearing) will be slower.
-    // Instead, just start afresh with a new LinkedHashSet.
-    valuesToDelete = new LinkedHashSet<>();
+    do {
+      EagerInvalidator.delete(
+          getInMemoryGraph(), valuesToDelete, progressReceiver, deleterState, keepEdges);
+      // Replacing the set also releases capacity after large deletions.
+      valuesToDelete = new LinkedHashSet<>();
+      collectUnreferencedNodesToDelete();
+    } while (!valuesToDelete.isEmpty());
 
     EagerInvalidator.invalidate(
         getInMemoryGraph(), valuesToDirty, progressReceiver, invalidatorState);

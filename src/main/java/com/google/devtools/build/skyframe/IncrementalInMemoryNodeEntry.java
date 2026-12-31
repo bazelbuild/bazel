@@ -332,6 +332,13 @@ public class IncrementalInMemoryNodeEntry extends AbstractInMemoryNodeEntry<Dirt
     return ReverseDepsUtility.consolidateAndGetReverseDeps(this, /* checkConsistency= */ false);
   }
 
+  @Nullable
+  synchronized Iterable<SkyKey> getDirectDepsIfDirtyAndNotEvaluating() {
+    return dirtyBuildingState instanceof IncrementalBuildingState state && !state.isEvaluating()
+        ? state.getLastBuildDirectDeps().getAllElementsAsIterable()
+        : null;
+  }
+
   @Override
   public synchronized boolean signalDep(Version childVersion, @Nullable SkyKey childForDebugging) {
     checkState(
