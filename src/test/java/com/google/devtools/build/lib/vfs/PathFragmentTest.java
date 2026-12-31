@@ -332,6 +332,24 @@ public final class PathFragmentTest {
   }
 
   @Test
+  public void hasSameParentMatchesGetParentDirectory() {
+    var paths =
+        ImmutableList.of(
+            "", "/", "a", "ab", "a/b", "a/b/c", "a/b/d", "ab/c", "/a", "/b", "/ab/c", "C:/", "C:/a",
+            "C:/b", "D:/a");
+    for (String p : paths) {
+      PathFragment first = create(p);
+      PathFragment parent = first.getParentDirectory();
+      for (String q : paths) {
+        PathFragment second = create(q);
+        assertWithMessage("parents of %s and %s", first, second)
+            .that(first.hasSameParent(second))
+            .isEqualTo(parent != null && parent.equals(second.getParentDirectory()));
+      }
+    }
+  }
+
+  @Test
   public void testSegmentsCount() {
     assertThat(create("foo/bar").segmentCount()).isEqualTo(2);
     assertThat(create("/foo/bar").segmentCount()).isEqualTo(2);
