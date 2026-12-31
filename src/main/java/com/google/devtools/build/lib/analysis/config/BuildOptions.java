@@ -344,7 +344,11 @@ public final class BuildOptions implements Cloneable {
 
   /** Creates a builder operating on a clone of this BuildOptions. */
   public Builder toBuilder() {
-    return builder().merge(clone());
+    Builder builder = builder();
+    for (FragmentOptions fragment : fragmentOptionsMap.values()) {
+      builder.addFragmentOptions(fragment.clone());
+    }
+    return builder.addStarlarkOptions(starlarkOptionsMap);
   }
 
   /** Builder class for BuildOptions. */
