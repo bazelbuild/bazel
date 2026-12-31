@@ -64,8 +64,8 @@ import java.nio.charset.Charset;
  *       sun.jnu.encoding} system property. With the current JDK version (21), this is:
  *       <ul>
  *         <li>UTF-8 on macOS;
- *         <li>determined by the active code page on Windows (Cp1252 on US Windows, can be set to
- *             UTF-8 by the user);
+ *         <li>UTF-8 on Windows, where the client runs the JVM in a host process whose app manifest
+ *             sets the active code page to UTF-8;
  *         <li>determined by the current locale on Linux (forced to en_US.ISO-8859-1 by the client
  *             if available, otherwise usually UTF-8);
  *         <li>determined by the current locale on OpenBSD, which is always UTF-8.
