@@ -13,8 +13,8 @@
 // limitations under the License.
 package com.google.devtools.build.lib.skyframe;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Sets;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.cmdline.IgnoredSubdirectories;
 import com.google.devtools.build.lib.cmdline.RepositoryName;
@@ -32,8 +32,8 @@ import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import com.google.devtools.build.skyframe.state.Driver;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -61,41 +61,26 @@ import javax.annotation.Nullable;
  * SkyFunctionEnvironment#getParallelEvaluationExecutor()}. State Machines are driven in-parallel on
  * both {@link #compute} and the "skyframe-evaluator" ForkJoinPool's threads.
  *
- * <p>Skyframe globbing was previously performed via multiple {@link GlobFunction}s. Each glob
- * expression of the package leads to at least one GLOB node in the dependency graph. These glob
- * nodes evaluation are also done on the "skyframe-evaluator" FJP. So when skyframe globbing is done
- * by this {@link GlobsFunction}, there is no increase in the actual workload. As a result, we
- * consider it reasonable to introduce the existing "skyframe-evaluator" parallelism to {@link
- * GlobsFunction}.
+ * <p>Skyframe previously evaluated the GLOB nodes for a package in parallel. Using the same
+ * executor here preserves that parallelism when the package requests a single GLOBS node.
  */
 public final class GlobsFunction implements SkyFunction {
 
   protected ConcurrentHashMap<String, Pattern> regexPatternCache = new ConcurrentHashMap<>();
 
-  private static class State implements SkyKeyComputeState, GlobComputationProducer.ResultSink {
+  private static final class State implements SkyKeyComputeState {
     @Nullable private List<Driver> globDrivers;
     @Nullable IgnoredSubdirectories ignoredSubdirectories;
 
-    private final Set<PathFragment> matchings = Sets.newConcurrentHashSet();
+    // Each producer writes its own slot. Read the results after joining all workers.
+    private final byte[][] fingerprints;
     private volatile GlobError error;
 
-    /**
-     * This method does not necessarily need to be a synchronized one. As long as some error was
-     * captured, the {@link GlobsFunction#compute} will ignore {@link #matchings} and throws the
-     * captured {@link #error}. However, any operation {@link #matchings} has to be thread-safe.
-     */
-    @Override
-    public void acceptPathFragmentsWithoutPackageFragment(
-        ImmutableSet<PathFragment> pathFragments) {
-      if (error == null) {
-        // If an exception has already been discovered and accepted during previous computation, we
-        // should not accept any matching result.
-        matchings.addAll(pathFragments);
-      }
+    private State(int requestCount) {
+      fingerprints = new byte[requestCount][];
     }
 
-    @Override
-    public synchronized void acceptGlobError(GlobError globError) {
+    private synchronized void acceptGlobError(GlobError globError) {
       if (error == null) {
         // Keeps the first reported error if there are multiple.
         this.error = globError;
@@ -103,12 +88,27 @@ public final class GlobsFunction implements SkyFunction {
     }
   }
 
+  private record GlobResult(State state, int index) implements GlobComputationProducer.ResultSink {
+    @Override
+    public void acceptPathFragmentsWithoutPackageFragment(ImmutableSet<PathFragment> matches) {
+      state.fingerprints[index] = GlobsValue.fingerprint(matches);
+    }
+
+    @Override
+    public void acceptGlobError(GlobError error) {
+      state.acceptGlobError(error);
+    }
+  }
+
+  private static final Comparator<GlobRequest> REQUEST_ORDER =
+      Comparator.comparing(GlobRequest::getPattern).thenComparing(GlobRequest::getGlobOperation);
+
   @Nullable
   @Override
   public SkyValue compute(SkyKey skyKey, Environment env)
       throws SkyFunctionException, InterruptedException {
     GlobsValue.Key globsKey = (GlobsValue.Key) skyKey;
-    State state = env.getState(State::new);
+    State state = env.getState(() -> new State(globsKey.getGlobRequests().size()));
 
     if (state.ignoredSubdirectories == null) {
       RepositoryName repositoryName = globsKey.getPackageIdentifier().getRepository();
@@ -121,8 +121,11 @@ public final class GlobsFunction implements SkyFunction {
     }
 
     if (state.globDrivers == null) {
-      state.globDrivers = new ArrayList<>();
-      for (GlobRequest globRequest : globsKey.getGlobRequests()) {
+      // Equal keys may enumerate their requests in a different order.
+      var requests = ImmutableList.sortedCopyOf(REQUEST_ORDER, globsKey.getGlobRequests());
+      state.globDrivers = new ArrayList<>(requests.size());
+      for (int i = 0; i < requests.size(); i++) {
+        GlobRequest globRequest = requests.get(i);
         GlobDescriptor globDescriptor =
             GlobDescriptor.create(
                 globsKey.getPackageIdentifier(),
@@ -135,7 +138,10 @@ public final class GlobsFunction implements SkyFunction {
         state.globDrivers.add(
             new Driver(
                 new GlobComputationProducer(
-                    globDescriptor, state.ignoredSubdirectories, regexPatternCache, state)));
+                    globDescriptor,
+                    state.ignoredSubdirectories,
+                    regexPatternCache,
+                    new GlobResult(state, i))));
       }
     }
 
@@ -213,6 +219,6 @@ public final class GlobsFunction implements SkyFunction {
     }
 
     GlobException.handleExceptions(state.error);
-    return new GlobsValue(ImmutableSet.copyOf(state.matchings));
+    return new GlobsValue(state.fingerprints);
   }
 }

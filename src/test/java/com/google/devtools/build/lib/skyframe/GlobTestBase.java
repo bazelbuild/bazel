@@ -961,11 +961,8 @@ public abstract class GlobTestBase {
   }
 
   private void assertSubpackageMatches(String pattern, String... expecteds) throws Exception {
-    assertThat(getSubpackagesMatches(pattern))
-        .containsExactlyElementsIn(ImmutableList.copyOf(expecteds));
+    assertSingleGlobMatches(pattern, Operation.SUBPACKAGES, expecteds);
   }
-
-  protected abstract Iterable<String> getSubpackagesMatches(String pattern) throws Exception;
 
   private void makeEmptyPackage(Path newPackagePath) throws Exception {
     newPackagePath.createDirectoryAndParents();
