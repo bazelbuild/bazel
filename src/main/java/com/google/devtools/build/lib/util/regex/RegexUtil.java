@@ -24,14 +24,16 @@ import java.util.regex.Pattern;
 public final class RegexUtil {
   // If a regex pattern matches this pattern, it matches like a literal string after unescaping
   // dots. Both `\` and `.` are disallowed unless they appear as `\.`.
+  // Possessive repetition lets the matcher consume long literals without recursing.
   private static final Pattern LITERAL_PATTERN_WITH_DOT_UNESCAPED =
-      Pattern.compile("(?:[^\\[\\](){}^$|*+?.\\\\]|\\\\\\.)*");
+      Pattern.compile("(?:[^\\[\\](){}^$|*+?.\\\\]|\\\\\\.)*+");
 
   // If a regex matches this pattern, it matches on the suffix of a string. We need to rule out
   // possessive and reluctant quantifiers, which are the only possible characters after the ".*"
   // prefix that make it unsafe to drop.
+  // The anchors cannot consume any of the following literal ".*", so they never need to backtrack.
   private static final Pattern EXTRACT_SUFFIX_MATCH =
-      Pattern.compile("(?:\\^|\\\\A)*\\.\\*(?<suffix>[^?+].*)?");
+      Pattern.compile("(?:\\^|\\\\A)*+\\.\\*(?<suffix>[^?+].*)?");
 
   // Matches inline flags that may enable comments mode, in which "#" starts a comment that extends
   // to the end of the line and would thus swallow a "\\z" appended to the pattern.
