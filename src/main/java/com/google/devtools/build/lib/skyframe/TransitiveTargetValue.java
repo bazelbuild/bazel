@@ -95,4 +95,22 @@ public sealed class TransitiveTargetValue implements SkyValue
   public NoSuchTargetException getErrorLoadingTarget() {
     return null;
   }
+
+  @Override
+  public boolean equals(Object obj) {
+    if (this == obj) {
+      return true;
+    }
+    // Shallow equality may miss equal sets, which only costs change pruning. Deep equality would
+    // flatten the transitive targets of every re-evaluated dependent.
+    return obj instanceof TransitiveTargetValue other
+        && getClass() == other.getClass()
+        && getErrorLoadingTarget() == other.getErrorLoadingTarget()
+        && transitiveTargets.shallowEquals(other.transitiveTargets);
+  }
+
+  @Override
+  public int hashCode() {
+    return 31 * transitiveTargets.shallowHashCode() + Boolean.hashCode(encounteredLoadingError());
+  }
 }
