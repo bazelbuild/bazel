@@ -194,6 +194,7 @@ public final class BuildInfoFileWriteAction extends AbstractAction {
     fp.addBoolean(isVolatile);
     // Add Starlark function to the fingerprint.
     fp.addBytes(BazelModuleContext.of(translationCallback.getModule()).bzlTransitiveDigest());
+    fp.addString(translationCallback.getName());
   }
 
   @Override
