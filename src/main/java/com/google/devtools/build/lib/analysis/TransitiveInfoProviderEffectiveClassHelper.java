@@ -16,8 +16,6 @@ package com.google.devtools.build.lib.analysis;
 
 import static com.google.common.base.Preconditions.checkState;
 
-import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.google.common.collect.Sets;
 import java.util.Set;
 
@@ -33,11 +31,13 @@ final class TransitiveInfoProviderEffectiveClassHelper {
 
   private TransitiveInfoProviderEffectiveClassHelper() {}
 
-  private static final LoadingCache<
-          Class<? extends TransitiveInfoProvider>, Class<? extends TransitiveInfoProvider>>
-      effectiveProviderClassCache =
-          Caffeine.newBuilder()
-              .build(TransitiveInfoProviderEffectiveClassHelper::findEffectiveProviderClass);
+  private static final ClassValue<Class<? extends TransitiveInfoProvider>> effectiveProviderClasses =
+      new ClassValue<>() {
+        @Override
+        protected Class<? extends TransitiveInfoProvider> computeValue(Class<?> type) {
+          return findEffectiveProviderClass(type.asSubclass(TransitiveInfoProvider.class));
+        }
+      };
 
   private static Class<? extends TransitiveInfoProvider> findEffectiveProviderClass(
       Class<? extends TransitiveInfoProvider> providerClass) {
@@ -75,6 +75,6 @@ final class TransitiveInfoProviderEffectiveClassHelper {
 
   @SuppressWarnings("unchecked")
   static <T extends TransitiveInfoProvider> Class<T> get(Class<T> providerClass) {
-    return (Class<T>) effectiveProviderClassCache.get(providerClass);
+    return (Class<T>) effectiveProviderClasses.get(providerClass);
   }
 }
