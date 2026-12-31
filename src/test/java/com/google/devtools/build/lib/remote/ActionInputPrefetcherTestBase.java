@@ -36,6 +36,7 @@ import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.eventbus.EventBus;
 import com.google.common.hash.HashCode;
@@ -44,6 +45,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 import com.google.devtools.build.lib.actions.ActionExecutionMetadata;
 import com.google.devtools.build.lib.actions.ActionInput;
+import com.google.devtools.build.lib.actions.ActionInputHelper;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Priority;
 import com.google.devtools.build.lib.actions.ActionInputPrefetcher.Reason;
 import com.google.devtools.build.lib.actions.Artifact;
@@ -442,6 +444,85 @@ public abstract class ActionInputPrefetcherTestBase {
     assertThat(FileSystemUtils.readContent(a.getPath(), UTF_8)).isEqualTo("hello world");
     assertThat(prefetcher.downloadedFiles()).containsExactly(a.getPath(), fs.getPath(resolvedPath));
     assertThat(prefetcher.downloadsInProgress()).isEmpty();
+  }
+
+  @Test
+  public void prefetchFiles_finishedDownloads_retainExecPathsOfInputs() throws Exception {
+    Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
+    Map<HashCode, byte[]> cas = new HashMap<>();
+    Artifact file = createRemoteArtifact("file", "hello world", metadata, cas);
+    PathFragment resolvedPath = artifactRoot.getRoot().asPath().getChild("target").asFragment();
+    Artifact symlink = createRemoteArtifact("symlink", "fizz buzz", resolvedPath, metadata, cas);
+    TreeFileArtifact child =
+        createRemoteTreeArtifact(
+                "dir",
+                /* localContentMap= */ ImmutableMap.of(),
+                /* remoteContentMap= */ ImmutableMap.of("child", "content"),
+                metadata,
+                cas)
+            .getSecond()
+            .getFirst();
+    AbstractActionInputPrefetcher prefetcher = createPrefetcher(cas);
+
+    wait(
+        prefetcher.prefetchFilesInterruptibly(
+            action,
+            ImmutableList.of(file, symlink, child),
+            metadata::get,
+            Priority.MEDIUM,
+            Reason.INPUTS));
+
+    ImmutableSet<PathFragment> finished = prefetcher.getDownloadCache().getFinishedTasks();
+    assertThat(finished)
+        .containsExactly(
+            file.getExecPath(),
+            symlink.getExecPath(),
+            child.getExecPath(),
+            resolvedPath.relativeTo(execRoot.asFragment()));
+    for (Artifact artifact : ImmutableList.of(file, symlink, child)) {
+      assertThat(finished.stream().anyMatch(path -> path == artifact.getExecPath())).isTrue();
+    }
+  }
+
+  @Test
+  public void prefetchFiles_sameFileThroughSymlinkAndDirectly_inExecRoot() throws Exception {
+    assertSymlinkAndTargetShareDownload(PathFragment.create("root/target"));
+  }
+
+  @Test
+  public void prefetchFiles_sameFileThroughSymlinkAndDirectly_outsideExecRoot() throws Exception {
+    assertSymlinkAndTargetShareDownload(PathFragment.create("/execution/target"));
+  }
+
+  private void assertSymlinkAndTargetShareDownload(PathFragment targetExecPath) throws Exception {
+    Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
+    Map<HashCode, byte[]> cas = new HashMap<>();
+    Path target = execRoot.getRelative(targetExecPath);
+    Artifact symlink =
+        createRemoteArtifact("symlink", "hello world", target.asFragment(), metadata, cas);
+    ActionInput direct = ActionInputHelper.fromPath(targetExecPath);
+    metadata.put(
+        direct, metadata.get(createRemoteArtifact("same_contents", "hello world", metadata, cas)));
+    AbstractActionInputPrefetcher prefetcher = spy(createPrefetcher(cas));
+
+    for (ActionInput input : ImmutableList.of(symlink, direct)) {
+      wait(
+          prefetcher.prefetchFilesInterruptibly(
+              action, ImmutableList.of(input), metadata::get, Priority.MEDIUM, Reason.INPUTS));
+    }
+
+    verify(prefetcher, times(1))
+        .doDownloadFile(any(), any(), any(), any(), any(), any(), any(), any());
+    assertThat(prefetcher.downloadedFiles()).containsExactly(symlink.getPath(), target);
+
+    target.delete();
+    prefetcher.invalidateDownloads(ImmutableList.of(targetExecPath));
+    assertThat(prefetcher.downloadedFiles()).containsExactly(symlink.getPath());
+    wait(
+        prefetcher.prefetchFilesInterruptibly(
+            action, ImmutableList.of(symlink), metadata::get, Priority.MEDIUM, Reason.INPUTS));
+
+    assertThat(FileSystemUtils.readContent(target, UTF_8)).isEqualTo("hello world");
   }
 
   @Test
@@ -1089,10 +1170,7 @@ public abstract class ActionInputPrefetcherTestBase {
     cancelledThread.start();
     successfulThread.start();
     while (true) {
-      if (prefetcher
-              .getDownloadCache()
-              .getSubscriberCount(execRoot.getRelative(artifact.getExecPath()))
-          == 2) {
+      if (prefetcher.getDownloadCache().getSubscriberCount(artifact.getExecPath()) == 2) {
         break;
       }
     }
