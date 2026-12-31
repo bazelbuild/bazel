@@ -84,6 +84,7 @@ import com.google.devtools.build.lib.sandbox.cgroups.proto.CgroupsInfoProtos.Cgr
 import com.google.devtools.build.lib.server.CommandProtos.EnvironmentVariable;
 import com.google.devtools.build.lib.server.CommandProtos.ExecRequest;
 import com.google.devtools.build.lib.server.CommandServer;
+import com.google.devtools.build.lib.server.ExecLock;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Filesystem;
 import com.google.devtools.build.lib.server.FailureDetails.JniLinking;
@@ -138,6 +139,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.lang.ref.Reference;
 import java.lang.reflect.Type;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -861,6 +863,14 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
     // happens when BuildCompleteEvent is posted.
     env.getEventBus().post(new CommandPrecompleteEvent());
 
+    var execLocksBuilder = ImmutableList.<ExecLock>builder();
+    if (commandResult.getExecRequest() != null && commandResult.getExecRequest().getShouldExec()) {
+      for (BlazeModule module : blazeModules) {
+        execLocksBuilder.addAll(module.getExecLocks());
+      }
+    }
+    ImmutableList<ExecLock> execLocks = execLocksBuilder.build();
+
     for (BlazeModule module : blazeModules) {
       try (SilentCloseable c = Profiler.instance().profile(module + ".afterCommand")) {
         module.afterCommand();
@@ -919,6 +929,11 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
       }
     }
 
+    if (finalCommandResult.getExecRequest() != null) {
+      finalCommandResult = BlazeCommandResult.withExecLocks(finalCommandResult, execLocks);
+    } else {
+      execLocks.forEach(ExecLock::release);
+    }
     ImmutableList<IdleTask> idleTasks = env.getIdleTasks();
     if (!idleTasks.isEmpty()) {
       finalCommandResult = BlazeCommandResult.withIdleTasks(finalCommandResult, idleTasks);
@@ -1282,7 +1297,13 @@ public final class BlazeRuntime implements BugReport.BlazeRuntimeInterface {
                   internalBytesToPlatformString(variable.getValue()));
         }
 
-        return process.start().waitFor();
+        try {
+          return process.start().waitFor();
+        } finally {
+          // This process outlives the program, so it only has to keep the locks. They would be lost
+          // if their channels were garbage collected.
+          Reference.reachabilityFence(result);
+        }
       } catch (IOException e) {
         // We are in batch mode, thus, stdout/stderr are the same as that of the client.
         System.err.println("Cannot execute process for 'run' command: " + e.getMessage());

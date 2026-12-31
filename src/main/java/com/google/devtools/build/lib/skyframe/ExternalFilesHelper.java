@@ -190,11 +190,12 @@ public class ExternalFilesHelper {
     EXTERNAL_REPO,
 
     /**
-     * The directory containing the repo contents cache entries as well as direct children
-     * corresponding to individual predeclared input hashes. These directories are created by Bazel
-     * but may be deleted when users delete the entire repo contents cache. However, they are always
-     * recreated by Bazel before they are used and/or depended on via Skyframe. They are thus
-     * immutably present from the perspective of Skyframe and don't require invalidation.
+     * The directory containing the repo contents cache entries, its parent directory, as well as
+     * its direct children corresponding to individual predeclared input hashes. These directories
+     * are created by Bazel but may be deleted when users delete the entire repo contents cache, and
+     * garbage collection deletes the empty directories of predeclared input hashes. However, they
+     * are always recreated by Bazel before they are used and/or depended on via Skyframe. They are
+     * thus immutably present from the perspective of Skyframe and don't require invalidation.
      *
      * <p>Note: If these directories ever need to be checked for dirtiness during diffing, they have
      * to be made non-cacheable according to {@code
@@ -210,7 +211,8 @@ public class ExternalFilesHelper {
      * symlink to files outside aforementioned Bazel-managed directories. For example, C compilation
      * by the host compiler may depend on /usr/bin/gcc. Bazel makes a best-effort attempt to detect
      * changes in such files. This type also includes the directories of repo contents cache
-     * entries, which are created by Bazel but never modified after creation.
+     * entries, which are created by Bazel. What they contain never changes after creation, though
+     * garbage collection can replace one with a symlink to identical contents.
      */
     EXTERNAL_OTHER,
   }
@@ -297,8 +299,9 @@ public class ExternalFilesHelper {
     }
     var repoContentsCachePath = repoContentsCachePathSupplier.get();
     if (repoContentsCachePath != null
-        && rootedPath.asPath().startsWith(repoContentsCachePath)
-        && !rootedPath.asPath().relativeTo(repoContentsCachePath).isMultiSegment()) {
+        && (rootedPath.asPath().equals(repoContentsCachePath.getParentDirectory())
+            || (rootedPath.asPath().startsWith(repoContentsCachePath)
+                && !rootedPath.asPath().relativeTo(repoContentsCachePath).isMultiSegment()))) {
       return FileType.REPO_CONTENTS_CACHE_DIRS;
     }
     // The outputBase may be null if we're not actually running a build.

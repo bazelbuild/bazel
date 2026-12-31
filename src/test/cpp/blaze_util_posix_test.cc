@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <fcntl.h>
 #include <sys/types.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -24,9 +25,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 #include "src/main/cpp/blaze_util.h"
 #include "src/main/cpp/blaze_util_platform.h"
+#include "src/main/cpp/util/path_platform.h"
 #include "googletest/include/gtest/gtest.h"
 
 namespace blaze {
@@ -207,6 +210,66 @@ TEST_F(UnlimitResourcesTest, Coredumps) {
     Die("UnlimitCoredumps did not increase the soft RLIMIT_CORE to the system "
         "limit\n");
   }
+}
+
+// Whether another process could lock the file exclusively, in the way the JVM
+// does it. This doesn't keep the lock.
+static bool CanLockExclusively(const std::string& path) {
+  int fd = open(path.c_str(), O_RDWR);
+  EXPECT_NE(-1, fd);
+  struct flock lock = {};
+  lock.l_type = F_WRLCK;
+  lock.l_whence = SEEK_SET;
+  bool locked = fcntl(fd, F_SETLK, &lock) == 0;
+  close(fd);
+  return locked;
+}
+
+TEST(HoldLockForRunRequestTest, ExecutedProgramHoldsTheLockUntilItExits) {
+  std::string path = std::string(getenv("TEST_TMPDIR")) + "/lease.lock";
+  int fd = open(path.c_str(), O_RDWR | O_CREAT, 0644);
+  ASSERT_NE(-1, fd);
+  close(fd);
+  int to_child[2];
+  int from_child[2];
+  ASSERT_EQ(0, pipe(to_child));
+  ASSERT_EQ(0, pipe(from_child));
+
+  pid_t pid = fork();
+  ASSERT_NE(-1, pid);
+  if (pid == 0) {
+    if (!HoldLockForRunRequest(blaze_util::Path(path))) {
+      _exit(1);
+    }
+    dup2(to_child[0], STDIN_FILENO);
+    dup2(from_child[1], STDOUT_FILENO);
+    close(to_child[0]);
+    close(to_child[1]);
+    close(from_child[0]);
+    close(from_child[1]);
+    // The script reuses all the file descriptors that a shell can name.
+    execl("/bin/sh", "sh", "-c",
+          "exec 3>&1 4>&1 5>&1 6>&1 7>&1 8>&1 9>&1; echo; read line", nullptr);
+    _exit(2);
+  }
+  close(to_child[0]);
+  close(from_child[1]);
+
+  char c;
+  EXPECT_EQ(1, read(from_child[0], &c, 1));
+  EXPECT_FALSE(CanLockExclusively(path));
+
+  close(to_child[1]);
+  int status;
+  ASSERT_EQ(pid, waitpid(pid, &status, 0));
+  EXPECT_TRUE(WIFEXITED(status));
+  EXPECT_TRUE(CanLockExclusively(path));
+  close(from_child[0]);
+}
+
+TEST(HoldLockForRunRequestTest, FailsForAMissingFile) {
+  EXPECT_FALSE(HoldLockForRunRequest(
+      blaze_util::Path(std::string(getenv("TEST_TMPDIR")) + "/missing")));
 }
 
 }  // namespace blaze
