@@ -37,8 +37,7 @@ import java.util.concurrent.locks.Lock;
  */
 public final class ActionOutputDirectoryHelper {
 
-  // Used to prevent check-then-act races in #createOutputDirectories. See the comment there for
-  // more detail.
+  // See forceCreateDirectoryAndParents for why deletion requires a lock per directory.
   private static final Striped<Lock> outputDirectoryDeletionLock = Striped.lock(64);
 
   // Directories which are known to be created as regular directories within this invocation. This
@@ -68,10 +67,8 @@ public final class ActionOutputDirectoryHelper {
    * Creates output directories, including missing ancestor directories, for the given set of action
    * outputs.
    *
-   * <p>This method should only be used with an action filesystem ({@link
-   * com.google.devtools.build.lib.vfs.OutputService.ActionFileSystemType}). Otherwise, please use
-   * call {@link #createOutputDirectories} to avoid recreating output directories shared by multiple
-   * actions.
+   * <p>The physical directory cache cannot tell us whether a directory exists in this action's
+   * virtual filesystem, so resolve and create the directories through that filesystem.
    *
    * @throws CreateOutputDirectoryException if one of the output directories or one of its ancestor
    *     directories fails to be created
@@ -124,41 +121,32 @@ public final class ActionOutputDirectoryHelper {
   }
 
   /**
-   * Creates output directories, including missing ancestor directories, for the given set of action
-   * outputs.
+   * Creates the physical parent directories of the outputs, replacing stale symlinks before the
+   * action can delete any files through them. Shares the directory cache even when actions use
+   * separate action filesystems backed by the same output tree.
    *
-   * <p>For a non-tree output, the parent directory is created; for a tree output, the root
-   * directory for the tree is created.
-   *
-   * <p>If a path to be created already exists but is not a directory, it is recursively deleted and
-   * an empty directory is created in its place. If the path exists but is a non-writable directory,
-   * it is made writable.
-   *
-   * <p>Already created directories are recorded in {@link #knownDirectories} to avoid recreating
-   * them; calling this method a second time for the same directory is a no-op. For this reason,
-   * this method should not be used with an action file system ({@link
-   * com.google.devtools.build.lib.vfs.OutputService.ActionFileSystemType}), as an output directory
-   * shared by multiple actions would only be created in the action filesystem for one of them.
-   * Please use {@link #createActionFsOutputDirectories} instead.
-   *
-   * @throws CreateOutputDirectoryException if one of the output directories or one of its ancestor
-   *     directories fails to be created
+   * @return whether any tree artifact directories need to be created after action preparation
    */
-  public void createOutputDirectories(Collection<Artifact> actionOutputs)
+  public boolean createOutputParentDirectories(Iterable<Artifact> actionOutputs)
       throws CreateOutputDirectoryException {
-    Set<Path> done = new HashSet<>(); // avoid redundant calls for the same directory.
-    for (Artifact outputFile : actionOutputs) {
-      Path outputDir;
-      // Given we know that we are not using action file system, we can get safely get paths
-      // directly from the artifacts.
-      if (outputFile.isTreeArtifact()) {
-        outputDir = outputFile.getPath();
-      } else {
-        outputDir = outputFile.getPath().getParentDirectory();
+    Set<Path> done = new HashSet<>();
+    boolean hasTrees = false;
+    for (Artifact output : actionOutputs) {
+      hasTrees |= output.isTreeArtifact();
+      Path parent = output.getPath().getParentDirectory();
+      if (done.add(parent)) {
+        createOutputDirectory(parent, output.getRoot().getRoot().asPath().asFragment());
       }
+    }
+    return hasTrees;
+  }
 
-      if (done.add(outputDir)) {
-        createOutputDirectory(outputDir, outputFile.getRoot().getRoot().asPath().asFragment());
+  /** Creates the tree roots themselves after their previous contents have been removed. */
+  public void createTreeArtifactDirectories(Collection<Artifact> actionOutputs)
+      throws CreateOutputDirectoryException {
+    for (Artifact output : actionOutputs) {
+      if (output.isTreeArtifact()) {
+        createOutputDirectory(output.getPath(), output.getRoot().getRoot().asPath().asFragment());
       }
     }
   }

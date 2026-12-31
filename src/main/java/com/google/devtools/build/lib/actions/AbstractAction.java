@@ -24,8 +24,6 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Iterators;
 import com.google.common.collect.Maps;
-import com.google.devtools.build.lib.actions.Artifact.ArchivedTreeArtifact;
-import com.google.devtools.build.lib.actions.Artifact.TreeArtifact;
 import com.google.devtools.build.lib.actions.extra.ExtraActionInfo;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
 import com.google.devtools.build.lib.cmdline.RepositoryMapping;
@@ -449,9 +447,7 @@ public abstract class AbstractAction extends ActionKeyComputer implements Action
       throws IOException, InterruptedException {
     Collection<Artifact> outputs = getOutputs();
     Iterable<Artifact> artifactsToDelete =
-        cleanupArchivedArtifacts
-            ? Iterables.concat(outputs, archivedTreeArtifactOutputs(outputs))
-            : outputs;
+        cleanupArchivedArtifacts ? Artifact.includingArchivedTreeArtifacts(outputs) : outputs;
     Iterable<PathFragment> additionalPathOutputsToDelete = getAdditionalPathOutputsToDelete();
     Iterable<PathFragment> directoryOutputsToDelete = getDirectoryOutputsToDelete();
     if (bulkDeleter != null) {
@@ -487,11 +483,6 @@ public abstract class AbstractAction extends ActionKeyComputer implements Action
   @ForOverride
   protected Iterable<PathFragment> getDirectoryOutputsToDelete() {
     return ImmutableList.of();
-  }
-
-  private static Iterable<Artifact> archivedTreeArtifactOutputs(Collection<Artifact> outputs) {
-    return Iterables.transform(
-        Iterables.filter(outputs, TreeArtifact.class), ArchivedTreeArtifact::createForTree);
   }
 
   /**

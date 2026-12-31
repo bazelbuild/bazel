@@ -1173,6 +1173,14 @@ public abstract sealed class Artifact
         Iterables.filter(artifacts, a -> !a.isRunfilesTree()), ActionInput::getExecPathString);
   }
 
+  /** Includes the archive for each tree artifact after the original outputs. */
+  public static Iterable<Artifact> includingArchivedTreeArtifacts(Iterable<Artifact> outputs) {
+    return Iterables.concat(
+        outputs,
+        Iterables.transform(
+            Iterables.filter(outputs, TreeArtifact.class), ArchivedTreeArtifact::createForTree));
+  }
+
   /**
    * Converts a collection of artifacts into execution-time path strings, and returns those as an
    * immutable list. Runfiles trees are ignored by this method.

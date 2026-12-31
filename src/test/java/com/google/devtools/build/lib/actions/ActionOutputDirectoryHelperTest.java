@@ -37,6 +37,7 @@ import com.google.devtools.build.lib.vfs.PathTransformingDelegateFileSystem;
 import com.google.testing.junit.testparameterinjector.TestParameter;
 import com.google.testing.junit.testparameterinjector.TestParameterInjector;
 import java.io.IOException;
+import java.util.Collection;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -118,7 +119,7 @@ public class ActionOutputDirectoryHelperTest {
       @TestParameter DirectoryCache cache, @TestParameter OutputSet outputSet) throws Exception {
     ActionOutputDirectoryHelper outputDirectoryHelper = new ActionOutputDirectoryHelper(cache.spec);
 
-    outputDirectoryHelper.createOutputDirectories(outputSet.actionOutputs(this));
+    createOutputDirectories(outputDirectoryHelper, outputSet.actionOutputs(this));
 
     assertThat(leafDirectoryEntries(outputRoot.getRoot().asPath()))
         .containsExactlyElementsIn(outputSet.expectedDirectoryEntries());
@@ -133,7 +134,7 @@ public class ActionOutputDirectoryHelperTest {
     parentDir.setWritable(false);
     parentDir.setExecutable(false);
 
-    outputDirectoryHelper.createOutputDirectories(ImmutableSet.of(fileOutput));
+    createOutputDirectories(outputDirectoryHelper, ImmutableSet.of(fileOutput));
 
     assertThat(parentDir.isDirectory()).isTrue();
     assertThat(parentDir.isReadable()).isTrue();
@@ -150,7 +151,7 @@ public class ActionOutputDirectoryHelperTest {
     FileSystemUtils.writeContent(parentPath, UTF_8, "garbage");
     parentPath.setWritable(false);
 
-    outputDirectoryHelper.createOutputDirectories(ImmutableSet.of(fileOutput));
+    createOutputDirectories(outputDirectoryHelper, ImmutableSet.of(fileOutput));
 
     assertThat(parentPath.isDirectory()).isTrue();
     assertThat(parentPath.isReadable()).isTrue();
@@ -168,7 +169,7 @@ public class ActionOutputDirectoryHelperTest {
     FileSystemUtils.writeContent(grandparentPath, UTF_8, "garbage");
     grandparentPath.setWritable(false);
 
-    outputDirectoryHelper.createOutputDirectories(ImmutableSet.of(fileOutput));
+    createOutputDirectories(outputDirectoryHelper, ImmutableSet.of(fileOutput));
 
     assertThat(parentPath.isDirectory()).isTrue();
     assertThat(parentPath.isReadable()).isTrue();
@@ -206,7 +207,7 @@ public class ActionOutputDirectoryHelperTest {
     CreateOutputDirectoryException e =
         assertThrows(
             CreateOutputDirectoryException.class,
-            () -> outputDirectoryHelper.createOutputDirectories(outputs));
+            () -> createOutputDirectories(outputDirectoryHelper, outputs));
 
     assertThat(e.getDirectoryPath()).isEqualTo(outputRootPath.getRelative("dir"));
     assertThat(e).hasCauseThat().isSameInstanceAs(injectedException);
@@ -242,11 +243,11 @@ public class ActionOutputDirectoryHelperTest {
     TreeArtifact treeOutput = createTreeOutput("example/tree/tree_dir");
     ImmutableSet<Artifact> outputs = ImmutableSet.of(regularOutput, treeOutput);
 
-    outputDirectoryHelper.createOutputDirectories(outputs);
+    createOutputDirectories(outputDirectoryHelper, outputs);
     regularOutput.getPath().getParentDirectory().deleteTree();
     treeOutput.getPath().deleteTree();
     outputDirectoryHelper.invalidateTreeArtifactDirectoryCreation(outputs);
-    outputDirectoryHelper.createOutputDirectories(outputs);
+    createOutputDirectories(outputDirectoryHelper, outputs);
 
     // Only tree artifact directories are recreated.
     assertThat(regularOutput.getPath().getParentDirectory().exists()).isFalse();
@@ -294,5 +295,13 @@ public class ActionOutputDirectoryHelperTest {
 
   private static ActionOutputDirectoryHelper createActionOutputDirectoryHelper() {
     return new ActionOutputDirectoryHelper(DirectoryCache.CACHE_ENABLED.spec);
+  }
+
+  private static void createOutputDirectories(
+      ActionOutputDirectoryHelper outputDirectoryHelper, Collection<Artifact> outputs)
+      throws CreateOutputDirectoryException {
+    if (outputDirectoryHelper.createOutputParentDirectories(outputs)) {
+      outputDirectoryHelper.createTreeArtifactDirectories(outputs);
+    }
   }
 }

@@ -213,6 +213,27 @@ EOF
   expect_log "running genrule"
 }
 
+function test_replace_directory_symlink_with_nested_output() {
+  mkdir -p a
+  echo original > a/note
+  local workspace
+  workspace="$(bazel info workspace)" || fail "couldn't resolve workspace"
+  cat > a/BUILD <<EOF
+load("//symlink:symlink.bzl", "dangling_symlink")
+dangling_symlink(name = "view", link_target = r"$workspace/a")
+EOF
+  bazel build //a:view >& "$TEST_log" || fail "symlink build failed"
+  assert_contains original bazel-bin/a/view/note
+
+  cat > a/BUILD <<'EOF'
+load("//symlink:symlink.bzl", "write")
+write(name = "view/note", contents = "generated")
+EOF
+  bazel build //a:view/note >& "$TEST_log" || fail "nested output build failed"
+  assert_contains generated bazel-bin/a/view/note
+  assert_contains original a/note
+}
+
 function test_replace_file_with_symlink() {
   mkdir -p a
   cat > a/BUILD <<'EOF'
