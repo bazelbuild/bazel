@@ -210,14 +210,23 @@ public abstract class AbstractInMemoryMemoizingEvaluator implements MemoizingEva
   }
 
   @Override
+  public final void delete(Predicate<SkyKey> deletePredicate) {
+    deleteEntries(e -> deletePredicate.test(e.getKey()));
+  }
+
+  @Override
   public final void delete(BiPredicate<SkyKey, SkyValue> deletePredicate) {
+    deleteEntries(e -> deletePredicate.test(e.getKey(), e.toValue()));
+  }
+
+  private void deleteEntries(Predicate<InMemoryNodeEntry> entryPredicate) {
     try (AutoProfiler ignored =
         GoogleAutoProfilerUtils.logged("deletion marking", MIN_TIME_TO_LOG_DELETION)) {
       Set<SkyKey> toDelete = Sets.newConcurrentHashSet();
       getInMemoryGraph()
           .parallelForEach(
               e -> {
-                if (e.isDirty() || deletePredicate.test(e.getKey(), e.getValue())) {
+                if (entryPredicate.test(e)) {
                   toDelete.add(e.getKey());
                 }
               });

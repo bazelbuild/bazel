@@ -1327,11 +1327,50 @@ public class AnalysisCachingTest extends AnalysisCachingTestBase {
             .put("//test:shared", 1)
             .buildOrThrow());
 
-    // Return to the original configuration and check that the cache is not cleared.
+    // Return to the original configuration and check that the cache was cleared.
     useConfiguration("--host_compilation_mode=opt");
     update("//test:top");
     // these targets needed to be reanalyzed even though we built them in this configuration
     // just a moment ago
+    assertNumberOfAnalyzedConfigurationsOfTargets(
+        ImmutableMap.<String, Integer>builder()
+            .put("//test:top", 1)
+            .put("//test:shared", 1)
+            .buildOrThrow());
+  }
+
+  @Test
+  public void cacheClearedForExecWhenExecOptionsChange_afterBaselineConfigurationChange()
+      throws Exception {
+    setupDiffResetTesting();
+    scratch.file(
+        "test/BUILD",
+        """
+        load(":lib.bzl", "normal_lib", "uses_irrelevant")
+
+        uses_irrelevant(
+            name = "top",
+            host_deps = [":shared"],
+        )
+
+        normal_lib(name = "shared")
+        """);
+    useConfiguration("--host_compilation_mode=opt");
+    update("//test:top");
+
+    // Simulate an intervening command (like `bazel info --host_compilation_mode=dbg`) updating
+    // SkyframeExecutor's baseline configuration without clearing the analysis cache.
+    useConfiguration("--host_compilation_mode=dbg");
+    skyframeExecutor.setBaselineConfiguration(buildOptions, reporter);
+    update("//test:top");
+    assertNumberOfAnalyzedConfigurationsOfTargets(
+        ImmutableMap.<String, Integer>builder()
+            .put("//test:top", 1)
+            .put("//test:shared", 1)
+            .buildOrThrow());
+
+    useConfiguration("--host_compilation_mode=opt");
+    update("//test:top");
     assertNumberOfAnalyzedConfigurationsOfTargets(
         ImmutableMap.<String, Integer>builder()
             .put("//test:top", 1)

@@ -2617,7 +2617,7 @@ public abstract class MemoizingEvaluatorTest {
     tester.invalidate();
     assertThat(tester.evalAndGet(/* keepGoing= */ false, leafKey))
         .isEqualTo(new StringValue("leafy"));
-    tester.delete("top");
+    tester.delete(topKey);
     tester.getOrCreate(leafKey, /* markAsModified= */ true);
     tester.invalidate();
     assertThat(tester.evalAndGet(/* keepGoing= */ false, leafKey))
@@ -5106,7 +5106,7 @@ public abstract class MemoizingEvaluatorTest {
     tester.getOrCreate(toDelete, /* markAsModified= */ true);
     tester.invalidate();
     tester.eval(/* keepGoing= */ false, forceInvalidation);
-    tester.delete("toDelete");
+    tester.delete(toDelete);
     WeakReference<SkyValue> ref = new WeakReference<>(value);
     value = null;
     tester.eval(/*keepGoing=*/ false, forceInvalidation);
@@ -6171,7 +6171,11 @@ public abstract class MemoizingEvaluatorTest {
     }
 
     public void delete(String key) {
-      evaluator.delete(Predicates.equalTo(skyKey(key)));
+      delete(skyKey(key));
+    }
+
+    public void delete(SkyKey key) {
+      evaluator.delete(Predicates.equalTo(key));
     }
 
     public void resetPlayedEvents() {
