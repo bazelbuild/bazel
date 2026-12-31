@@ -794,6 +794,25 @@ test_workspace_boundary() {
                      'build //sub_repo/'
 }
 
+test_complete_in_workspace_with_spaces() {
+    mkdir -p "my workspace/pkg"
+    cd "my workspace" || fail "cd failed"
+    touch MODULE.bazel
+    echo 'cc_library(name = "task_lib")' > pkg/BUILD
+
+    assert_expansion 'build //pk' 'build //pkg'
+    assert_expansion 'build //pkg:ta' 'build //pkg:task_lib '
+
+    # The first matching root still wins when multiple roots contain the package.
+    mkdir -p overlay/pkg
+    echo 'cc_library(name = "task_overlay")' > overlay/pkg/BUILD
+    assert_expansion 'build //pkg:ta' 'build //pkg:task_overlay ' \
+        "BAZEL_COMPLETION_PACKAGE_PATH='%workspace%/overlay:%workspace%'"
+
+    cd pkg || fail "cd failed"
+    assert_expansion 'build :ta' 'build :task_lib '
+}
+
 test_complete_root_package() {
     # This test only works for Bazel
     if [[ ! " ${COMMAND_ALIASES[*]} " =~ " bazel " ]]; then return; fi
