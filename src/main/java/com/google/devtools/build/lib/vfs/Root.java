@@ -343,9 +343,17 @@ public abstract class Root implements Comparable<Root> {
     @Override
     public Root deserializeAsync(AsyncDeserializationContext context, CodedInputStream codedIn)
         throws SerializationException, IOException {
-      int likelyIndicator = codedIn.readRawByte();
+      int likelyIndicator = codedIn.readRawByte() & 0xFF;
       if (likelyIndicator != 0) {
         RootCodecDependencies codecDeps = context.getDependency(RootCodecDependencies.class);
+        if (likelyIndicator > codecDeps.likelyPopularRoots.size()) {
+          throw new SerializationException(
+              "RootCodec likelyPopularRoots indicator "
+                  + likelyIndicator
+                  + " out of bounds for "
+                  + codecDeps.likelyPopularRoots.size()
+                  + " configured roots");
+        }
         Root popularRoot = codecDeps.likelyPopularRoots.get(likelyIndicator - 1);
         context.registerInitialValue(popularRoot);
         return popularRoot;
