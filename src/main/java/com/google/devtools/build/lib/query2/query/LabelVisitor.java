@@ -15,9 +15,11 @@
 package com.google.devtools.build.lib.query2.query;
 
 import com.google.common.base.Throwables;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.concurrent.AbstractQueueVisitor;
 import com.google.devtools.build.lib.concurrent.AbstractQueueVisitor.ExceptionHandlingMode;
 import com.google.devtools.build.lib.concurrent.ErrorClassifier;
@@ -36,13 +38,18 @@ import com.google.devtools.build.lib.packages.Rule;
 import com.google.devtools.build.lib.packages.Target;
 import com.google.devtools.build.lib.pkgcache.TargetEdgeObserver;
 import com.google.devtools.build.lib.pkgcache.TargetProvider;
+import com.google.devtools.build.lib.query2.common.QueryTransitivePackagePreloader;
 import com.google.devtools.build.lib.query2.engine.QueryEnvironment;
+import com.google.devtools.build.lib.skyframe.SkyframeExecutor;
 import java.util.OptionalInt;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import javax.annotation.Nullable;
 
 /**
  * Visit the transitive closure of a label. Primarily used to "fault in" packages to the
@@ -142,6 +149,7 @@ final class LabelVisitor {
    * terminates or that the label parsing terminates if the package that is
    * being loaded was specified on the command line.
    */
+  @Nullable private final QueryTransitivePackagePreloader packagePreloader;
   private final TargetProvider targetProvider;
   private final DependencyFilter edgeFilter;
   private final ConcurrentMap<Label, Integer> visitedTargets = new ConcurrentHashMap<>();
@@ -154,10 +162,15 @@ final class LabelVisitor {
   /**
    * Construct a LabelVisitor.
    *
+   * @param packagePreloader loads the packages of bounded visitations in parallel, if present
    * @param targetProvider how to resolve labels to targets
    * @param edgeFilter which edges may be traversed
    */
-  public LabelVisitor(TargetProvider targetProvider, DependencyFilter edgeFilter) {
+  public LabelVisitor(
+      @Nullable QueryTransitivePackagePreloader packagePreloader,
+      TargetProvider targetProvider,
+      DependencyFilter edgeFilter) {
+    this.packagePreloader = packagePreloader;
     this.targetProvider = targetProvider;
     this.lastVisitation = NONE;
     this.edgeFilter = edgeFilter;
@@ -236,6 +249,10 @@ final class LabelVisitor {
     private final ExtendedEventHandler eventHandler;
     private final OptionalInt maxDepth;
 
+    // Visits that wait until their packages are loaded together.
+    private final Set<PackageIdentifier> missingPackages = ConcurrentHashMap.newKeySet();
+    private final Queue<Runnable> waitingVisits = new ConcurrentLinkedQueue<>();
+
     // Observers are stored individually instead of in a list to reduce iteration cost.
     private final TargetEdgeObserver observer;
     private final TargetEdgeErrorObserver errorObserver = new TargetEdgeErrorObserver();
@@ -275,6 +292,34 @@ final class LabelVisitor {
       for (Target target : targets) {
         visit(null, null, target, 0, 0);
       }
+      try {
+        runWaitingVisits();
+      } catch (InterruptedException e) {
+        // Let finish() stop the workers and throw.
+        Thread.currentThread().interrupt();
+      }
+    }
+
+    private void runWaitingVisits() throws InterruptedException {
+      while (true) {
+        executor.awaitQuiescenceWithoutShutdown(/* interruptWorkers= */ true);
+        if (waitingVisits.isEmpty()) {
+          return;
+        }
+        // The visits themselves load a single package just as fast.
+        if (missingPackages.size() > 1) {
+          // Repository fetches block these threads, so use as many as for a single package.
+          packagePreloader.loadPackages(
+              eventHandler,
+              ImmutableList.copyOf(missingPackages),
+              SkyframeExecutor.DEFAULT_THREAD_COUNT);
+        }
+        ImmutableList<Runnable> visits = ImmutableList.copyOf(waitingVisits);
+        // The visits can add new entries, so clear both before starting them.
+        missingPackages.clear();
+        waitingVisits.clear();
+        visits.forEach(executor::execute);
+      }
     }
 
     @ThreadSafe
@@ -291,6 +336,23 @@ final class LabelVisitor {
       // Don't perform the targetProvider lookup if at the maximum depth already.
       if (maxDepth.isPresent() && depth >= maxDepth.getAsInt()) {
         return;
+      }
+
+      // Unbounded visitations are preloaded as a whole. The package of "from" is always loaded.
+      PackageIdentifier packageId = label.getPackageIdentifier();
+      if (maxDepth.isPresent()
+          && packagePreloader != null
+          && !(from != null && from.getLabel().getPackageIdentifier().equals(packageId))) {
+        try {
+          if (!packagePreloader.isLoaded(packageId)) {
+            missingPackages.add(packageId);
+            waitingVisits.add(newVisitRunnable(from, attr, label, depth, 0));
+            return;
+          }
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          return;
+        }
       }
 
       // Avoid thread-related overhead when not crossing packages.

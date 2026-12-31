@@ -34,6 +34,7 @@ import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.TransitiveTargetKey;
 import com.google.devtools.build.lib.util.DetailedExitCode;
 import com.google.devtools.build.skyframe.CycleInfo;
+import com.google.devtools.build.skyframe.CyclesReporter;
 import com.google.devtools.build.skyframe.ErrorInfo;
 import com.google.devtools.build.skyframe.EvaluationContext;
 import com.google.devtools.build.skyframe.EvaluationResult;
@@ -83,7 +84,7 @@ public class QueryTransitivePackagePreloaderTest {
 
   private final QueryTransitivePackagePreloader underTest =
       new QueryTransitivePackagePreloader(
-          () -> memoizingEvaluator, () -> contextBuilder, bugReporter);
+          () -> memoizingEvaluator, () -> contextBuilder, CyclesReporter::new, bugReporter);
   private AutoCloseable closeable;
 
   @Before

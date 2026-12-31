@@ -129,7 +129,8 @@ public class GraphlessBlazeQueryEnvironment extends AbstractBlazeQueryEnvironmen
     this.cachingPackageLocator = cachingPackageLocator;
     this.errorObserver = new ErrorPrintingTargetEdgeErrorObserver(this.eventHandler);
     this.loadingPhaseThreads = loadingPhaseThreads;
-    this.labelVisitor = new LabelVisitor(targetProvider, dependencyFilter);
+    this.labelVisitor =
+        new LabelVisitor(queryTransitivePackagePreloader, targetProvider, dependencyFilter);
   }
 
   @Override
@@ -248,7 +249,7 @@ public class GraphlessBlazeQueryEnvironment extends AbstractBlazeQueryEnvironmen
     }
     Set<Target> result = Sets.newConcurrentHashSet();
     try (SilentCloseable closeable = Profiler.instance().profile("syncUncached")) {
-      new LabelVisitor(targetProvider, dependencyFilter)
+      new LabelVisitor(queryTransitivePackagePreloader, targetProvider, dependencyFilter)
           .syncUncached(
               eventHandler,
               from,

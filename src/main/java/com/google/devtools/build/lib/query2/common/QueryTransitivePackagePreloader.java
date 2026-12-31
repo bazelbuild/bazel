@@ -18,6 +18,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.bugreport.BugReporter;
 import com.google.devtools.build.lib.cmdline.Label;
+import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.events.ExtendedEventHandler;
 import com.google.devtools.build.lib.query2.engine.QueryException;
 import com.google.devtools.build.lib.query2.engine.QueryExpression;
@@ -25,10 +26,12 @@ import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.skyframe.DetailedException;
 import com.google.devtools.build.lib.skyframe.TransitiveTargetKey;
 import com.google.devtools.build.lib.skyframe.TransitiveTargetValue;
+import com.google.devtools.build.skyframe.CyclesReporter;
 import com.google.devtools.build.skyframe.ErrorInfo;
 import com.google.devtools.build.skyframe.EvaluationContext;
 import com.google.devtools.build.skyframe.EvaluationResult;
 import com.google.devtools.build.skyframe.MemoizingEvaluator;
+import com.google.devtools.build.skyframe.NodeEntry;
 import com.google.devtools.build.skyframe.SkyKey;
 import com.google.devtools.build.skyframe.SkyValue;
 import java.util.ArrayList;
@@ -44,14 +47,17 @@ import javax.annotation.Nullable;
 public class QueryTransitivePackagePreloader {
   private final Supplier<MemoizingEvaluator> memoizingEvaluatorSupplier;
   private final Supplier<EvaluationContext.Builder> evaluationContextBuilderSupplier;
+  private final Supplier<CyclesReporter> cyclesReporterSupplier;
   private final BugReporter bugReporter;
 
   public QueryTransitivePackagePreloader(
       Supplier<MemoizingEvaluator> memoizingEvaluatorSupplier,
       Supplier<EvaluationContext.Builder> evaluationContextBuilderSupplier,
+      Supplier<CyclesReporter> cyclesReporterSupplier,
       BugReporter bugReporter) {
     this.memoizingEvaluatorSupplier = memoizingEvaluatorSupplier;
     this.evaluationContextBuilderSupplier = evaluationContextBuilderSupplier;
+    this.cyclesReporterSupplier = cyclesReporterSupplier;
     this.bugReporter = bugReporter;
   }
 
@@ -169,7 +175,52 @@ public class QueryTransitivePackagePreloader {
       // keep-going must have completed every in-flight node if there was no catastrophe.
       return;
     }
+    deleteIncompleteNodes(evaluationContext);
+  }
 
+  /** Returns whether the package was already loaded, with or without errors. */
+  public boolean isLoaded(PackageIdentifier packageId) throws InterruptedException {
+    NodeEntry entry =
+        memoizingEvaluatorSupplier.get().getExistingEntryAtCurrentlyEvaluatingVersion(packageId);
+    return entry != null && entry.isDone();
+  }
+
+  /**
+   * Loads the packages in parallel. Packages with errors don't fail this call, only later requests
+   * for them.
+   */
+  public void loadPackages(
+      ExtendedEventHandler eventHandler,
+      Iterable<PackageIdentifier> packageIds,
+      int parallelThreads)
+      throws InterruptedException {
+    EvaluationContext evaluationContext =
+        evaluationContextBuilderSupplier
+            .get()
+            // Bounded queries report all errors in range, even with --nokeep_going.
+            .setKeepGoing(true)
+            .setParallelism(parallelThreads)
+            .setEventHandler(eventHandler)
+            .build();
+    EvaluationResult<SkyValue> result =
+        memoizingEvaluatorSupplier.get().evaluate(packageIds, evaluationContext);
+    if (result.getCatastrophe() != null) {
+      deleteIncompleteNodes(evaluationContext);
+      return;
+    }
+    // Once a package is in the graph, requesting it no longer reports the cycle it depends on.
+    result
+        .errorMap()
+        .forEach(
+            (key, error) -> {
+              if (!error.getCycleInfo().isEmpty()) {
+                cyclesReporterSupplier.get().reportCycles(error.getCycleInfo(), key, eventHandler);
+              }
+            });
+  }
+
+  private void deleteIncompleteNodes(EvaluationContext evaluationContext)
+      throws InterruptedException {
     // At the beginning of every Skyframe evaluation, the evaluator first deletes nodes that were
     // incomplete in the previous evaluation. The query may do later Skyframe evaluations (possibly
     // because this pre-evaluation failed!), so we prevent the first such evaluation from doing

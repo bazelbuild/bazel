@@ -1214,6 +1214,208 @@ public class QueryIntegrationTest extends BuildIntegrationTestCase {
     assertDoesNotContainEvent("deppackage");
   }
 
+  @Test
+  public void depthBoundedDeps_loadsPackagesOfSameDepthInParallel(
+      @TestParameter boolean orderResults) throws Exception {
+    write("foo/BUILD", "filegroup(name = 'foo', srcs = ['//a', '//b'])");
+    writePackagesThatWaitForEachOther();
+
+    QueryOutput result =
+        getQueryResult("deps(//foo, 1)", orderOutput(orderResults), "--loading_phase_threads=1");
+
+    TrackingAwaiter.INSTANCE.assertNoErrors();
+    assertSuccessfulExitCode(result);
+    assertQueryOutputContains(result, "//foo:foo", "//a:a", "//b:b");
+  }
+
+  @Test
+  public void depthBoundedDeps_loadsPackagesOfAspectDepsInParallel(
+      @TestParameter boolean orderResults) throws Exception {
+    write(
+        "foo/defs.bzl",
+        """
+        def _impl(*args):
+            return []
+
+        my_aspect = aspect(
+            implementation = _impl,
+            attrs = {
+                "_a": attr.label(default = "//a"),
+                "_b": attr.label(default = "//b"),
+            },
+        )
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {"deps": attr.label_list(aspects = [my_aspect])},
+        )
+        """);
+    write(
+        "foo/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+        my_rule(name = "foo", deps = [":dep"])
+        my_rule(name = "dep")
+        """);
+    writePackagesThatWaitForEachOther();
+
+    QueryOutput result =
+        getQueryResult("deps(//foo, 1)", orderOutput(orderResults), "--loading_phase_threads=1");
+
+    TrackingAwaiter.INSTANCE.assertNoErrors();
+    assertSuccessfulExitCode(result);
+    assertQueryOutputContains(result, "//foo:foo", "//foo:dep", "//a:a", "//b:b");
+  }
+
+  /** Writes the packages a and b. Loading one of them only finishes if the other one started. */
+  private void writePackagesThatWaitForEachOther() throws Exception {
+    Path a = write("a/BUILD", "filegroup(name = 'a')").getParentDirectory();
+    Path b = write("b/BUILD", "filegroup(name = 'b')").getParentDirectory();
+    CountDownLatch aRequested = new CountDownLatch(1);
+    CountDownLatch bRequested = new CountDownLatch(1);
+    fs.watchedPaths.put(
+        a.asFragment(),
+        () -> {
+          aRequested.countDown();
+          TrackingAwaiter.INSTANCE.awaitLatchAndTrackExceptions(bRequested, "b not requested");
+        });
+    fs.watchedPaths.put(
+        b.asFragment(),
+        () -> {
+          bRequested.countDown();
+          TrackingAwaiter.INSTANCE.awaitLatchAndTrackExceptions(aRequested, "a not requested");
+        });
+  }
+
+  @Test
+  public void depthBoundedDeps_doesNotLoadPackagesPastBound(@TestParameter boolean orderResults)
+      throws Exception {
+    // Two packages per level, because a single missing package is not preloaded.
+    write("foo/BUILD", "filegroup(name = 'foo', srcs = ['//a1', '//a2'])");
+    write("a1/BUILD", "filegroup(name = 'a1', srcs = ['//b1'])");
+    write("a2/BUILD", "filegroup(name = 'a2', srcs = ['//b2'])");
+    write("b1/BUILD", "filegroup(name = 'b1', srcs = ['//c1'])");
+    write("b2/BUILD", "filegroup(name = 'b2', srcs = ['//c2'])");
+    Path c1 = write("c1/BUILD", "filegroup(name = 'c1')").getParentDirectory();
+    Path c2 = write("c2/BUILD", "filegroup(name = 'c2')").getParentDirectory();
+    AtomicInteger requests = new AtomicInteger();
+    fs.watchedPaths.put(c1.asFragment(), requests::incrementAndGet);
+    fs.watchedPaths.put(c2.asFragment(), requests::incrementAndGet);
+
+    QueryOutput result = getQueryResult("deps(//foo, 2)", orderOutput(orderResults));
+
+    assertSuccessfulExitCode(result);
+    assertQueryOutputContains(result, "//foo:foo", "//a1:a1", "//a2:a2", "//b1:b1", "//b2:b2");
+    assertQueryOutputDoesNotContain(result, "//c1", "//c2");
+    assertThat(requests.get()).isEqualTo(0);
+  }
+
+  @Test
+  public void depthBoundedDeps_reportsAllErrors(
+      @TestParameter boolean orderResults, @TestParameter boolean keepGoing) throws Exception {
+    write(
+        "foo/BUILD",
+        "filegroup(name = 'foo', srcs = ['//missing1', '//missing2', '//cycle', '//good'])");
+    write("cycle/BUILD", "load('//cycle:a.bzl', 'a')", "filegroup(name = 'cycle')");
+    write("cycle/a.bzl", "load('//cycle:b.bzl', 'b')", "a = b");
+    write("cycle/b.bzl", "load('//cycle:a.bzl', 'a')", "b = a");
+    write("good/BUILD", "filegroup(name = 'good')");
+
+    QueryOutput result =
+        getQueryResult(
+            "deps(//foo, 1)",
+            orderOutput(orderResults),
+            keepGoing ? "--keep_going" : "--nokeep_going");
+
+    assertExitCode(
+        result, keepGoing ? ExitCode.PARTIAL_ANALYSIS_FAILURE : ExitCode.ANALYSIS_FAILURE);
+    assertContainsEvent("no such package 'missing1'");
+    assertContainsEvent("no such package 'missing2'");
+    assertThat(
+            Iterables.filter(
+                events.errors(),
+                event -> event.getMessage().contains("cycle detected in extension files")))
+        .hasSize(1);
+    if (keepGoing) {
+      assertQueryOutputContains(result, "//foo:foo", "//good:good");
+    }
+  }
+
+  @Test
+  public void depthBoundedDeps_followsShorterPathThroughUnloadedPackage(
+      @TestParameter boolean orderResults) throws Exception {
+    // The visitor reaches shared through long1 and long2 first, where the bound cuts off leaf.
+    write(
+        "foo/BUILD",
+        """
+        filegroup(name = "foo", srcs = [":long1", "//short1", "//short2"])
+        filegroup(name = "long1", srcs = [":long2"])
+        filegroup(name = "long2", srcs = [":shared"])
+        filegroup(name = "shared", srcs = [":leaf"])
+        filegroup(name = "leaf", srcs = [":past_bound"])
+        filegroup(name = "past_bound")
+        """);
+    write("short1/BUILD", "filegroup(name = 'short1', srcs = ['//foo:shared'])");
+    write("short2/BUILD", "filegroup(name = 'short2')");
+
+    QueryOutput result = getQueryResult("deps(//foo, 3)", orderOutput(orderResults));
+
+    assertSuccessfulExitCode(result);
+    assertQueryOutputContains(result, "//foo:shared", "//foo:leaf", "//short1:short1");
+    assertQueryOutputDoesNotContain(result, "//foo:past_bound");
+  }
+
+  @Test
+  public void depthBoundedDeps_seesPackageChangedBetweenQueries(
+      @TestParameter boolean orderResults) throws Exception {
+    write("foo/BUILD", "filegroup(name = 'foo', srcs = ['//a', '//b'])");
+    write("a/BUILD", "filegroup(name = 'a', srcs = ['//old'])");
+    write("b/BUILD", "filegroup(name = 'b')");
+    write("old/BUILD", "filegroup(name = 'old')");
+    write("new/BUILD", "filegroup(name = 'new')");
+    QueryOutput before = getQueryResult("deps(//foo, 2)", orderOutput(orderResults));
+    assertSuccessfulExitCode(before);
+    assertQueryOutputContains(before, "//a:a", "//b:b", "//old:old");
+
+    write("a/BUILD", "filegroup(name = 'a', srcs = ['//new'])");
+    // This test's cache is not cleared between commands.
+    syscallCache.clear();
+    QueryOutput after = getQueryResult("deps(//foo, 2)", orderOutput(orderResults));
+
+    assertSuccessfulExitCode(after);
+    assertQueryOutputContains(after, "//a:a", "//b:b", "//new:new");
+    assertQueryOutputDoesNotContain(after, "//old:old");
+  }
+
+  @Test
+  public void depthBoundedDeps_interruptedWhileLoadingPackages(@TestParameter boolean orderResults)
+      throws Exception {
+    write("foo/BUILD", "filegroup(name = 'foo', srcs = ['//a', '//b'])");
+    Path a = write("a/BUILD", "filegroup(name = 'a')").getParentDirectory();
+    write("b/BUILD", "filegroup(name = 'b')");
+    Thread queryThread = Thread.currentThread();
+    fs.watchedPaths.put(
+        a.asFragment(),
+        () -> {
+          queryThread.interrupt();
+          try {
+            // The query interrupts its workers.
+            new CountDownLatch(1).await();
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        });
+
+    QueryOutput result = getQueryResult("deps(//foo, 1)", orderOutput(orderResults));
+
+    assertExitCode(result, ExitCode.INTERRUPTED);
+  }
+
+  // Ordered and unordered output come from different query environments.
+  private static String orderOutput(boolean orderResults) {
+    return orderResults ? "--order_output=full" : "--order_output=no";
+  }
+
   // Regression test for b/454393488.
   @Test
   public void crossPackageWithValidOutputFile() throws Exception {

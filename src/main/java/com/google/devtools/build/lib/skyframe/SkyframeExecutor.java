@@ -765,7 +765,10 @@ public abstract class SkyframeExecutor implements WalkableGraphFactory {
     this.workspaceStatusActionFactory = workspaceStatusActionFactory;
     this.queryTransitivePackagePreloader =
         new QueryTransitivePackagePreloader(
-            () -> memoizingEvaluator, this::newEvaluationContextBuilder, bugReporter);
+            () -> memoizingEvaluator,
+            this::newEvaluationContextBuilder,
+            () -> cyclesReporter,
+            bugReporter);
     this.packageManager =
         new SkyframePackageManager(
             new SkyframePackageLoader(),
