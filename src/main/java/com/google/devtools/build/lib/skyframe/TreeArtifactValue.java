@@ -56,6 +56,7 @@ import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
@@ -536,13 +537,11 @@ public class TreeArtifactValue implements HasDigest, SkyValue {
       this.visitor = checkNotNull(visitor);
     }
 
-    void run() throws IOException, InterruptedException {
+    void run(Collection<Dirent> rootEntries) throws IOException, InterruptedException {
       execute(
           () ->
-              visit(
-                  PathFragment.EMPTY_FRAGMENT,
-                  Dirent.Type.DIRECTORY,
-                  /* traversedSymlink= */ false));
+              enqueueChildren(
+                  PathFragment.EMPTY_FRAGMENT, rootEntries, /* traversedSymlink= */ false));
       try {
         awaitQuiescence(true);
       } catch (UncheckedIOException e) {
@@ -582,16 +581,20 @@ public class TreeArtifactValue implements HasDigest, SkyValue {
         visitor.visit(parentRelativePath, type, traversedSymlink);
 
         if (type == Dirent.Type.DIRECTORY) {
-          for (Dirent dirent : path.readdir(Symlinks.NOFOLLOW)) {
-            PathFragment childPath = parentRelativePath.getChild(dirent.getName());
-            Dirent.Type childType = dirent.getType();
-            boolean finalTraversedSymlink = traversedSymlink;
-            execute(() -> visit(childPath, childType, finalTraversedSymlink));
-          }
+          enqueueChildren(parentRelativePath, path.readdir(Symlinks.NOFOLLOW), traversedSymlink);
         }
       } catch (IOException e) {
         // We can't throw checked exceptions here since AQV expects Runnables
         throw new UncheckedIOException(e);
+      }
+    }
+
+    private void enqueueChildren(
+        PathFragment directory, Collection<Dirent> entries, boolean traversedSymlink) {
+      for (Dirent entry : entries) {
+        PathFragment child = directory.getChild(entry.getName());
+        Dirent.Type type = entry.getType();
+        execute(() -> visit(child, type, traversedSymlink));
       }
     }
   }
@@ -607,16 +610,25 @@ public class TreeArtifactValue implements HasDigest, SkyValue {
    * symlink that traverses outside of the tree artifact and any entry of {@link
    * Dirent.Type#UNKNOWN}, such as a named pipe.
    *
-   * <p>The visitor will be called on multiple threads in parallel. Accordingly, it must be
-   * thread-safe.
+   * <p>The root is visited on the calling thread. Descendants may be visited in parallel, so the
+   * visitor must be thread-safe.
    *
    * @throws IOException if there is any problem reading or validating outputs under the given tree
    *     artifact directory, or if {@link TreeArtifactVisitor#visit} throws {@link IOException}
    */
   public static void visitTree(Path parentDir, TreeArtifactVisitor treeArtifactVisitor)
       throws IOException, InterruptedException {
-    Visitor visitor = new Visitor(parentDir, treeArtifactVisitor);
-    visitor.run();
+    // An unmaterialized remote tree can have an empty local directory. Only use the shared
+    // visitor pool if there are entries to process in parallel.
+    treeArtifactVisitor.visit(
+        PathFragment.EMPTY_FRAGMENT, Dirent.Type.DIRECTORY, /* traversedSymlink= */ false);
+    var entries = parentDir.readdir(Symlinks.NOFOLLOW);
+    if (Thread.interrupted()) {
+      throw new InterruptedException();
+    }
+    if (!entries.isEmpty()) {
+      new Visitor(parentDir, treeArtifactVisitor).run(entries);
+    }
   }
 
   /** Builder for a {@link TreeArtifactValue}. */

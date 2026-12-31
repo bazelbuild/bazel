@@ -45,6 +45,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import javax.annotation.Nullable;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -334,6 +335,31 @@ public final class TreeArtifactValueTest {
   public void findChildEntryByExecPath_emptyTreeArtifactValue_returnsNull() {
     TreeArtifactValue treeArtifactValue = TreeArtifactValue.empty();
     assertThat(treeArtifactValue.findChildEntryByExecPath(PathFragment.create("file"))).isNull();
+  }
+
+  @Test
+  public void visitTree_emptyDirectoryIsVisitedOnCallingThread() throws Exception {
+    var visits = new ConcurrentLinkedQueue<Thread>();
+
+    TreeArtifactValue.visitTree(
+        scratch.dir("empty"),
+        (child, type, traversedSymlink) -> visits.add(Thread.currentThread()));
+
+    assertThat(visits).containsExactly(Thread.currentThread());
+  }
+
+  @Test
+  public void visitTree_emptyDirectoryPropagatesInterrupt() throws Exception {
+    Path dir = scratch.dir("empty");
+
+    Thread.currentThread().interrupt();
+    try {
+      assertThrows(
+          InterruptedException.class,
+          () -> TreeArtifactValue.visitTree(dir, (child, type, traversedSymlink) -> {}));
+    } finally {
+      Thread.interrupted();
+    }
   }
 
   @Test
