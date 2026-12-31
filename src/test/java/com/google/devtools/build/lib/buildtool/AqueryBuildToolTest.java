@@ -15,6 +15,7 @@ package com.google.devtools.build.lib.buildtool;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
@@ -598,6 +599,101 @@ public class AqueryBuildToolTest extends BuildIntegrationTestCase {
     String outputText = stdout.toString(UTF_8);
     assertThat(outputText).contains("tree_test/dir");
     assertThat(outputText).doesNotContain("we should never see");
+  }
+
+  private void setupParamFilesPackage() throws Exception {
+    write(
+        "params/defs.bzl",
+        """
+        def _fail(_):
+            fail("cannot expand")
+
+        def _impl(ctx):
+            args = ctx.actions.args()
+            args.add_all(["param_content"], map_each = _fail if ctx.attr.broken else None)
+            params = ctx.actions.declare_file(ctx.label.name + ".params")
+            ctx.actions.write(params, args)
+            outs = [ctx.actions.declare_file(ctx.label.name + ".out" + i) for i in ["1", "2"]]
+            for out in outs:
+                ctx.actions.run_shell(
+                    inputs = [params],
+                    outputs = [out],
+                    command = "touch " + out.path,
+                )
+            return DefaultInfo(files = depset(outs))
+
+        r = rule(implementation = _impl, attrs = {"broken": attr.bool()})
+        """);
+    write(
+        "params/BUILD",
+        """
+        load(":defs.bzl", "r")
+
+        r(name = "good")
+
+        r(name = "bad", broken = True)
+        """);
+    getRuntime().getCommandMap().put("aquery", new AqueryCommand());
+  }
+
+  private BlazeCommandResult aqueryWithParamFiles(
+      ImmutableList<String> baseOptions,
+      String expr,
+      String format,
+      String keepGoing,
+      RecordingOutErr outErr)
+      throws Exception {
+    return new BlazeCommandDispatcher(getRuntime())
+        .exec(
+            ImmutableList.<String>builder()
+                .add("aquery")
+                .addAll(baseOptions)
+                .add("--include_param_files", "--output=" + format, keepGoing, expr)
+                .build(),
+            "test",
+            outErr);
+  }
+
+  @Test
+  public void testIncludeParamFiles_failingParamFileFilteredOut_succeeds() throws Exception {
+    setupParamFilesPackage();
+    ImmutableList<String> baseOptions = runtimeWrapper.getOptions();
+
+    for (String format : ImmutableList.of("text", "jsonproto", "streamed_proto")) {
+      RecordingOutErr outErr = new RecordingOutErr();
+      BlazeCommandResult result =
+          aqueryWithParamFiles(
+              baseOptions,
+              "outputs('.*/good.out.*', //params:all)",
+              format,
+              "--nokeep_going",
+              outErr);
+
+      assertWithMessage(outErr.errAsLatin1()).that(result.isSuccess()).isTrue();
+      // Both consumers show the content, although the write action is filtered out.
+      assertThat(outErr.outAsLatin1()).containsMatch("(?s)param_content.*param_content");
+    }
+  }
+
+  @Test
+  public void testIncludeParamFiles_failingParamFileUsedBySelectedAction_fails() throws Exception {
+    setupParamFilesPackage();
+    ImmutableList<String> baseOptions = runtimeWrapper.getOptions();
+
+    for (String format : ImmutableList.of("text", "jsonproto", "streamed_proto")) {
+      for (String keepGoing : ImmutableList.of("--nokeep_going", "--keep_going")) {
+        BlazeCommandResult result =
+            aqueryWithParamFiles(
+                baseOptions,
+                "outputs('.*/bad.out.*', //params:all)",
+                format,
+                keepGoing,
+                new RecordingOutErr());
+
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(result.getFailureDetail().getMessage()).contains("cannot expand");
+      }
+    }
   }
 
   @Test
