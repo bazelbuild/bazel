@@ -79,7 +79,8 @@ public class CompactPersistentActionCache implements ActionCache {
   // cache records.
   private static final int VALIDATION_KEY = -10;
 
-  private static final int VERSION = 28;
+  private static final int VERSION = 29;
+  private static final byte[] EMPTY_NAME = new byte[0];
 
   /**
    * A timestamp, represented as the number of minutes since the Unix epoch.
@@ -905,7 +906,7 @@ public class CompactPersistentActionCache implements ActionCache {
 
         estimatedOutputTreesSize += VarInt.MAX_VARINT_SIZE; // value.childValues().size()
         estimatedOutputTreesSize +=
-            (30 // Estimate for the length of parentRelativePath string
+            (16 // Estimated bytes per prefix-compressed child name
                     + MAX_REMOTE_METADATA_SIZE)
                 * value.childValues().size();
 
@@ -957,11 +958,12 @@ public class CompactPersistentActionCache implements ActionCache {
         SerializableTreeArtifactValue serializableTreeArtifactValue = tree.getValue();
 
         VarInt.putVarInt(serializableTreeArtifactValue.childValues().size(), sink);
+        byte[] previousName = EMPTY_NAME;
         for (Map.Entry<String, FileArtifactValue> child :
             serializableTreeArtifactValue.childValues().entrySet()) {
-          // Don't put tree-relative paths in the indexer. They are unlikely to be reused.
-          // Instead, write them directly into the encoding.
-          MetadataDigestUtils.write(StringUnsafe.getInternalStringBytes(child.getKey()), sink);
+          byte[] name = StringUnsafe.getInternalStringBytes(child.getKey());
+          writeChildName(name, previousName, sink);
+          previousName = name;
           encodeRemoteMetadata(child.getValue(), sink);
         }
 
@@ -1032,6 +1034,32 @@ public class CompactPersistentActionCache implements ActionCache {
       builder.add(getPathForIndex(id));
     }
     return builder.build();
+  }
+
+  // Store the full byte length, the shared byte count, then just the suffix. The shared prefix
+  // need not end at a character boundary.
+  private static void writeChildName(byte[] name, byte[] previous, OutputStream sink)
+      throws IOException {
+    int mismatch = Arrays.mismatch(name, previous);
+    int prefix = mismatch < 0 ? name.length : mismatch;
+    VarInt.putVarInt(name.length, sink);
+    VarInt.putVarInt(prefix, sink);
+    sink.write(name, prefix, name.length - prefix);
+  }
+
+  private static byte[] readChildName(byte[] previous, ByteBuffer source) throws IOException {
+    int length = VarInt.getVarInt(source);
+    int prefix = VarInt.getVarInt(source);
+    if (prefix < 0
+        || prefix > previous.length
+        || length < prefix
+        || length - prefix > source.remaining()) {
+      throw new IOException("invalid length in tree child name");
+    }
+    byte[] name = new byte[length];
+    System.arraycopy(previous, 0, name, 0, prefix);
+    source.get(name, prefix, length - prefix);
+    return name;
   }
 
   private PathFragment getPathForIndex(int index) throws IOException {
@@ -1111,9 +1139,10 @@ public class CompactPersistentActionCache implements ActionCache {
 
         ImmutableMap.Builder<String, FileArtifactValue> childValues = ImmutableMap.builder();
         int numChildValues = VarInt.getVarInt(source);
+        byte[] previousName = EMPTY_NAME;
         for (int j = 0; j < numChildValues; ++j) {
-          String childKey =
-              StringUnsafe.newInstance(MetadataDigestUtils.read(source), StringUnsafe.LATIN1);
+          previousName = readChildName(previousName, source);
+          String childKey = StringUnsafe.newInstance(previousName, StringUnsafe.LATIN1);
           FileArtifactValue value = decodeRemoteMetadata(source);
           childValues.put(childKey, value);
         }
