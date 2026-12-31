@@ -18,6 +18,7 @@ import com.google.devtools.build.lib.util.OS;
 import com.sun.management.OperatingSystemMXBean;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.util.OptionalDouble;
 
 /** A provider that collects the load of a machine for the resource manager. */
 public class MachineLoadProvider {
@@ -65,5 +66,20 @@ public class MachineLoadProvider {
           (osBean.getTotalMemorySize() - osBean.getFreeMemorySize()) / (1024 * 1024);
     }
     return systemMemoryUsageMb;
+  }
+
+  /**
+   * Returns how much memory in MB new processes can use without swapping, or empty if unknown.
+   * Currently only known on Linux.
+   */
+  public OptionalDouble getAvailableMemoryMb() {
+    if (OS.getCurrent() != OS.LINUX) {
+      return OptionalDouble.empty();
+    }
+    try {
+      return OptionalDouble.of(new ProcMeminfoParser().getFreeRamKb() / 1024.0);
+    } catch (IOException e) {
+      return OptionalDouble.empty();
+    }
   }
 }

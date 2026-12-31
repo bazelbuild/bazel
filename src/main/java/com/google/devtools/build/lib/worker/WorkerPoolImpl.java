@@ -14,13 +14,20 @@
 
 package com.google.devtools.build.lib.worker;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
+import static java.util.Comparator.comparing;
 
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.GoogleLogger;
+import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import java.io.IOException;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,13 +60,23 @@ public class WorkerPoolImpl implements WorkerPool {
   private static final int DEFAULT_MAX_MULTIPLEX_WORKERS = 8;
 
   private final WorkerFactory factory;
+  private final WorkerProcessMetricsCollector metricsCollector;
 
   private final ImmutableMap<String, Integer> singleplexMaxInstances;
   private final ImmutableMap<String, Integer> multiplexMaxInstances;
   private final ConcurrentHashMap<WorkerKey, WorkerKeyPool> pools = new ConcurrentHashMap<>();
 
   public WorkerPoolImpl(WorkerFactory factory, WorkerPoolConfig config) {
+    this(factory, config, WorkerProcessMetricsCollector.instance());
+  }
+
+  @VisibleForTesting
+  WorkerPoolImpl(
+      WorkerFactory factory,
+      WorkerPoolConfig config,
+      WorkerProcessMetricsCollector metricsCollector) {
     this.factory = factory;
+    this.metricsCollector = metricsCollector;
     this.singleplexMaxInstances =
         getMaxInstances(config.getWorkerMaxInstances(), DEFAULT_MAX_SINGLEPLEX_WORKERS);
     this.multiplexMaxInstances =
@@ -111,6 +128,83 @@ public class WorkerPoolImpl implements WorkerPool {
     return pools.values().stream()
         .flatMap(p -> p.getIdleWorkers().stream())
         .collect(toImmutableSet());
+  }
+
+  @Override
+  public void freeIdleWorkerMemory(long neededKb, Instant requestTime)
+      throws InterruptedException {
+    ImmutableList<IdleProcess> idleProcesses = getIdleProcesses(requestTime);
+    if (idleProcesses.stream().mapToLong(IdleProcess::memoryKb).sum() < neededKb) {
+      return;
+    }
+    if (Thread.interrupted()) {
+      throw new InterruptedException();
+    }
+    List<Worker> workers = new ArrayList<>();
+    long removedKb = 0;
+    for (IdleProcess process : idleProcesses) {
+      if (removedKb >= neededKb) {
+        break;
+      }
+      // Finds none if the process got a request since it was measured.
+      ImmutableList<Worker> removed =
+          pools.values().stream()
+              .flatMap(p -> p.removeIdleWorkers(process.processId()).stream())
+              .collect(toImmutableList());
+      if (!removed.isEmpty()) {
+        workers.addAll(removed);
+        removedKb += process.memoryKb();
+      }
+    }
+    // Destroying waits for the process to exit, so it must not happen with a pool locked. It
+    // happens in parallel because each process can take the whole grace period.
+    ImmutableList<Thread> threads =
+        workers.stream()
+            .map(w -> Thread.ofVirtual().name("end-idle-worker").start(() -> endIdleWorker(w)))
+            .collect(toImmutableList());
+    threads.forEach(Uninterruptibles::joinUninterruptibly);
+    if (!workers.isEmpty()) {
+      logger.atInfo().log(
+          "Ended %d idle workers using %d KB because an action needs %d KB more than is available",
+          workers.size(), removedKb, neededKb);
+    }
+  }
+
+  private record IdleProcess(long processId, int memoryKb, Instant lastCallTime) {}
+
+  /** Returns the measured processes that can be ended, by the start of their last request. */
+  private ImmutableList<IdleProcess> getIdleProcesses(Instant requestTime) {
+    ImmutableSet<Long> processIds =
+        pools.values().stream()
+            .flatMap(p -> p.getWorkersOfIdleProcesses().stream())
+            .map(Worker::getProcessId)
+            .collect(toImmutableSet());
+    if (processIds.isEmpty()) {
+      return ImmutableList.of();
+    }
+    // Not getLiveWorkerProcessMetrics(), which marks workers it can't measure as killed.
+    ImmutableMap<Long, Integer> memoryKb =
+        metricsCollector.collectResourceUsageSince(requestTime).pidToMemoryInKb();
+    return metricsCollector.getPidToWorkerProcessMetrics().values().stream()
+        .filter(m -> processIds.contains(m.getProcessId()))
+        .filter(m -> memoryKb.getOrDefault(m.getProcessId(), 0) > 0)
+        .map(
+            m ->
+                new IdleProcess(
+                    m.getProcessId(),
+                    memoryKb.get(m.getProcessId()),
+                    m.getLastCallTime().orElse(Instant.EPOCH)))
+        .sorted(comparing(IdleProcess::lastCallTime))
+        .collect(toImmutableList());
+  }
+
+  private void endIdleWorker(Worker worker) {
+    factory.destroyWorker(worker.getWorkerKey(), worker);
+    // Multiplex workers share their process and status, also with one created since the pool was
+    // locked, so the status can only change once the process is gone.
+    if (worker.getExitValue().isPresent()) {
+      worker.getStatus().maybeUpdateStatus(Status.KILLED_DUE_TO_MEMORY_PRESSURE);
+    }
   }
 
   @Override
@@ -239,6 +333,22 @@ public class WorkerPoolImpl implements WorkerPool {
         }
       }
       return evictedWorkerIds;
+    }
+
+    /** Returns the idle workers, except those whose process may also have active workers. */
+    private synchronized ImmutableList<Worker> getWorkersOfIdleProcesses() {
+      return key.isMultiplex() && acquired.get() > 0
+          ? ImmutableList.of()
+          : ImmutableList.copyOf(idleWorkers);
+    }
+
+    private synchronized ImmutableList<Worker> removeIdleWorkers(long processId) {
+      ImmutableList<Worker> workers =
+          getWorkersOfIdleProcesses().stream()
+              .filter(w -> w.getProcessId() == processId)
+              .collect(toImmutableList());
+      idleWorkers.removeAll(workers);
+      return workers;
     }
 
     private synchronized int getNumActive() {

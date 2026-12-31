@@ -14,9 +14,16 @@
 package com.google.devtools.build.lib.actions;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -31,9 +38,12 @@ import com.google.devtools.build.lib.actions.ExecutionRequirements.WorkerProtoco
 import com.google.devtools.build.lib.actions.ResourceManager.ResourceHandle;
 import com.google.devtools.build.lib.actions.ResourceManager.ResourcePriority;
 import com.google.devtools.build.lib.analysis.platform.PlatformInfo;
+import com.google.devtools.build.lib.clock.BlazeClock;
 import com.google.devtools.build.lib.collect.nestedset.NestedSet;
 import com.google.devtools.build.lib.collect.nestedset.NestedSetBuilder;
 import com.google.devtools.build.lib.collect.nestedset.Order;
+import com.google.devtools.build.lib.profiler.Profiler;
+import com.google.devtools.build.lib.profiler.ProfilerTask;
 import com.google.devtools.build.lib.server.FailureDetails;
 import com.google.devtools.build.lib.server.FailureDetails.FailureDetail;
 import com.google.devtools.build.lib.server.FailureDetails.Worker.Code;
@@ -49,14 +59,22 @@ import com.google.devtools.build.lib.worker.WorkerProcessStatus;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import com.google.devtools.build.lib.worker.WorkerTestUtils;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.OptionalDouble;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import javax.annotation.Nullable;
 import org.junit.Before;
 import org.junit.Test;
@@ -889,6 +907,226 @@ public final class ResourceManagerTest {
       thread.start();
       thread.joinAndAssertState(TestUtils.WAIT_TIMEOUT_MILLISECONDS);
     }
+  }
+
+  private WorkerPool useWorkerPoolWithAvailableMemoryMb(double availableMb) throws Exception {
+    WorkerPool workerPool = mock(WorkerPool.class);
+    when(workerPool.hasAvailableQuota(any())).thenReturn(true);
+    when(workerPool.borrowWorker(any())).thenReturn(worker);
+    manager.setWorkerPool(workerPool);
+    manager.initializeLoadFunctionality(
+        machineLoadProvider,
+        /* cpuLoadScheduling= */ false,
+        /* memoryLoadScheduling= */ false,
+        Duration.ofSeconds(5));
+    when(machineLoadProvider.getAvailableMemoryMb()).thenReturn(OptionalDouble.of(availableMb));
+    return workerPool;
+  }
+
+  private static void waitUntil(BooleanSupplier condition) throws Exception {
+    long start = System.nanoTime();
+    while (!condition.getAsBoolean()) {
+      assertThat(System.nanoTime() - start).isLessThan(SECONDS.toNanos(30));
+      Thread.sleep(1);
+    }
+  }
+
+  @Test
+  public void testFreeMemory_freesWhatIsMissing() throws Exception {
+    WorkerPool workerPool = useWorkerPoolWithAvailableMemoryMb(400);
+
+    acquire(500, 0, 0);
+
+    verify(workerPool).freeIdleWorkerMemory(eq(100L * 1024), any());
+  }
+
+  @Test
+  public void testFreeMemory_isProfiled() throws Exception {
+    useWorkerPoolWithAvailableMemoryMb(400);
+    ByteArrayOutputStream profile = new ByteArrayOutputStream();
+    Profiler profiler = Profiler.instance();
+    profiler.start(
+        ImmutableSet.of(ProfilerTask.ACTION_LOCK),
+        profile,
+        Profiler.Format.JSON_TRACE_FILE_FORMAT,
+        "dummy_output_base",
+        UUID.randomUUID(),
+        /* recordAllDurations= */ true,
+        BlazeClock.instance(),
+        BlazeClock.nanoTime(),
+        /* slimProfile= */ false,
+        /* slimProfileSizeLimit= */ -1,
+        /* includePrimaryOutput= */ false,
+        /* includeTargetLabel= */ false,
+        /* includeConfiguration= */ false,
+        /* collectTaskHistograms= */ false);
+    try {
+      release(acquire(100, 0, 0));
+      release(acquire(500, 0, 0));
+    } finally {
+      profiler.stop();
+    }
+
+    assertThat(profile.toString(UTF_8).split("Acquiring resources for: ", -1)).hasLength(2);
+  }
+
+  @Test
+  public void testFreeMemory_nothingMissing_freesNothing() throws Exception {
+    WorkerPool workerPool = useWorkerPoolWithAvailableMemoryMb(400);
+
+    release(acquire(400, 0, 0));
+    release(acquire(0, 1, 0));
+
+    verify(workerPool, never()).freeIdleWorkerMemory(anyLong(), any());
+  }
+
+  @Test
+  public void testFreeMemory_availableMemoryUnknown_freesNothing() throws Exception {
+    WorkerPool workerPool = useWorkerPoolWithAvailableMemoryMb(0);
+    when(machineLoadProvider.getAvailableMemoryMb()).thenReturn(OptionalDouble.empty());
+
+    acquire(500, 0, 0);
+
+    verify(workerPool, never()).freeIdleWorkerMemory(anyLong(), any());
+  }
+
+  @Test
+  public void testFreeMemory_requestForWorker_freesNothing() throws Exception {
+    WorkerPool workerPool = useWorkerPoolWithAvailableMemoryMb(400);
+
+    acquire(500, 0, 0, "dummy");
+
+    verify(workerPool, never()).freeIdleWorkerMemory(anyLong(), any());
+  }
+
+  @Test
+  public void testFreeMemory_noWorkerPool_acquires() throws Exception {
+    useWorkerPoolWithAvailableMemoryMb(400);
+    manager.setWorkerPool(null);
+
+    acquire(500, 0, 0);
+
+    assertThat(manager.inUse()).isTrue();
+  }
+
+  @Test
+  public void testFreeMemory_requestThatWaited_freesWhatIsMissingWhenGranted() throws Exception {
+    WorkerPool workerPool = useWorkerPoolWithAvailableMemoryMb(1000);
+    ResourceHandle first = acquire(600, 0, 0);
+    TestThread thread = new TestThread(() -> release(acquire(700, 0, 0)));
+    thread.start();
+    waitUntil(() -> manager.getWaitCount() > 0);
+    when(machineLoadProvider.getAvailableMemoryMb()).thenReturn(OptionalDouble.of(500));
+
+    release(first);
+    thread.joinAndAssertState(SECONDS.toMillis(30));
+
+    verify(workerPool).freeIdleWorkerMemory(eq(200L * 1024), any());
+  }
+
+  @Test
+  public void testFreeMemory_interrupted_releasesResources() throws Exception {
+    WorkerPool workerPool = useWorkerPoolWithAvailableMemoryMb(400);
+    doThrow(new InterruptedException()).when(workerPool).freeIdleWorkerMemory(anyLong(), any());
+
+    assertThrows(InterruptedException.class, () -> acquire(500, 0, 0));
+
+    assertThat(manager.inUse()).isFalse();
+    assertThat(manager.threadHasResources()).isFalse();
+  }
+
+  @Test
+  public void testFreeMemory_whileFreeing_onlyRequestsShortOfMemoryWait() throws Exception {
+    WorkerPool workerPool = useWorkerPoolWithAvailableMemoryMb(300);
+    CountDownLatch freeing = new CountDownLatch(1);
+    CountDownLatch finishFreeing = new CountDownLatch(1);
+    doAnswer(
+            args -> {
+              freeing.countDown();
+              finishFreeing.await();
+              return null;
+            })
+        .when(workerPool)
+        .freeIdleWorkerMemory(anyLong(), any());
+    TestThread first = new TestThread(() -> release(acquire(400, 0, 0)));
+    first.start();
+    assertThat(freeing.await(30, SECONDS)).isTrue();
+
+    TestThread small = new TestThread(() -> release(acquire(100, 0, 0)));
+    small.start();
+    small.joinAndAssertState(SECONDS.toMillis(30));
+
+    TestThread second = new TestThread(() -> release(acquire(400, 0, 0)));
+    second.start();
+    waitUntil(() -> second.getState() == Thread.State.WAITING);
+    when(machineLoadProvider.getAvailableMemoryMb()).thenReturn(OptionalDouble.of(1000));
+    finishFreeing.countDown();
+    first.joinAndAssertState(SECONDS.toMillis(30));
+    second.joinAndAssertState(SECONDS.toMillis(30));
+
+    verify(workerPool).freeIdleWorkerMemory(anyLong(), any());
+    assertThat(manager.inUse()).isFalse();
+  }
+
+  @Test
+  public void testFreeMemory_requestTimeIsBeforeWaitingForOtherRequest() throws Exception {
+    WorkerPool workerPool = useWorkerPoolWithAvailableMemoryMb(300);
+    CountDownLatch freeing = new CountDownLatch(1);
+    CountDownLatch finishFreeing = new CountDownLatch(1);
+    List<Instant> requestTimes = Collections.synchronizedList(new ArrayList<>());
+    doAnswer(
+            args -> {
+              requestTimes.add(args.getArgument(1));
+              freeing.countDown();
+              finishFreeing.await();
+              return null;
+            })
+        .when(workerPool)
+        .freeIdleWorkerMemory(anyLong(), any());
+    TestThread first = new TestThread(() -> release(acquire(400, 0, 0)));
+    first.start();
+    assertThat(freeing.await(30, SECONDS)).isTrue();
+    TestThread second = new TestThread(() -> release(acquire(400, 0, 0)));
+    second.start();
+    waitUntil(() -> second.getState() == Thread.State.WAITING);
+    Instant whileWaiting = BlazeClock.instance().now();
+    waitUntil(() -> BlazeClock.instance().now().isAfter(whileWaiting));
+
+    finishFreeing.countDown();
+    first.joinAndAssertState(SECONDS.toMillis(30));
+    second.joinAndAssertState(SECONDS.toMillis(30));
+
+    assertThat(requestTimes).hasSize(2);
+    assertThat(requestTimes.get(1)).isAtMost(whileWaiting);
+  }
+
+  @Test
+  public void testFreeMemory_interruptedWhileOtherRequestFrees_releasesResources()
+      throws Exception {
+    WorkerPool workerPool = useWorkerPoolWithAvailableMemoryMb(300);
+    CountDownLatch freeing = new CountDownLatch(1);
+    CountDownLatch finishFreeing = new CountDownLatch(1);
+    doAnswer(
+            args -> {
+              freeing.countDown();
+              finishFreeing.await();
+              return null;
+            })
+        .when(workerPool)
+        .freeIdleWorkerMemory(anyLong(), any());
+    TestThread first = new TestThread(() -> release(acquire(400, 0, 0)));
+    first.start();
+    assertThat(freeing.await(30, SECONDS)).isTrue();
+    TestThread second =
+        new TestThread(() -> assertThrows(InterruptedException.class, () -> acquire(400, 0, 0)));
+    second.start();
+
+    second.interrupt();
+    second.joinAndAssertState(SECONDS.toMillis(30));
+    finishFreeing.countDown();
+    first.joinAndAssertState(SECONDS.toMillis(30));
+
+    assertThat(manager.inUse()).isFalse();
   }
 
   @Test

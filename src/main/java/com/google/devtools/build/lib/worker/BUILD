@@ -266,9 +266,13 @@ java_library(
         ":worker_key",
         ":worker_pool",
         ":worker_pool_config",
+        ":worker_process_metrics",
         ":worker_process_status",
+        "//src/main/java/com/google/devtools/build/lib/metrics:resource_collector",
         "//third_party/java/flogger",
+        "//third_party/java/guava:annotations",
         "//third_party/java/guava:collect",
+        "//third_party/java/guava:concurrent",
         "//third_party/java/jsr305_annotations",
     ],
 )

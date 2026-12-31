@@ -33,18 +33,21 @@ import com.google.devtools.build.lib.worker.WorkerPool;
 import com.google.devtools.build.lib.worker.WorkerProcessStatus.Status;
 import java.io.IOException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.Map;
+import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import javax.annotation.Nullable;
 
 /**
@@ -266,6 +269,8 @@ public class ResourceManager implements ResourceEstimator {
   private int runningActions = 0;
   // Collects the information about the load of a machine.
   private MachineLoadProvider machineLoadProvider;
+  // Keeps concurrent requests from each freeing memory for the same shortage.
+  private final ReentrantLock freeMemoryLock = new ReentrantLock();
 
   public void initializeLoadFunctionality(
       MachineLoadProvider machineLoadProvider,
@@ -382,6 +387,7 @@ public class ResourceManager implements ResourceEstimator {
         !threadHasResources(), "acquireResources with existing resource lock during %s", owner);
 
     ResourceLatch resourceLatch = null;
+    boolean waitedForMemory;
 
     // Validate requested resources exist before creating a request.
     assertResourcesTracked(resources);
@@ -395,6 +401,7 @@ public class ResourceManager implements ResourceEstimator {
       if (resourceLatch.getLatch() != null) {
         resourceLatch.getLatch().await();
       }
+      waitedForMemory = freeMemoryFor(resources);
     } catch (InterruptedException e) {
       // Synchronize on this to avoid any racing with #processWaitingRequests
       synchronized (this) {
@@ -422,11 +429,45 @@ public class ResourceManager implements ResourceEstimator {
     }
 
     // Profile acquisition only if it waited for resource to become available.
-    if (latch != null) {
+    if (latch != null || waitedForMemory) {
       p.complete();
     }
 
     return new ResourceHandle(this, request, worker);
+  }
+
+  /**
+   * Ends idle workers if the machine has less memory available than the request declares. Returns
+   * whether it had less at first, even if no worker was ended.
+   *
+   * <p>Waits for processes to exit, so it must not be called with the lock on this object held.
+   */
+  private boolean freeMemoryFor(ResourceSet resources) throws InterruptedException {
+    // The memory of a request for a worker may already be in use by that worker.
+    if (workerPool == null
+        || resources.getWorkerKey() != null
+        || getMissingMemoryMb(resources) <= 0) {
+      return false;
+    }
+    Instant requestTime = BlazeClock.instance().now();
+    freeMemoryLock.lockInterruptibly();
+    try {
+      double missingMb = getMissingMemoryMb(resources);
+      if (missingMb > 0) {
+        workerPool.freeIdleWorkerMemory((long) Math.ceil(missingMb * 1024), requestTime);
+      }
+    } finally {
+      freeMemoryLock.unlock();
+    }
+    return true;
+  }
+
+  private double getMissingMemoryMb(ResourceSet resources) {
+    if (machineLoadProvider == null || resources.getMemoryMb() <= 0) {
+      return 0;
+    }
+    OptionalDouble availableMb = machineLoadProvider.getAvailableMemoryMb();
+    return availableMb.isPresent() ? resources.getMemoryMb() - availableMb.getAsDouble() : 0;
   }
 
   @Nullable

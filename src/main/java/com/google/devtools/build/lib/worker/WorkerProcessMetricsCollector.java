@@ -83,6 +83,12 @@ public class WorkerProcessMetricsCollector {
     this.useCgroupsOnLinux = useCgroupsOnLinux;
   }
 
+  /** Like {@link #collectResourceUsage()}, but doesn't use a measurement begun before the time. */
+  ResourceSnapshot collectResourceUsageSince(Instant time) {
+    psInfoCollector.discardSnapshotStartedBefore(time);
+    return collectResourceUsage();
+  }
+
   ResourceSnapshot collectResourceUsage() {
     // Only collect for process we know are alive.
     ImmutableSet<Long> alivePids =
@@ -232,7 +238,6 @@ public class WorkerProcessMetricsCollector {
     pidToWorkerProcessMetrics.clear();
   }
 
-  @VisibleForTesting
   Map<Long, WorkerProcessMetrics> getPidToWorkerProcessMetrics() {
     return pidToWorkerProcessMetrics;
   }

@@ -80,6 +80,11 @@ mnemonic and flag set (see below), so in a mixed system you could end up using
 quite a lot of memory if you keep the default value. For incremental builds the
 benefit of multiple worker instances is even smaller.
 
+On Linux, when a local action that doesn't use a worker is about to start and
+declares more memory than the machine has available, Bazel ends just enough idle
+workers to make room for it. If ending all of them isn't enough, they are kept.
+Ended workers are started again when they are next needed.
+
 This graph shows the from-scratch compilation times for Bazel (target
 `//src:bazel`) on a 6-core hyper-threaded Intel Xeon 3.5 GHz Linux workstation
 with 64 GB of RAM. For each worker configuration, five clean builds are run and
