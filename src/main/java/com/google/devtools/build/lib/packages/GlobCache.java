@@ -45,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
@@ -133,6 +134,21 @@ public class GlobCache {
       return true;
     }
 
+    Traversal traversal = filesystemOps.readdirPaths.get(directory);
+    if (traversal != null && traversal != Traversal.UNCHECKED) {
+      return traversal == Traversal.DESCEND;
+    }
+
+    boolean descend = computeShouldTraverse(directory);
+    if (traversal == Traversal.UNCHECKED) {
+      // A literal glob can reach a directory without reading it. Cache the decision only for
+      // directories recorded by readdir so the filesystem operation cost stays unchanged.
+      filesystemOps.readdirPaths.replace(directory, descend ? Traversal.DESCEND : Traversal.SKIP);
+    }
+    return descend;
+  }
+
+  private boolean computeShouldTraverse(Path directory) {
     PathFragment subPackagePath =
         packageId.getPackageFragment().getRelative(directory.relativeTo(packageDirectory));
 
@@ -374,6 +390,12 @@ public class GlobCache {
     }
   }
 
+  private enum Traversal {
+    UNCHECKED,
+    DESCEND,
+    SKIP
+  }
+
   /**
    * A {@link FilesystemOps} implementation that delegates to a {@link SyscallCache} but also
    * computes a total cost of the unique filesystem operations (regardless or not if there were
@@ -387,7 +409,7 @@ public class GlobCache {
     private final AtomicLong filesystemOpCost = new AtomicLong(0L);
 
     private final Set<Path> pathsForStatIfFound = Sets.newConcurrentHashSet();
-    private final Set<Path> pathsForReaddir = Sets.newConcurrentHashSet();
+    private final ConcurrentHashMap<Path, Traversal> readdirPaths = new ConcurrentHashMap<>();
 
     private CountingFilesystemOps(SyscallCache syscallCache) {
       this.syscallCache = syscallCache;
@@ -404,7 +426,7 @@ public class GlobCache {
 
     @Override
     public Collection<Dirent> readdir(Path path) throws IOException {
-      boolean uniqueOp = pathsForReaddir.add(path);
+      boolean uniqueOp = readdirPaths.putIfAbsent(path, Traversal.UNCHECKED) == null;
       if (uniqueOp) {
         filesystemOpCost.incrementAndGet();
       }
