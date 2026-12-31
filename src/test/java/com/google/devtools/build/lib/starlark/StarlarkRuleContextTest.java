@@ -5224,6 +5224,67 @@ public final class StarlarkRuleContextTest extends BuildViewTestCase {
   }
 
   @Test
+  public void transformFile_rulesRsCanOnlyTransformVolatileStatus() throws Exception {
+    scratch.file("/rules_rs/MODULE.bazel", "module(name = 'rules_rs')");
+    scratch.file("/rules_rs/BUILD");
+    scratch.file(
+        "/rules_rs/extension.bzl",
+        """
+        def _repo(ctx):
+            ctx.file("rust/private/BUILD", "")
+            ctx.file("rust/private/stamp.bzl", ctx.read(Label("//:stamp.bzl")))
+
+        _rules = repository_rule(implementation = _repo)
+
+        def _extension(ctx):
+            _rules(name = "rules_rust")
+
+        rules_rust = module_extension(implementation = _extension)
+        """);
+    scratch.file(
+        "/rules_rs/stamp.bzl",
+        """
+        def _translate(status):
+            return {}
+
+        def _impl(ctx):
+            transform = getattr(ctx.actions, ctx.label.name)
+            output = transform(
+                transform_func = _translate,
+                template = ctx.file.template,
+                output_file_name = ctx.label.name + ".txt",
+            )
+            return DefaultInfo(files = depset([output]))
+
+        stamp = rule(
+            implementation = _impl,
+            attrs = {"template": attr.label(allow_single_file = True)},
+        )
+        """);
+    scratch.file("pkg/template.txt");
+    scratch.file(
+        "pkg/BUILD",
+        """
+        load("@rules_rust//rust/private:stamp.bzl", "stamp")
+        stamp(name = "transform_version_file", template = "template.txt")
+        stamp(name = "transform_info_file", template = "template.txt")
+        """);
+    rewriteModuleDotBazel(
+        """
+        bazel_dep(name = "rules_rs")
+        local_path_override(module_name = "rules_rs", path = "/rules_rs")
+        ext = use_extension("@rules_rs//:extension.bzl", "rules_rust")
+        use_repo(ext, "rules_rust")
+        """);
+
+    ConfiguredTarget target = getConfiguredTarget("//pkg:transform_version_file");
+    assertThat(getFilesToBuild(target).getSingleton().isConstantMetadata()).isTrue();
+    checkError(
+        "//pkg:transform_info_file",
+        "file '@@rules_rs++rules_rust+rules_rust//rust/private:stamp.bzl' cannot use private API");
+  }
+
+  @Test
   public void transformFile_cannotBeAccessedOutsideOfAllowlist(
       @TestParameter({"ctx.actions.transform_version_file", "ctx.actions.transform_info_file"})
           String apiMethod)

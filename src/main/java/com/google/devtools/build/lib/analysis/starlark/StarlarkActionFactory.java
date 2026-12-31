@@ -461,6 +461,11 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
         builder);
   }
 
+  // The rules_rs module extension provides @rules_rust under its own repository prefix.
+  private static final BuiltinRestriction.Allowlist TRANSFORM_VERSION_FILE_ALLOWLIST =
+      BuiltinRestriction.Allowlist.defaultPlus(
+          BuiltinRestriction.externalRepoAllowlistEntry("rules_rs", "rust/private"));
+
   @Override
   public Artifact transformVersionFile(
       Object transformFuncObject,
@@ -468,7 +473,7 @@ public class StarlarkActionFactory implements StarlarkActionFactoryApi {
       String outputFileName,
       StarlarkThread thread)
       throws InterruptedException, EvalException {
-    BuiltinRestriction.failIfCalledOutsideDefaultAllowlist(thread);
+    BuiltinRestriction.failIfCalledOutsideAllowlist(thread, TRANSFORM_VERSION_FILE_ALLOWLIST);
     return transformBuildInfoFile(
         transformFuncObject, templateObject, outputFileName, true, thread);
   }
