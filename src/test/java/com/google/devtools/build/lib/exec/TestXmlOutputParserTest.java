@@ -232,6 +232,27 @@ public class TestXmlOutputParserTest {
         .isEqualTo(12L);
   }
 
+  @Test
+  public void sharesRepeatedClassNamesWithoutInferringMissingAttributes() throws Exception {
+    TestCase suite =
+        parseXml(
+            "<testsuite>",
+            "  <testcase name='a' classname='pkg.First'/>",
+            "  <testcase name='b' classname='pkg.First'/>",
+            "  <testcase name='c' classname='pkg.Other'/>",
+            "  <testcase name='d'/>",
+            "  <testcase name='e' classname=''/>",
+            "</testsuite>");
+
+    String first = suite.getChild(0).getClassName();
+    assertThat(first).isEqualTo("pkg.First");
+    assertThat(suite.getChild(1).getClassName()).isSameInstanceAs(first);
+    assertThat(suite.getChild(2).getClassName()).isEqualTo("pkg.Other");
+    assertThat(suite.getChild(3).hasClassName()).isFalse();
+    assertThat(suite.getChild(4).hasClassName()).isTrue();
+    assertThat(suite.getChild(4).getClassName()).isEmpty();
+  }
+
   private String concatStringArray(String... args) {
     return Joiner.on("\n").join(args);
   }

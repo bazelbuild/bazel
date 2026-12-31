@@ -225,6 +225,9 @@ public final class TestXmlOutputParser {
     int failures = 0;
     int errors = 0;
     boolean skipped = false;
+    // Test runners commonly group cases by class. The result protobuf retains the name for
+    // every case, so reuse the previous sibling's string when the names match.
+    String previousClassName = "";
 
     while (true) {
       int event = parser.next();
@@ -242,7 +245,9 @@ public final class TestXmlOutputParser {
               builder.addChild(parseTestSuite(parser, childElementName));
               break;
             case "testcase":
-              builder.addChild(parseTestCase(parser));
+              TestCase child = parseTestCase(parser, previousClassName);
+              previousClassName = child.getClassName();
+              builder.addChild(child);
               break;
             case "failure":
               failures += 1;
@@ -305,7 +310,7 @@ public final class TestXmlOutputParser {
    * @throws XMLStreamException if there was an error processing the XML
    * @throws NumberFormatException if the time field does not contain a valid number
    */
-  private TestCase parseTestCase(XMLStreamReader parser)
+  private TestCase parseTestCase(XMLStreamReader parser, String previousClassName)
       throws XMLStreamException, TestXmlOutputParserException {
     TestCase.Builder builder = TestCase.newBuilder();
     builder.setType(TestCase.Type.TEST_CASE);
@@ -315,7 +320,8 @@ public final class TestXmlOutputParser {
 
       switch (name) {
         case "name" -> builder.setName(value);
-        case "classname" -> builder.setClassName(value);
+        case "classname" ->
+            builder.setClassName(value.equals(previousClassName) ? previousClassName : value);
         case "time" -> builder.setRunDurationMillis(parseTimeToMillis(value));
         case "result" -> builder.setResult(value);
         case "status" -> {
