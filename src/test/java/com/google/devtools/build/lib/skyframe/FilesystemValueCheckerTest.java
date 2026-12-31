@@ -26,6 +26,7 @@ import com.google.common.collect.Collections2;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Maps;
 import com.google.common.hash.HashCode;
 import com.google.devtools.build.lib.actions.Action;
 import com.google.devtools.build.lib.actions.ActionLookupData;
@@ -104,6 +105,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -482,12 +484,48 @@ public final class FilesystemValueCheckerTest {
         .containsExactly(actionLookupData(1));
   }
 
+  @Test
+  public void getDirtyActionValues_nullActionIsDirtyAndNullNonActionIsIgnored() throws Exception {
+    Map<SkyKey, SkyValue> values = new HashMap<>();
+    values.put(ACTION_LOOKUP_DATA, null);
+    values.put(ACTION_LOOKUP_KEY, null);
+    assertThat(getDirtyActionValues(values)).containsExactly(ACTION_LOOKUP_DATA);
+  }
+
+  @Test
+  public void getDirtyActionValues_readsInvalidatedTreeOnceAndSkipsNonActions() throws Exception {
+    TreeArtifact tree = createTreeArtifact("dir");
+    TreeFileArtifact child = createTreeFileArtifactWithContent(tree, "child", "old");
+    differencer.inject(
+        ImmutableMap.of(ACTION_LOOKUP_DATA, actionValueWithTreeArtifacts(ImmutableList.of(child))));
+    evaluate();
+    differencer.invalidate(ImmutableList.of(ACTION_LOOKUP_DATA));
+    evaluate();
+    assertThat(evaluator.getDoneValues()).doesNotContainKey(ACTION_LOOKUP_DATA);
+
+    Collection<SkyKey> reads = new ConcurrentLinkedQueue<>();
+    Map<SkyKey, SkyValue> values =
+        Maps.transformEntries(
+            evaluator.getValues(),
+            (key, value) -> {
+              reads.add(key);
+              return value;
+            });
+    assertThat(getDirtyActionValues(values)).isEmpty();
+    assertThat(reads).containsExactly(ACTION_LOOKUP_DATA);
+
+    reads.clear();
+    writeFile(child.getPath(), "edited child");
+    assertThat(getDirtyActionValues(values)).containsExactly(ACTION_LOOKUP_DATA);
+    assertThat(reads).containsExactly(ACTION_LOOKUP_DATA);
+  }
+
   private Collection<SkyKey> getDirtyActionValues(ActionExecutionValue actionExecutionValue)
       throws InterruptedException {
     return getDirtyActionValues(ImmutableMap.of(ACTION_LOOKUP_DATA, actionExecutionValue));
   }
 
-  private Collection<SkyKey> getDirtyActionValues(ImmutableMap<SkyKey, SkyValue> valuesMap)
+  private Collection<SkyKey> getDirtyActionValues(Map<SkyKey, SkyValue> valuesMap)
       throws InterruptedException {
     return new FilesystemValueChecker(
             /* tsgm= */ null,
