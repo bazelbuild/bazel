@@ -349,6 +349,16 @@ public final class DigestUtilsTest {
   }
 
   @Test
+  public void toHexByteString_encodesEveryByte() {
+    byte[] bytes = new byte[256];
+    for (int i = 0; i < bytes.length; i++) {
+      bytes[i] = (byte) i;
+    }
+    assertThat(DigestUtils.toHexByteString(bytes).toStringUtf8())
+        .isEqualTo(HexFormat.of().formatHex(bytes));
+  }
+
+  @Test
   public void toHexByteString_matchesLowercaseHexEncoding(
       @TestParameter({
             "",

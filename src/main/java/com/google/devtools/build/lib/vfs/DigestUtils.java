@@ -52,7 +52,15 @@ public class DigestUtils {
   // Typical size for a digest byte array.
   public static final int ESTIMATED_SIZE = 32;
 
-  private static final HexFormat HEX_FORMAT = HexFormat.of();
+  private static final short[] HEX_PAIRS = new short[256];
+
+  static {
+    var hex = HexFormat.of();
+    for (int i = 0; i < HEX_PAIRS.length; i++) {
+      // Pack the first digit in the low byte so little-endian JVMs can combine the two stores.
+      HEX_PAIRS[i] = (short) (hex.toHighHexDigit(i) | (hex.toLowHexDigit(i) << 8));
+    }
+  }
 
   /**
    * The digest of a file together with the metadata of the file it was computed from, for files
@@ -270,8 +278,9 @@ public class DigestUtils {
   public static ByteString toHexByteString(byte[] bytes) {
     byte[] hex = new byte[2 * bytes.length];
     for (int i = 0; i < bytes.length; i++) {
-      hex[2 * i] = (byte) HEX_FORMAT.toHighHexDigit(bytes[i]);
-      hex[2 * i + 1] = (byte) HEX_FORMAT.toLowHexDigit(bytes[i]);
+      int pair = HEX_PAIRS[Byte.toUnsignedInt(bytes[i])];
+      hex[2 * i] = (byte) pair;
+      hex[2 * i + 1] = (byte) (pair >>> 8);
     }
     return UnsafeByteOperations.unsafeWrap(hex);
   }
