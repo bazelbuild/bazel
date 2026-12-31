@@ -18,7 +18,9 @@ import static com.google.devtools.build.lib.packages.Attribute.attr;
 import static com.google.devtools.build.lib.packages.BuildType.LABEL_LIST;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.Collections2;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Lists;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestBase.AnalysisFailureRecorder;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.analysis.util.DummyTestFragment;
@@ -936,40 +938,86 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
    */
   @Test
   public void multipleMatchesUnambiguous_refinedConstraintValue() throws Exception {
+    checkSelectPrefers("refining_config", "refined_config");
+  }
+
+  @Test
+  public void selectDirectlyOnRefinedConstraintValues() throws Exception {
+    checkSelectPrefers("refining", "refined", "base");
+  }
+
+  @Test
+  public void directConstraintValueRefinesConfigSetting() throws Exception {
+    checkSelectPrefers("refining", "refined_config");
+  }
+
+  @Test
+  public void configSettingTakesPrecedenceOverUnrelatedDirectConstraintValue() throws Exception {
+    checkSelectPrefers("unrelated_config", "base");
+  }
+
+  @Test
+  public void configSettingTakesPrecedenceOverSameDirectConstraintValue() throws Exception {
+    checkSelectPrefers("refined_config", "refined");
+  }
+
+  @Test
+  public void flagTakesPrecedenceOverDirectConstraintValue() throws Exception {
+    checkSelectPrefers("flag_config", "unrelated");
+  }
+
+  @Test
+  public void configSettingPrecedenceDoesNotDependOnConditionOrder() throws Exception {
+    // refining is more specific than refined_config, but flag_config is neither more nor less
+    // specific than refined_config.
+    checkSelectPrefers("flag_config", "refining", "refined_config");
+  }
+
+  /** Checks that the {@code preferred} condition is selected for all orders of the conditions. */
+  private void checkSelectPrefers(String preferred, String... others) throws Exception {
     scratch.file(
         "conditions/BUILD",
-        "constraint_setting(name = 'libc')",
-        "constraint_value(name = 'glibc', constraint_setting = ':libc')",
-        "constraint_setting(",
-        "    name = 'glibc_version',",
-        "    refines_constraint_value = ':glibc')",
-        "constraint_value(name = 'glibc_2_42', constraint_setting = ':glibc_version')",
-        "platform(",
-        "    name = 'specialized_platform',",
-        "    constraint_values = [':glibc', ':glibc_2_42'],",
-        ")",
-        "config_setting(",
-        "    name = 'refined',",
-        "    constraint_values = [':glibc'])",
-        "config_setting(",
-        "    name = 'refining',",
-        "    constraint_values = [':glibc_2_42'])");
-    scratch.file(
-        "a/BUILD",
-        "genrule(",
-        "    name = 'gen',",
-        "    cmd = '',",
-        "    outs = ['gen.out'],",
-        "    srcs = select({",
-        "        '//conditions:refined': ['refined.in'],",
-        "        '//conditions:refining': ['refining.in'],",
-        "    }))");
-    checkRule(
-        "//a:gen",
-        "srcs",
-        ImmutableList.of("--platforms=//conditions:specialized_platform"),
-        /*expected:*/ ImmutableList.of("src a/refining.in"),
-        /*not expected:*/ ImmutableList.of("src a/refined.in"));
+        """
+        constraint_setting(name = "base_setting")
+        constraint_value(name = "base", constraint_setting = ":base_setting")
+        constraint_setting(name = "refined_setting", refines_constraint_value = ":base")
+        constraint_value(name = "refined", constraint_setting = ":refined_setting")
+        constraint_setting(name = "refining_setting", refines_constraint_value = ":refined")
+        constraint_value(name = "refining", constraint_setting = ":refining_setting")
+        constraint_setting(name = "unrelated_setting")
+        constraint_value(name = "unrelated", constraint_setting = ":unrelated_setting")
+        platform(
+            name = "platform",
+            constraint_values = [":base", ":refined", ":refining", ":unrelated"],
+        )
+        config_setting(name = "refined_config", constraint_values = [":refined"])
+        config_setting(name = "refining_config", constraint_values = [":refining"])
+        config_setting(name = "unrelated_config", constraint_values = [":unrelated"])
+        config_setting(name = "flag_config", values = {"compilation_mode": "dbg"})
+        """);
+    for (var order : Collections2.permutations(Lists.asList(preferred, others))) {
+      String pkg = String.join("_", order);
+      scratch.file(
+          pkg + "/BUILD",
+          """
+          genrule(
+              name = "gen",
+              cmd = "",
+              outs = ["gen.out"],
+              srcs = select({
+                  "//conditions:" + condition: [condition + ".in"]
+                  for condition in "%s".split(" ")
+              }),
+          )
+          """
+              .formatted(String.join(" ", order)));
+      checkRule(
+          "//" + pkg + ":gen",
+          "srcs",
+          ImmutableList.of("--platforms=//conditions:platform", "--compilation_mode=dbg"),
+          /* expected= */ ImmutableList.of("src " + pkg + "/" + preferred + ".in"),
+          /* notExpected= */ ImmutableList.of());
+    }
   }
 
   /** Tests that default conditions are only required when no main condition matches. */

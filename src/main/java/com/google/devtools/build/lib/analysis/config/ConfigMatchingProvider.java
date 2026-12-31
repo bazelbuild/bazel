@@ -226,6 +226,14 @@ public abstract class ConfigMatchingProvider implements TransitiveInfoProvider {
         || constraintValueSettings.size() > otherConstraintValueSettings.size();
   }
 
+  /**
+   * Returns true if this matcher represents a {@code constraint_value} used directly as a {@code
+   * select()} key. Unlike a {@code config_setting}, it lists its own label as a constraint value.
+   */
+  public boolean isDirectConstraintValue() {
+    return constraintValuesSetting().contains(label());
+  }
+
   /** Format this provider as its label. */
   @Override
   public final String toString() {
