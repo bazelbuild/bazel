@@ -16,9 +16,13 @@ package com.google.devtools.build.lib.analysis;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.packages.Attribute.attr;
 import static com.google.devtools.build.lib.packages.BuildType.LABEL_LIST;
+import static java.util.Arrays.stream;
+import static java.util.stream.Collectors.joining;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.collect.Collections2;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Lists;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestBase.AnalysisFailureRecorder;
 import com.google.devtools.build.lib.analysis.util.BuildViewTestCase;
 import com.google.devtools.build.lib.analysis.util.DummyTestFragment;
@@ -38,6 +42,7 @@ import com.google.devtools.build.lib.util.FileTypeSet;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.Set;
 import org.junit.Before;
 import org.junit.Test;
@@ -929,69 +934,121 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
         /*not expected:*/ ImmutableList.of("src a/a.in"));
   }
 
+  /**
+   * Tests that a condition matching via a refining {@code constraint_value} is treated as more
+   * specific than a condition matching via the refined {@code constraint_value}, so that both can
+   * appear in the same {@code select()} without producing an "ambiguous match" error.
+   */
   @Test
   public void multipleMatchesUnambiguous_refinedConstraintValue() throws Exception {
-    checkConstraintRefinement("refined", "refining");
+    checkSelectPrefers("glibc_2_42_config", "glibc_config");
   }
 
   @Test
   public void selectDirectlyOnRefinedConstraintValues() throws Exception {
-    checkConstraintRefinement("glibc", "glibc_2_42");
+    checkSelectPrefers("glibc_2_42", "glibc", "linux");
   }
 
   @Test
   public void directConstraintValueRefinesConfigSetting() throws Exception {
-    checkConstraintRefinement("refined", "glibc_2_42");
+    checkSelectPrefers("glibc_2_42", "glibc_config");
   }
 
   @Test
-  public void selectDirectlyOnTransitivelyRefinedConstraintValues() throws Exception {
-    checkConstraintRefinement("linux", "glibc_2_42");
+  public void configSettingTakesPrecedenceOverUnrelatedDirectConstraintValue() throws Exception {
+    checkSelectPrefers("static_config", "linux");
   }
 
   @Test
-  public void flagStillTakesPrecedenceOverDirectConstraintWithoutRefinements() throws Exception {
-    checkConstraintRefinement("linux", "debug");
+  public void configSettingTakesPrecedenceOverSameDirectConstraintValue() throws Exception {
+    checkSelectPrefers("glibc_config", "glibc");
   }
 
-  private void checkConstraintRefinement(String refined, String refining) throws Exception {
+  @Test
+  public void flagTakesPrecedenceOverDirectConstraintValue() throws Exception {
+    checkSelectPrefers("debug", "static");
+  }
+
+  @Test
+  public void flagTakesPrecedenceOverRefiningDirectConstraintValue() throws Exception {
+    checkSelectPrefers("debug", "glibc_2_42");
+  }
+
+  /** The default value of a refining setting also matches without the refined value. */
+  @Test
+  public void configSettingTakesPrecedenceOverDirectDefaultConstraintValue() throws Exception {
+    checkSelectPrefers("no_avx2", "avx2_unavailable");
+  }
+
+  @Test
+  public void configSettingPrecedenceDoesNotDependOnConditionOrder() throws Exception {
+    // glibc_2_42 refines glibc_config, but debug is neither more nor less specific than
+    // glibc_config.
+    checkSelectPrefers("debug", "glibc_2_42", "glibc_config");
+  }
+
+  /** Checks that the {@code preferred} condition is selected for all orders of the conditions. */
+  private void checkSelectPrefers(String preferred, String... others) throws Exception {
     scratch.file(
         "conditions/BUILD",
-        "config_setting(name = 'debug', values = {'compilation_mode': 'dbg'})",
-        "constraint_setting(name = 'os')",
-        "constraint_value(name = 'linux', constraint_setting = ':os')",
-        "constraint_setting(name = 'libc', refines_constraint_value = ':linux')",
-        "constraint_value(name = 'glibc', constraint_setting = ':libc')",
-        "constraint_setting(",
-        "    name = 'glibc_version',",
-        "    refines_constraint_value = ':glibc')",
-        "constraint_value(name = 'glibc_2_42', constraint_setting = ':glibc_version')",
-        "platform(",
-        "    name = 'specialized_platform',",
-        "    constraint_values = [':linux', ':glibc', ':glibc_2_42'],",
-        ")",
-        "config_setting(",
-        "    name = 'refined',",
-        "    constraint_values = [':glibc'])",
-        "config_setting(",
-        "    name = 'refining',",
-        "    constraint_values = [':glibc_2_42'])");
-    scratch.file(
-        "a/BUILD",
-        "genrule(",
-        "    name = 'gen',",
-        "    cmd = '',",
-        "    outs = ['gen.out'],",
-        "    srcs = select({",
-        "        '//conditions:" + refined + "': ['refined.in'],",
-        "        '//conditions:" + refining + "': ['refining.in'],",
-        "    }))");
-    checkRule(
-        "//a:gen",
-        "srcs",
-        ImmutableList.of("--platforms=//conditions:specialized_platform", "--compilation_mode=dbg"),
-        /*expected:*/ ImmutableList.of("src a/refining.in"),
-        /*not expected:*/ ImmutableList.of("src a/refined.in"));
+        """
+        constraint_setting(name = "os")
+        constraint_value(name = "linux", constraint_setting = ":os")
+        constraint_setting(name = "libc", refines_constraint_value = ":linux")
+        constraint_value(name = "glibc", constraint_setting = ":libc")
+        constraint_setting(name = "glibc_version", refines_constraint_value = ":glibc")
+        constraint_value(name = "glibc_2_42", constraint_setting = ":glibc_version")
+        constraint_setting(name = "linkage")
+        constraint_value(name = "static", constraint_setting = ":linkage")
+        constraint_setting(name = "cpu")
+        constraint_value(name = "x86_64", constraint_setting = ":cpu")
+        constraint_setting(
+            name = "avx2_setting",
+            default_constraint_value = ":avx2_unavailable",
+            refines_constraint_value = ":x86_64",
+        )
+        constraint_value(name = "avx2_unavailable", constraint_setting = ":avx2_setting")
+        platform(
+            name = "platform",
+            constraint_values = [":linux", ":glibc", ":glibc_2_42", ":static", ":x86_64"],
+        )
+        config_setting(name = "debug", values = {"compilation_mode": "dbg"})
+        config_setting(name = "glibc_config", constraint_values = [":glibc"])
+        config_setting(name = "glibc_2_42_config", constraint_values = [":glibc_2_42"])
+        config_setting(name = "static_config", constraint_values = [":static"])
+        config_setting(name = "no_avx2", constraint_values = [":x86_64", ":avx2_unavailable"])
+        """);
+    ImmutableList<List<String>> orders =
+        ImmutableList.copyOf(Collections2.permutations(Lists.asList(preferred, others)));
+    StringBuilder buildFile = new StringBuilder();
+    for (int i = 0; i < orders.size(); i++) {
+      buildFile.append(
+          """
+          genrule(
+              name = "gen%d",
+              cmd = "",
+              outs = ["gen%d.out"],
+              srcs = select({%s}),
+          )
+          """
+              .formatted(
+                  i,
+                  i,
+                  orders.get(i).stream()
+                      .map(
+                          condition ->
+                              "'//conditions:%s': ['%s.in']".formatted(condition, condition))
+                      .collect(joining(", "))));
+    }
+    scratch.file("a/BUILD", buildFile.toString());
+    for (int i = 0; i < orders.size(); i++) {
+      checkRule(
+          "//a:gen" + i,
+          "srcs",
+          ImmutableList.of("--platforms=//conditions:platform", "--compilation_mode=dbg"),
+          /* expected= */ ImmutableList.of("src a/" + preferred + ".in"),
+          /* notExpected= */ stream(others).map(other -> "src a/" + other + ".in").toList());
+    }
   }
 
   /** Tests that default conditions are only required when no main condition matches. */

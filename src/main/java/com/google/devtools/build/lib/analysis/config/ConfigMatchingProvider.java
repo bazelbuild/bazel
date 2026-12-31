@@ -215,15 +215,6 @@ public abstract class ConfigMatchingProvider implements TransitiveInfoProvider {
     ImmutableSet<Label> constraintValueSettings = constraintValuesSetting();
     ImmutableSet<Label> otherConstraintValueSettings = other.constraintValuesSetting();
 
-    // Historically a direct constraint_value had an empty set of specialization criteria,
-    // so a matching flag condition took precedence. Keep that behavior for direct values
-    // without a refinement chain. Only a direct constraint_value includes its own label.
-    if ((!settings.isEmpty() || !flagSettings.isEmpty())
-        && otherConstraintValueSettings.size() == 1
-        && otherConstraintValueSettings.contains(other.label())) {
-      return true;
-    }
-
     if (!settings.containsAll(otherSettings)
         || !flagSettings.containsAll(otherFlagSettings)
         || !constraintValueSettings.containsAll(otherConstraintValueSettings)) {
@@ -233,6 +224,14 @@ public abstract class ConfigMatchingProvider implements TransitiveInfoProvider {
     return settings.size() > otherSettings.size()
         || flagSettings.size() > otherFlagSettings.size()
         || constraintValueSettings.size() > otherConstraintValueSettings.size();
+  }
+
+  /**
+   * Returns true if this matcher represents a {@code constraint_value} used directly as a {@code
+   * select()} key. Unlike a {@code config_setting}, it lists its own label as a constraint value.
+   */
+  public boolean isDirectConstraintValue() {
+    return constraintValuesSetting().contains(label());
   }
 
   /** Format this provider as its label. */

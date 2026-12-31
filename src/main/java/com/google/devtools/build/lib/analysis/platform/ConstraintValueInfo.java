@@ -81,9 +81,7 @@ public class ConstraintValueInfo extends NativeInfo implements ConstraintValueIn
         ImmutableMultimap.of(),
         ImmutableMap.of(),
         // Use the same specialization criteria as a config_setting with this constraint.
-        constraint.refinedConstraintValue() == null
-            ? ImmutableSet.of(label)
-            : ImmutableSet.<Label>builder().add(label).addAll(constraint.refinementChain()).build(),
+        ImmutableSet.<Label>builder().add(label).addAll(constraint.refinementChain()).build(),
         computeMatchResult(platformValue));
   }
 
