@@ -27,8 +27,10 @@ import com.google.devtools.build.lib.skyframe.serialization.autocodec.Serializat
 import com.google.devtools.build.lib.unsafe.StringUnsafe;
 import com.google.devtools.build.lib.util.FileType;
 import com.google.errorprone.annotations.Immutable;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
+import com.google.protobuf.UnsafeByteOperations;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -247,10 +249,23 @@ public abstract sealed class PathFragment
    * <p>This operation allocates a new string.
    */
   public String getBaseName() {
-    int lastSeparator = normalizedPath.lastIndexOf(SEPARATOR_CHAR);
-    return lastSeparator < getDriveStrLength()
-        ? normalizedPath.substring(getDriveStrLength())
-        : normalizedPath.substring(lastSeparator + 1);
+    return normalizedPath.substring(baseNameStart());
+  }
+
+  /**
+   * Returns the basename in Bazel's internal encoding. If {@code allowView} is true, the result may
+   * retain this path's backing array.
+   */
+  public ByteString getBaseNameBytes(boolean allowView) {
+    byte[] bytes = StringUnsafe.getInternalStringBytes(normalizedPath);
+    int start = baseNameStart();
+    return allowView
+        ? UnsafeByteOperations.unsafeWrap(bytes, start, bytes.length - start)
+        : ByteString.copyFrom(bytes, start, bytes.length - start);
+  }
+
+  private int baseNameStart() {
+    return Math.max(getDriveStrLength(), normalizedPath.lastIndexOf(SEPARATOR_CHAR) + 1);
   }
 
   /**

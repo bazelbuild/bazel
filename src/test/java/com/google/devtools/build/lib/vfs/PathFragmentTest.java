@@ -311,6 +311,16 @@ public final class PathFragmentTest {
   }
 
   @Test
+  public void baseNamePreservesInternalBytes() {
+    for (boolean allowView : new boolean[] {true, false}) {
+      assertThat(create("dir/\u00ff").getBaseNameBytes(allowView).toByteArray())
+          .isEqualTo(new byte[] {(byte) 0xff});
+      assertThat(create("dir").getBaseNameBytes(allowView).toStringUtf8()).isEqualTo("dir");
+      assertThat(create("/").getBaseNameBytes(allowView).isEmpty()).isTrue();
+    }
+  }
+
+  @Test
   public void testGetParentDirectory() {
     PathFragment fooBarWiz = create("foo/bar/wiz");
     PathFragment fooBar = create("foo/bar");
