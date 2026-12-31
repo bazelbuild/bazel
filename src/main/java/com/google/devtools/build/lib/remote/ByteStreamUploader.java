@@ -180,6 +180,10 @@ class ByteStreamUploader {
     private final ProgressiveBackoff progressiveBackoff;
 
     private long lastCommittedOffset = -1;
+    private long highestCommittedOffset = -1;
+    private int attempts = 0;
+    private int committedSizeRewinds = 0;
+    private ExhaustionTrackingBackoff backoff;
 
     AsyncUpload(
         RemoteActionExecutionContext context,
@@ -200,8 +204,16 @@ class ByteStreamUploader {
     ListenableFuture<Void> start() {
       return Futures.catching(
           Futures.transformAsync(
-              Utils.refreshIfUnauthenticatedAsync(
-                  () -> retrier.executeAsync(this, progressiveBackoff), callCredentialsProvider),
+              Futures.catchingAsync(
+                  Utils.refreshIfUnauthenticatedAsync(
+                      () -> {
+                        backoff = new ExhaustionTrackingBackoff();
+                        return retrier.executeAsync(this, backoff);
+                      },
+                      callCredentialsProvider),
+                  StatusRuntimeException.class,
+                  sre -> Futures.immediateFailedFuture(withRetrySummary(sre)),
+                  MoreExecutors.directExecutor()),
               committedSize -> {
                 try {
                   checkCommittedSize(committedSize);
@@ -214,6 +226,54 @@ class ByteStreamUploader {
           AlreadyExists.class,
           ae -> null,
           MoreExecutors.directExecutor());
+    }
+
+    /**
+     * Appends to the status description how many attempts were made, why the upload stopped
+     * retrying and how often the server moved committed_size back, keeping the status code, cause
+     * and trailers.
+     */
+    private StatusRuntimeException withRetrySummary(StatusRuntimeException sre) {
+      StringBuilder summary = new StringBuilder();
+      summary.append(attempts == 1 ? "1 attempt" : attempts + " attempts");
+      if (!retrier.isRetriable(sre)) {
+        summary.append(", not retryable");
+      } else if (!backoff.exhausted) {
+        summary.append(", not retried");
+      } else if (progressiveBackoff.getRetryAttempts() == 0) {
+        summary.append(", retries disabled");
+      } else {
+        summary.append(", retries exhausted");
+      }
+      if (committedSizeRewinds > 0) {
+        summary.append(
+            format(
+                ", server rewound committed_size %d %s",
+                committedSizeRewinds, committedSizeRewinds == 1 ? "time" : "times"));
+      }
+      Status status = sre.getStatus();
+      String suffix = format("(upload failed after %s)", summary);
+      String description = status.getDescription();
+      return status
+          .withDescription(Strings.isNullOrEmpty(description) ? suffix : description + " " + suffix)
+          .asRuntimeException(sre.getTrailers());
+    }
+
+    /** Records whether the retrier stopped because the backoff ran out of retries. */
+    private final class ExhaustionTrackingBackoff implements Retrier.Backoff {
+      private boolean exhausted = false;
+
+      @Override
+      public long nextDelayMillis(Exception e) {
+        long delayMillis = progressiveBackoff.nextDelayMillis(e);
+        exhausted = delayMillis < 0;
+        return delayMillis;
+      }
+
+      @Override
+      public int getRetryAttempts() {
+        return progressiveBackoff.getRetryAttempts();
+      }
     }
 
     /** Check the committed_size the server returned makes sense after a successful full upload. */
@@ -259,18 +319,23 @@ class ByteStreamUploader {
      */
     @Override
     public ListenableFuture<Long> call() {
-      boolean firstAttempt = lastCommittedOffset == -1;
+      boolean firstAttempt = highestCommittedOffset == -1;
+      attempts++;
       return Futures.transformAsync(
           firstAttempt ? Futures.immediateFuture(0L) : query(),
           committedSize -> {
             if (!firstAttempt) {
-              if (committedSize > lastCommittedOffset) {
+              if (committedSize < lastCommittedOffset && queryWriteStatusImplemented.get()) {
+                committedSizeRewinds++;
+              }
+              if (committedSize > highestCommittedOffset) {
                 // We have made progress on this upload in the last request. Reset the backoff so
                 // that this request has a full deck of retries
                 progressiveBackoff.reset();
               }
             }
             lastCommittedOffset = committedSize;
+            highestCommittedOffset = Math.max(highestCommittedOffset, committedSize);
             return upload(committedSize);
           },
           MoreExecutors.directExecutor());
