@@ -147,8 +147,7 @@ public abstract class AbstractContainerizingSandboxedSpawn implements SandboxedS
     }
     if (SandboxStash.gotInstance() && SandboxStash.useInMemoryStashes()) {
       SandboxStash.setLastModified(
-          sandboxPath,
-          SandboxHelpers.takeContentMapTimestamp(sandboxExecRoot.getParentDirectory()));
+          sandboxPath, SandboxHelpers.takeContentMapTimestamp(sandboxPath));
     }
   }
 
