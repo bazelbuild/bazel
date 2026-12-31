@@ -66,6 +66,62 @@ public final class NestedSetTest {
   }
 
   @Test
+  public void elementHashCanFlattenAnotherSet() {
+    class Leaf {
+      Runnable onHash = () -> {};
+
+      @Override
+      public int hashCode() {
+        onHash.run();
+        return System.identityHashCode(this);
+      }
+    }
+    var leaf = new Leaf();
+    var innerLeaf = new Object();
+    var common = new Object();
+    var inner =
+        NestedSetBuilder.stableOrder()
+            .addTransitive(NestedSetBuilder.stableOrder().add(innerLeaf).add(common).build())
+            .add("inner")
+            .build();
+    var outer =
+        NestedSetBuilder.stableOrder()
+            .addTransitive(NestedSetBuilder.stableOrder().add(common).add(leaf).build())
+            .add("outer")
+            .build();
+
+    assertThat(outer.toList()).hasSize(3);
+    outer.clearCachedListRepresentation();
+    var observed = new ArrayList<>();
+    leaf.onHash = () -> observed.addAll(inner.toList());
+
+    var result = outer.toList();
+    leaf.onHash = () -> {};
+    assertThat(result).containsExactly(common, leaf, "outer").inOrder();
+    assertThat(observed).containsExactly(innerLeaf, common, "inner").inOrder();
+  }
+
+  @Test
+  public void expansionAfterLeafHashFailureHasNoLeftoverMembers() {
+    var badLeaf =
+        new Object() {
+          @Override
+          public int hashCode() {
+            throw new IllegalStateException();
+          }
+        };
+
+    // Let the failing expansion borrow a table that has already been cleared.
+    assertThat(NestedSetExpander.expand(new Object[] {"seed"})).containsExactly("seed");
+    assertThrows(
+        IllegalStateException.class,
+        () -> NestedSetExpander.expand(new Object[] {"abandoned", badLeaf}));
+    assertThat(NestedSetExpander.expand(new Object[] {"first", "abandoned"}))
+        .containsExactly("first", "abandoned")
+        .inOrder();
+  }
+
+  @Test
   public void simple() {
     NestedSet<String> set = nestedSetBuilder("a").build();
 

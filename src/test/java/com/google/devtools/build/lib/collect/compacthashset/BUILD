@@ -25,3 +25,13 @@ java_test(
         "//third_party/java/junit",
     ],
 )
+
+java_test(
+    name = "CompactHashSetTest",
+    srcs = ["CompactHashSetTest.java"],
+    deps = [
+        "//src/main/java/com/google/devtools/build/lib/collect/compacthashset",
+        "//third_party/java/junit",
+        "//third_party/java/truth",
+    ],
+)

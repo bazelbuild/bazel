@@ -946,8 +946,7 @@ public abstract sealed class NestedSet<E> {
      * <p>Most {@code Nested} instances are never flattened, so a shared map is cheaper than a
      * per-instance field: without the field, a {@code Nested} takes 24 instead of 32 bytes with
      * compact object headers. Instances sharing a children array also share the flattened list.
-     * This is safe because {@link #expand} does not depend on the order; {@link Order#LINK_ORDER}
-     * is applied by the caller.
+     * The cached list is in storage order. The caller reverses it for {@link Order#LINK_ORDER}.
      *
      * <p>Keys are weak (and compared by identity), so the map does not retain the children. Values
      * are weak rather than soft because {@link
@@ -988,36 +987,11 @@ public abstract sealed class NestedSet<E> {
       synchronized (children) {
         result = (ImmutableList<E>) flattenedLists.get(children);
         if (result == null) {
-          result = expand(children);
+          result = NestedSetExpander.expand(children);
           flattenedLists.put(children, result);
         }
       }
       return result;
-    }
-
-    private static <E> ImmutableList<E> expand(Object[] children) {
-      CompactHashSet<E> members = CompactHashSet.createWithExpectedSize(128);
-      VisitedArraySet arrays = new VisitedArraySet();
-      arrays.add(children);
-      walk(arrays, members, children);
-      return ImmutableList.copyOf(members);
-    }
-
-    /**
-     * Performs a depth-first traversal of {@code children}, tracking visited arrays in {@code
-     * arrays} and visited leaves in {@code members}.
-     */
-    private static <E> void walk(
-        VisitedArraySet arrays, CompactHashSet<E> members, Object[] children) {
-      for (Object child : children) {
-        if (child instanceof Object[] array) {
-          if (arrays.add(array)) {
-            walk(arrays, members, array);
-          }
-        } else {
-          members.add((E) child);
-        }
-      }
     }
   }
 }

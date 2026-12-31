@@ -532,6 +532,11 @@ public class CompactHashSet<E> extends AbstractSet<E> {
     }
   }
 
+  /** Estimates the backing array payload in bytes, assuming eight-byte references. */
+  public long estimatedTableBytes() {
+    return (long) table.length * Integer.BYTES + (long) entries.length * (Long.BYTES + 8);
+  }
+
   @Override
   public void clear() {
     if (size == 0) {
@@ -539,7 +544,14 @@ public class CompactHashSet<E> extends AbstractSet<E> {
     }
     modCount++;
     Arrays.fill(elements, 0, size, null);
-    Arrays.fill(table, UNSET);
+    if (size < table.length / 8) {
+      // After clearing a large set, sparse reuses need only reset occupied buckets.
+      for (int i = 0; i < size; i++) {
+        table[getHash(entries[i]) & hashTableMask()] = UNSET;
+      }
+    } else {
+      Arrays.fill(table, UNSET);
+    }
     Arrays.fill(entries, 0, size, UNSET);
     this.size = 0;
   }
