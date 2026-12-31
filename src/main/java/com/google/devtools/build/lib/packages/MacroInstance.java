@@ -19,6 +19,7 @@ import static java.util.Objects.requireNonNull;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.devtools.build.lib.cmdline.Label;
 import com.google.devtools.build.lib.cmdline.PackageIdentifier;
 import com.google.devtools.build.lib.packages.BuildType.SelectorList;
@@ -72,6 +73,8 @@ public final class MacroInstance extends RuleOrMacroInstance {
   private final MacroClass macroClass;
 
   private final int sameNameDepth;
+
+  @Nullable private transient volatile ImmutableSet<Label> explicitAttributeLabels;
 
   /**
    * Instantiates the given macro class.
@@ -292,6 +295,22 @@ public final class MacroInstance extends RuleOrMacroInstance {
    */
   public PackageIdentifier getDefinitionPackage() {
     return macroClass.getDefiningBzlLabel().getPackageIdentifier();
+  }
+
+  /** Whether the caller delegated visibility for this label through an explicit attribute. */
+  public boolean hasExplicitAttributeLabel(Label label) {
+    ImmutableSet<Label> labels = explicitAttributeLabels;
+    if (labels == null) {
+      // Visibility is checked once per prerequisite. Rewalking every macro argument for each
+      // check makes validation quadratic for macros with large dependency lists.
+      ImmutableSet.Builder<Label> builder = ImmutableSet.builder();
+      visitExplicitAttributeLabels(builder::add);
+      labels = builder.build();
+      if (isFrozen()) {
+        explicitAttributeLabels = labels;
+      }
+    }
+    return labels.contains(label);
   }
 
   /**
