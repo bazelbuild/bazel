@@ -381,6 +381,28 @@ public class LocalDiffAwarenessIntegrationTest extends SkyframeIntegrationTestBa
   }
 
   @Test
+  public void workspaceScanWithExternalChecksOff_preservesExternalFilesForNextCheck()
+      throws Exception {
+    addOptions("--nowatchfs", "--noexperimental_check_output_files");
+    if ("bazel".equals(getRuntime().getProductName())) {
+      addOptions("--noexperimental_check_external_repository_files");
+    }
+    write("pkg/BUILD", "genrule(name='copy', srcs=['link'], outs=['out'], cmd='cat $< > $@')");
+    String external = System.getenv("TEST_TMPDIR") + "/outside";
+    write(external, "one");
+    createSymlink(external, "pkg/link");
+    buildTarget("//pkg:copy");
+    addOptions("--noexperimental_check_external_other_files");
+    buildTarget("//pkg:copy");
+
+    write(external, "two");
+    addOptions("--experimental_check_external_other_files");
+    buildTarget("//pkg:copy");
+
+    assertContents("two", "//pkg:copy");
+  }
+
+  @Test
   public void externalSymlink_doesNotTriggerFullGraphTraversal() throws Exception {
     addOptions("--symlink_prefix=/");
     if ("bazel".equals(this.getRuntime().getProductName())) {

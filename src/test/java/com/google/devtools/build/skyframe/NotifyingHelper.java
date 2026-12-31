@@ -172,6 +172,7 @@ public class NotifyingHelper {
     REMOVE_REVERSE_DEP,
     GET_BATCH,
     GET_VALUES,
+    PARALLEL_FOR_EACH,
     GET_TEMPORARY_DIRECT_DEPS,
     SIGNAL,
     SET_VALUE,

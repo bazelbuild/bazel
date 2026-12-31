@@ -101,6 +101,11 @@ class NotifyingInMemoryGraph extends NotifyingHelper.NotifyingProcessableGraph
 
   @Override
   public void parallelForEach(Consumer<InMemoryNodeEntry> consumer) {
+    notifyingHelper.graphListener.accept(
+        /* key= */ () -> SkyFunctionName.FOR_TESTING,
+        NotifyingHelper.EventType.PARALLEL_FOR_EACH,
+        Order.BEFORE,
+        /* context= */ null);
     ((InMemoryGraph) delegate).parallelForEach(consumer);
   }
 

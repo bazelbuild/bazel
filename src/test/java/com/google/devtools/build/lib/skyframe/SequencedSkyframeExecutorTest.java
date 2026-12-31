@@ -408,6 +408,65 @@ public final class SequencedSkyframeExecutorTest extends BuildViewTestCase {
   }
 
   @Test
+  public void sync_outputBaseListingChanged_detectedWithoutGraphTraversal() throws Exception {
+    checkOutputBaseListingChange(/* overflow= */ false);
+  }
+
+  @Test
+  public void sync_outputBaseListingChanged_afterPathLimit_detectedByGraphTraversal()
+      throws Exception {
+    checkOutputBaseListingChange(/* overflow= */ true);
+  }
+
+  private void checkOutputBaseListingChange(boolean overflow) throws Exception {
+    initializeSkyframeExecutor(
+        /* doPackageLoadingChecks= */ true, ImmutableList.of(nothingChangedDiffAwarenessFactory()));
+    Path outputBase = directories.getOutputBase();
+    outputBase.createDirectoryAndParents();
+    RootedPath dir =
+        RootedPath.toRootedPath(Root.absoluteRoot(outputBase.getFileSystem()), outputBase);
+    var listing = DirectoryListingStateValue.key(dir);
+    skyframeExecutor
+        .injectable()
+        .inject(
+            listing,
+            Delta.justNew(
+                DirectoryListingStateValue.create(outputBase.readdir(Symlinks.NOFOLLOW))));
+    skyframeExecutor.externalFilesHelper.getAndNoteFileType(dir);
+    skyframeExecutor.handleDiffsForTesting(NullEventHandler.INSTANCE);
+    var traversed = new AtomicBoolean();
+    skyframeExecutor
+        .getEvaluator()
+        .injectGraphTransformerForTesting(
+            NotifyingHelper.makeNotifyingTransformer(
+                (key, type, order, context) -> {
+                  if (type == EventType.PARALLEL_FOR_EACH) {
+                    traversed.set(true);
+                  }
+                }));
+
+    if (overflow) {
+      Root root = Root.fromPath(outputBase);
+      for (int i = 0; i < ExternalFilesHelper.ExternalFilesKnowledge.MAX_TRACKED_PATHS; i++) {
+        skyframeExecutor.externalFilesHelper.getAndNoteFileType(
+            RootedPath.toRootedPath(root, outputBase.getChild("extra" + i)));
+      }
+    }
+    outputBase.getChild("new_directory").createDirectory();
+    skyframeExecutor.handleDiffsWithMissingDiffInformation(
+        NullEventHandler.INSTANCE,
+        /* tsgm= */ null,
+        /* pathEntriesWithoutDiffInformation= */ ImmutableSet.of(),
+        /* checkOutputFiles= */ true,
+        /* checkExternalRepositoryFiles= */ false,
+        /* checkExternalOtherFiles= */ false,
+        /* fsvcThreads= */ 1);
+
+    assertThat(getRecordedDiff().changedKeysWithoutNewValues()).contains(listing);
+    assertThat(traversed.get()).isEqualTo(overflow);
+  }
+
+  @Test
   public void sync_onlyExternalListingChanged_reportsAffectedListing() throws Exception {
     Root externalRoot = Root.fromPath(scratch.dir("/external"));
     RootedPath dir = RootedPath.toRootedPath(externalRoot, scratch.dir("/external/foo"));
