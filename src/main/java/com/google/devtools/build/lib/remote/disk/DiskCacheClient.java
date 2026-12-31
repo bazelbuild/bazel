@@ -310,7 +310,9 @@ public class DiskCacheClient {
     return allPresent;
   }
 
-  public ListenableFuture<ActionResult> downloadActionResult(ActionKey actionKey) {
+  public ListenableFuture<ActionResult> downloadActionResult(
+      ActionKey actionKey, boolean canRewind) {
+    boolean requireAllBlobs = checkActionResultIntegrity || !canRewind;
     return Futures.transformAsync(
         // Update the mtime on the action result itself before any of the blobs it references.
         // This ensures that the blobs are always newer than the action result, so that trimming the
@@ -322,10 +324,9 @@ public class DiskCacheClient {
           }
 
           boolean allBlobsPresent =
-              refreshActionResult(
-                  actionResult, /* stopAtFirstMissing= */ checkActionResultIntegrity);
+              refreshActionResult(actionResult, /* stopAtFirstMissing= */ requireAllBlobs);
 
-          if (checkActionResultIntegrity && !allBlobsPresent) {
+          if (requireAllBlobs && !allBlobsPresent) {
             // If at least one of the referenced blobs is missing, consider the action result to be
             // stale.
             return immediateFuture(null);

@@ -333,7 +333,7 @@ public class DiskCacheClientTest {
 
     Path path = populateAc(actionKey, actionResult);
 
-    var result = getFromFuture(client.downloadActionResult(actionKey));
+    var result = getFromFuture(client.downloadActionResult(actionKey, /* canRewind= */ true));
 
     assertThat(result).isEqualTo(actionResult);
     assertThat(path.getLastModifiedTimeNanos()).isNotEqualTo(0);
@@ -343,7 +343,7 @@ public class DiskCacheClientTest {
   public void downloadActionResult_whenMissing_returnsNull() throws Exception {
     ActionKey actionKey = new ActionKey(getDigest("key"));
 
-    var result = getFromFuture(client.downloadActionResult(actionKey));
+    var result = getFromFuture(client.downloadActionResult(actionKey, /* canRewind= */ true));
 
     assertThat(result).isNull();
   }
@@ -369,7 +369,8 @@ public class DiskCacheClientTest {
       raceFs.deleteOnNextMtimeUpdate(treeCasPath);
 
       // The action result must be reported as stale rather than failing the lookup outright.
-      assertThat(getFromFuture(raceClient.downloadActionResult(actionKey))).isNull();
+      assertThat(getFromFuture(raceClient.downloadActionResult(actionKey, /* canRewind= */ true)))
+          .isNull();
     } finally {
       raceClient.close();
     }
@@ -400,7 +401,7 @@ public class DiskCacheClientTest {
     Path treeCasPath = populateCas(treeDigest, tree);
     Path treeFileCasPath = populateCas(treeFileDigest, "tree file contents");
 
-    var result = getFromFuture(client.downloadActionResult(actionKey));
+    var result = getFromFuture(client.downloadActionResult(actionKey, /* canRewind= */ true));
 
     assertThat(result).isEqualTo(actionResult);
     assertThat(acPath.getLastModifiedTimeNanos()).isNotEqualTo(0);
@@ -422,7 +423,7 @@ public class DiskCacheClientTest {
 
     populateAc(actionKey, actionResult);
 
-    var result = getFromFuture(client.downloadActionResult(actionKey));
+    var result = getFromFuture(client.downloadActionResult(actionKey, /* canRewind= */ true));
 
     assertThat(result).isNull();
   }
@@ -441,7 +442,7 @@ public class DiskCacheClientTest {
     populateAc(actionKey, actionResult);
     populateCas(fileDigest, "contents");
 
-    var result = getFromFuture(client.downloadActionResult(actionKey));
+    var result = getFromFuture(client.downloadActionResult(actionKey, /* canRewind= */ true));
 
     assertThat(result).isNull();
   }
@@ -460,7 +461,7 @@ public class DiskCacheClientTest {
     populateAc(actionKey, actionResult);
     populateCas(treeDigest, tree);
 
-    var result = getFromFuture(client.downloadActionResult(actionKey));
+    var result = getFromFuture(client.downloadActionResult(actionKey, /* canRewind= */ true));
 
     assertThat(result).isNull();
   }
@@ -491,7 +492,9 @@ public class DiskCacheClientTest {
     Path treeCasPath = populateCas(treeDigest, tree);
     Path treeFileCasPath = populateCas(treeFileDigest, "tree file contents");
 
-    var result = getFromFuture(clientWithoutIntegrityCheck.downloadActionResult(actionKey));
+    var result =
+        getFromFuture(
+            clientWithoutIntegrityCheck.downloadActionResult(actionKey, /* canRewind= */ true));
 
     assertThat(result).isEqualTo(actionResult);
     assertThat(getCasPath(missingFileDigest).exists()).isFalse();
@@ -522,7 +525,9 @@ public class DiskCacheClientTest {
     populateAc(actionKey, actionResult);
     Path stdoutCasPath = populateCas(stdoutDigest, "stdout contents");
 
-    var result = getFromFuture(clientWithoutIntegrityCheck.downloadActionResult(actionKey));
+    var result =
+        getFromFuture(
+            clientWithoutIntegrityCheck.downloadActionResult(actionKey, /* canRewind= */ true));
 
     assertThat(result).isEqualTo(actionResult);
     assertThat(stdoutCasPath.getLastModifiedTimeNanos()).isNotEqualTo(0);
@@ -535,7 +540,9 @@ public class DiskCacheClientTest {
         new DiskCacheClient(root, DIGEST_UTIL, /* checkActionResultIntegrity= */ false);
     ActionKey actionKey = new ActionKey(getDigest("key"));
 
-    var result = getFromFuture(clientWithoutIntegrityCheck.downloadActionResult(actionKey));
+    var result =
+        getFromFuture(
+            clientWithoutIntegrityCheck.downloadActionResult(actionKey, /* canRewind= */ true));
 
     assertThat(result).isNull();
   }

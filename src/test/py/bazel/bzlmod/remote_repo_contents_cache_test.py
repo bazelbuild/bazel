@@ -919,6 +919,62 @@ class RemoteRepoContentsCacheTest(
     self.assertIn('JUST FETCHED', '\n'.join(stderr))
     self.assertTrue(os.path.exists(os.path.join(repo_dir, 'BUILD')))
 
+  def testTemplateAfterRemoteCacheChange(self):
+    self._assertTemplateAfterRemoteCacheChange(restart_server=False)
+
+  def testTemplateAfterRemoteCacheChangeWithDiskCache(self):
+    disk_cache = tempfile.mkdtemp(dir=os.environ['TEST_TMPDIR'])
+    self.ScratchFile(
+        '.bazelrc', self.BazelrcLines() + ['common --disk_cache=' + disk_cache]
+    )
+    self._assertTemplateAfterRemoteCacheChange(restart_server=True)
+
+  def _assertTemplateAfterRemoteCacheChange(self, restart_server):
+    self.ScratchFile('BUILD.bazel')
+    self.ScratchFile(
+        'MODULE.bazel',
+        [
+            'source = use_repo_rule("//:repo.bzl", "source")',
+            'source(name = "source")',
+            'copy = use_repo_rule("//:repo.bzl", "copy")',
+            'copy(name = "copy", template = "@source//:BUILD.toolchains")',
+        ],
+    )
+    self.ScratchFile(
+        'repo.bzl',
+        [
+            'def _source(rctx):',
+            '  rctx.file("BUILD", "exports_files([\'BUILD.toolchains\'])")',
+            '  rctx.file("BUILD.toolchains", "filegroup(name=\'toolchains\')")',
+            '  print("FETCHED SOURCE")',
+            '  return rctx.repo_metadata(reproducible=True)',
+            'source = repository_rule(_source)',
+            'def _copy(rctx):',
+            '  rctx.template("BUILD", rctx.attr.template)',
+            'copy = repository_rule(_copy, attrs = {"template": attr.label()})',
+        ],
+    )
+    template = os.path.join(self.RepoDir('source'), 'BUILD.toolchains')
+    fetch = ['fetch', '--repo=@source']
+    self.RunBazel(fetch)
+    self.RunBazel(['clean', '--expunge'])
+    _, _, stderr = self.RunBazel(fetch)
+    self.assertNotIn('FETCHED SOURCE', '\n'.join(stderr))
+    self.assertFalse(os.path.exists(template))
+
+    # Restarting discards the overlay while retaining any disk-cached repo
+    # metadata. Either way the new worker has never seen BUILD.toolchains.
+    if restart_server:
+      self.RunBazel(['shutdown'])
+    self.StopRemoteWorker()
+    port = self.StartRemoteWorker()
+    _, _, stderr = self.RunBazel([
+        'build',
+        f'--remote_cache=grpc://127.0.0.1:{port}',
+        '@copy//:toolchains',
+    ])
+    self.assertIn('FETCHED SOURCE', '\n'.join(stderr))
+
   def testActionInput_withoutRemoteCache(self):
     # Like testAccessFromOtherRepo_withoutRemoteCache, but the in-memory repo is
     # accessed as a source file consumed by an action (which goes through the
