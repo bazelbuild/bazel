@@ -27,6 +27,10 @@ import javax.annotation.Nullable;
 // TODO(bazel-team): Ideally we could refer to Runfiles objects directly here, but current package
 // structure makes this difficult. Consider moving things around to make this possible.
 public interface RunfilesTree {
+  /** The manifest prerequisite of this tree, or null if the generating action omits it. */
+  @Nullable
+  Artifact getRunfilesManifest();
+
   /** Returns the exec path of the root directory of the runfiles tree. */
   PathFragment getExecPath();
 

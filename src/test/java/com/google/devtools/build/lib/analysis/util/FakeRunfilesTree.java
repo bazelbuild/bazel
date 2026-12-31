@@ -84,6 +84,12 @@ public final class FakeRunfilesTree implements RunfilesTree {
   }
 
   @Override
+  @Nullable
+  public Artifact getRunfilesManifest() {
+    return null;
+  }
+
+  @Override
   public boolean isBuildRunfileLinks() {
     return buildRunfileLinks;
   }

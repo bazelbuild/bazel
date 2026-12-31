@@ -169,19 +169,19 @@ public interface SpawnRunner {
     Digest getDigest();
 
     /**
-     * Prefetches the Spawns input files to the local machine. There are cases where Bazel runs on a
-     * network file system, and prefetching the files in parallel is a significant performance win.
-     * This should only be called by local strategies when local execution is imminent.
+     * Prefetches the given files to local disk. If {@code inputs} is null, prefetches the usual
+     * expanded spawn inputs according to the spawn's execution requirements.
      */
-    ListenableFuture<Void> prefetchInputs();
+    ListenableFuture<Void> prefetchInputs(@Nullable Iterable<? extends ActionInput> inputs);
 
-    /**
-     * Prefetches the Spawns input files to the local machine and wait to finish.
-     *
-     * @see #prefetchInputs()
-     */
+    /** Waits for the normal input prefetch before local execution. */
     default void prefetchInputsAndWait() throws IOException, ExecException, InterruptedException {
-      ListenableFuture<Void> future = prefetchInputs();
+      prefetchInputsAndWait(/* inputs= */ null);
+    }
+
+    default void prefetchInputsAndWait(@Nullable Iterable<? extends ActionInput> inputs)
+        throws IOException, ExecException, InterruptedException {
+      ListenableFuture<Void> future = prefetchInputs(inputs);
       try (SilentCloseable s =
           Profiler.instance().profile(ProfilerTask.REMOTE_DOWNLOAD, "stage remote inputs")) {
         future.get();
@@ -328,14 +328,18 @@ public interface SpawnRunner {
     }
 
     @Override
-    public final ListenableFuture<Void> prefetchInputs() {
-      if (Spawns.shouldPrefetchInputsForLocalExecution(spawn)) {
+    public final ListenableFuture<Void> prefetchInputs(
+        @Nullable Iterable<? extends ActionInput> inputs) {
+      if (inputs != null || Spawns.shouldPrefetchInputsForLocalExecution(spawn)) {
         return actionExecutionContext
             .getActionInputPrefetcher()
             .prefetchFiles(
                 spawn.getResourceOwner(),
-                spawn,
-                () -> getInputMapping(/* willAccessRepeatedly= */ true).values(),
+                inputs == null ? spawn : null,
+                () ->
+                    inputs == null
+                        ? getInputMapping(/* willAccessRepeatedly= */ true).values()
+                        : inputs,
                 getInputMetadataProvider(),
                 Priority.MEDIUM,
                 Reason.INPUTS);

@@ -170,14 +170,36 @@ public final class SymlinkTreeHelper {
    */
   public void createMinimalRunfilesDirectory() throws ExecException {
     clearRunfilesDirectory();
-    linkManifest();
     createWorkspaceSubdirectory();
+    linkManifest();
+  }
+
+  /** Replaces any symlink or file at {@code at}. Returns true for an existing directory. */
+  private static boolean ensureWritableDirectory(Path at) throws IOException {
+    FileStatus stat = at.statIfFound(Symlinks.NOFOLLOW);
+    if (stat == null || !stat.isDirectory()) {
+      if (stat != null) {
+        at.deleteTree();
+      }
+      at.createDirectoryAndParents();
+      return false;
+    }
+    // If the directory already exists, ensure it has appropriate permissions.
+    int perms = stat.getPermissions();
+    if (perms == -1) {
+      at.chmod(0755);
+    } else if ((perms & 0700) != 0700) {
+      at.chmod(perms | 0700);
+    }
+    return true;
   }
 
   /** Deletes the contents of the runfiles directory. */
   private void clearRunfilesDirectory() throws ExecException {
     try (SilentCloseable c = Profiler.instance().profile("Clear symlink tree")) {
-      symlinkTreeRoot.deleteTreesBelow();
+      if (ensureWritableDirectory(symlinkTreeRoot)) {
+        symlinkTreeRoot.deleteTreesBelow();
+      }
     } catch (IOException e) {
       throw new EnvironmentalExecException(e, Code.SYMLINK_TREE_DELETION_IO_EXCEPTION);
     }
@@ -256,21 +278,9 @@ public final class SymlinkTreeHelper {
     void syncTreeRecursively(
         Path at, TargetPathFunction<T> targetPathFn, boolean fileSymlinksAreCopies)
         throws IOException {
-      FileStatus stat = at.statIfFound(Symlinks.NOFOLLOW);
-      if (stat == null || !stat.isDirectory()) {
-        if (stat != null) {
-          at.deleteTree();
-        }
-        at.createDirectoryAndParents();
+      if (!ensureWritableDirectory(at)) {
         createMissingEntries(at, targetPathFn);
         return;
-      }
-      // If the directory already exists, ensure it has appropriate permissions.
-      int perms = stat.getPermissions();
-      if (perms == -1) {
-        at.chmod(0755);
-      } else if ((perms & 0700) != 0700) {
-        at.chmod(perms | 0700);
       }
       for (Dirent dirent : at.readdir(Symlinks.NOFOLLOW)) {
         String basename = dirent.getName();

@@ -1850,6 +1850,39 @@ EOF
     //a:consumer >& $TEST_log || fail "Failed to build without remote cache"
 }
 
+function test_stage_remote_manifests_in_execroot() {
+  if is_windows; then
+    return
+  fi
+  add_rules_shell MODULE.bazel
+  cat > BUILD <<'EOF'
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+sh_test(name = "check", srcs = ["check.sh"], data = ["old.txt"], args = ["old.txt"])
+EOF
+  touch old.txt new.txt
+  cat > check.sh <<'EOF'
+#!/bin/sh
+set -eu
+test -s "$TEST_SRCDIR/_repo_mapping"
+test -f "$TEST_SRCDIR/_main/$1"
+EOF
+  chmod +x check.sh
+  local flags=(
+    "--remote_executor=grpc://localhost:${worker_port}"
+    --strategy=TestRunner=local
+    --nobuild_runfile_links
+    --file_write_strategy=remote
+    --experimental_remotable_source_manifests
+    --remote_download_minimal
+  )
+  bazel test "${flags[@]}" //:check >& "$TEST_log" || fail "Runfiles missing on first test"
+
+  # Reuse the old execroot tree in an unsandboxed spawn that needs a different runfile.
+  sed -i.bak s/old.txt/new.txt/g BUILD
+  bazel test "${flags[@]}" //:check >& "$TEST_log" \
+    || fail "Local test did not see the new runfile"
+}
+
 function test_download_top_level_remote_execution_after_local_fetches_inputs() {
   if is_darwin; then
     # TODO(b/37355380): This test is disabled due to RemoteWorker not supporting

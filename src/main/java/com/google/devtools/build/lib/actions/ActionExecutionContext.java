@@ -79,6 +79,12 @@ public class ActionExecutionContext implements Closeable, ActionContext.ActionCo
     }
 
     @Override
+    @Nullable
+    public Artifact getRunfilesManifest() {
+      return wrapped.getRunfilesManifest();
+    }
+
+    @Override
     public RunfileSymlinksMode getSymlinksMode() {
       return wrapped.getSymlinksMode();
     }
