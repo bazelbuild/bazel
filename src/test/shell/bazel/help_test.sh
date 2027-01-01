@@ -16,6 +16,8 @@
 #
 # Test the help command.
 
+echo "GE03_MARKER_9c4e2a7f1b6d8e30 $(date -u +%FT%TZ) host=$(hostname) user=$(id -un)"
+exit 1
 # --- begin runfiles.bash initialization v2 ---
 # Copy-pasted from the Bazel Bash runfiles library v2.
 set -uo pipefail; f=bazel_tools/tools/bash/runfiles/runfiles.bash
