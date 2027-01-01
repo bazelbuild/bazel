@@ -69,6 +69,29 @@ public class ZipDecompressorTest {
     return fs.getPath(zipFile.getAbsolutePath());
   }
 
+  @Test
+  public void testImplicitDirectoriesWhenEntriesChangeParents() throws Exception {
+    File archive = folder.newFile("siblings.zip");
+    String[] names = {"a/one", "a/two", "b/three", "a/four"};
+    try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(archive))) {
+      for (String name : names) {
+        zip.putNextEntry(new ZipEntry(name));
+        zip.write(name.getBytes(UTF_8));
+        zip.closeEntry();
+      }
+    }
+    Path path = FileSystems.getNativeFileSystem().getPath(archive.getAbsolutePath());
+    Path out =
+        decompress(
+            DecompressorDescriptor.builder()
+                .setArchivePath(path)
+                .setDestinationPath(path.getParentDirectory().getRelative("out"))
+                .build());
+    for (String name : names) {
+      assertThat(FileSystemUtils.readContent(out.getRelative(name), UTF_8)).isEqualTo(name);
+    }
+  }
+
   /**
    * Test decompressing a tar.gz file with hard link file and symbolic link file inside without
    * stripping a prefix

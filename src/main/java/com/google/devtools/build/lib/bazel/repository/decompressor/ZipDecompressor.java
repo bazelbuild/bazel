@@ -91,6 +91,7 @@ public class ZipDecompressor implements Decompressor {
     var archiveFile = descriptor.archivePath().getPathFile();
     try (ZipReader reader = openZipReader(archiveFile)) {
       Collection<ZipFileEntry> entries = reader.entries();
+      Path lastDirectory = null;
       for (ZipFileEntry entry : entries) {
         String entryName = entry.getName();
         entryName = renameFiles.getOrDefault(entryName, entryName);
@@ -101,14 +102,16 @@ public class ZipDecompressor implements Decompressor {
         if (entryPath.skip()) {
           continue;
         }
-        extractZipEntry(
-            reader,
-            entry,
-            destinationDirectory,
-            entryPath.getPathFragment(),
-            prefix,
-            stripComponents,
-            symlinks);
+        lastDirectory =
+            extractZipEntry(
+                reader,
+                entry,
+                destinationDirectory,
+                entryPath.getPathFragment(),
+                prefix,
+                stripComponents,
+                symlinks,
+                lastDirectory);
       }
 
       if (!prefix.isEmpty() && !foundPrefix) {
@@ -147,14 +150,15 @@ public class ZipDecompressor implements Decompressor {
     }
   }
 
-  private static void extractZipEntry(
+  private static Path extractZipEntry(
       ZipReader reader,
       ZipFileEntry entry,
       Path destinationDirectory,
       PathFragment strippedRelativePath,
       String prefix,
       int stripComponents,
-      Map<Path, PathFragment> symlinks)
+      Map<Path, PathFragment> symlinks,
+      @Nullable Path lastDirectory)
       throws IOException, InterruptedException {
     if (strippedRelativePath.isAbsolute()) {
       throw new IOException(
@@ -169,12 +173,17 @@ public class ZipDecompressor implements Decompressor {
               strippedRelativePath));
     }
     int permissions = getPermissions(entry.getExternalAttributes(), entry.getName());
-    outputPath.getParentDirectory().createDirectoryAndParents();
     boolean isDirectory = (permissions & S_IFDIR) == S_IFDIR;
     boolean isSymlink = (permissions & S_IFLNK) == S_IFLNK;
+    // As in TAR extraction, symlinks are installed only after all entries have been read.
+    Path directory = isDirectory ? outputPath : outputPath.getParentDirectory();
+    if (!directory.equals(lastDirectory)) {
+      directory.createDirectoryAndParents();
+    }
     if (isDirectory) {
-      outputPath.createDirectoryAndParents();
-    } else if (isSymlink) {
+      return directory;
+    }
+    if (isSymlink) {
       Preconditions.checkState(entry.getSize() < MAX_PATH_LENGTH);
       byte[] buffer = new byte[(int) entry.getSize()];
       // For symlinks, the "compressed data" is actually the target name.
@@ -182,7 +191,7 @@ public class ZipDecompressor implements Decompressor {
       Preconditions.checkState(read == buffer.length);
 
       PathFragment target = StripPrefixedPath.createPathFragment(buffer);
-      Path targetPath = outputPath.getParentDirectory().getRelative(target);
+      Path targetPath = directory.getRelative(target);
       if (!target.isAbsolute() && !targetPath.startsWith(destinationDirectory)) {
         throw new IOException(
             "Zip entries cannot refer to files outside of their directory: "
@@ -214,6 +223,7 @@ public class ZipDecompressor implements Decompressor {
       outputPath.chmod(permissions | 0400);
       outputPath.setLastModifiedTimeNanos(entry.getTime() * 1_000_000);
     }
+    return directory;
   }
 
   @VisibleForTesting
