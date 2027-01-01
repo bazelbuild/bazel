@@ -383,23 +383,7 @@ public class ToolchainResolutionFunctionTest extends ToolchainTestCase {
             parents = [":mac_base"],
         )
         """);
-    scratch.file(
-        "extra/BUILD",
-        """
-        load("//toolchain:toolchain_def.bzl", "test_toolchain")
-
-        toolchain(
-            name = "extra_toolchain",
-            toolchain = ":extra_toolchain_impl",
-            toolchain_type = "//toolchain:test_toolchain",
-            use_target_platform_constraints = True,
-        )
-
-        test_toolchain(
-            name = "extra_toolchain_impl",
-            data = "baz",
-        )
-        """);
+    writeToolchainWithTargetPlatformConstraints();
     rewriteModuleDotBazel(
         """
         register_toolchains("//extra:extra_toolchain")
@@ -424,6 +408,152 @@ public class ToolchainResolutionFunctionTest extends ToolchainTestCase {
     // //platforms:mac_child is registered first, but is not compatible with the target platform.
     assertThat(unloadedToolchainContext).hasExecutionPlatform("//platforms:linux_child");
     assertThat(unloadedToolchainContext).hasTargetPlatform("//platforms:linux_child");
+  }
+
+  @Test
+  public void resolve_useTargetPlatformConstraints_targetPlatformOmitsDefault() throws Exception {
+    writeToolchainWithTargetPlatformConstraints();
+    writePlatformsWithDefaultValue();
+    // //platforms:linux sets the non-default value.
+    rewriteModuleDotBazel(
+        """
+        register_toolchains("//extra:extra_toolchain")
+        register_execution_platforms("//platforms:linux", "//platforms:explicit_default")
+        """);
+
+    useConfiguration("--platforms=//platforms:omitted_default");
+    ToolchainContextKey key = toolchainContextKey("//toolchain:test_toolchain");
+
+    EvaluationResult<UnloadedToolchainContext> result = invokeToolchainResolution(key);
+
+    assertThatEvaluationResult(result).hasNoError();
+    assertThat(result.get(key)).hasExecutionPlatform("//platforms:explicit_default");
+  }
+
+  @Test
+  public void resolve_useTargetPlatformConstraints_executionPlatformOmitsDefault()
+      throws Exception {
+    writeToolchainWithTargetPlatformConstraints();
+    writePlatformsWithDefaultValue();
+    // //platforms:linux sets the non-default value.
+    rewriteModuleDotBazel(
+        """
+        register_toolchains("//extra:extra_toolchain")
+        register_execution_platforms("//platforms:linux", "//platforms:omitted_default")
+        """);
+
+    useConfiguration("--platforms=//platforms:explicit_default");
+    ToolchainContextKey key = toolchainContextKey("//toolchain:test_toolchain");
+
+    EvaluationResult<UnloadedToolchainContext> result = invokeToolchainResolution(key);
+
+    assertThatEvaluationResult(result).hasNoError();
+    assertThat(result.get(key)).hasExecutionPlatform("//platforms:omitted_default");
+  }
+
+  @Test
+  public void resolve_useTargetPlatformConstraints_targetPlatformOmitsDefault_noMatch()
+      throws Exception {
+    writeToolchainWithTargetPlatformConstraints();
+    writePlatformsWithDefaultValue();
+    rewriteModuleDotBazel(
+        """
+        register_toolchains("//extra:extra_toolchain")
+        """);
+
+    useConfiguration(
+        "--platforms=//platforms:omitted_default", "--host_platform=//platforms:linux");
+    ToolchainContextKey key = toolchainContextKey("//toolchain:test_toolchain");
+
+    EvaluationResult<UnloadedToolchainContext> result = invokeToolchainResolution(key);
+
+    assertThatEvaluationResult(result)
+        .hasErrorEntryForKeyThat(key)
+        .hasExceptionThat()
+        .hasMessageThat()
+        .contains(
+"""
+    Closest candidate: //extra:extra_toolchain
+    Execution constraints mismatch for platform //platforms:linux:
+      - //constraints:setting_with_default: requires //constraints:default_value (platform has //constraints:non_default_value)
+""");
+  }
+
+  @Test
+  public void resolve_useTargetPlatformConstraints_targetPlatformOmitsSettingWithoutDefault()
+      throws Exception {
+    writeToolchainWithTargetPlatformConstraints();
+    scratch.appendFile(
+        "constraints/BUILD",
+        """
+        constraint_setting(name = "setting_without_default")
+
+        constraint_value(
+            name = "some_value",
+            constraint_setting = ":setting_without_default",
+        )
+        """);
+    scratch.appendFile(
+        "platforms/BUILD",
+        """
+        platform(
+            name = "linux_with_some_value",
+            constraint_values = ["//constraints:some_value"],
+            parents = [":linux"],
+        )
+        """);
+    rewriteModuleDotBazel(
+        """
+        register_toolchains("//extra:extra_toolchain")
+        register_execution_platforms("//platforms:linux_with_some_value")
+        """);
+
+    useConfiguration("--platforms=//platforms:linux");
+    ToolchainContextKey key = toolchainContextKey("//toolchain:test_toolchain");
+
+    EvaluationResult<UnloadedToolchainContext> result = invokeToolchainResolution(key);
+
+    assertThatEvaluationResult(result).hasNoError();
+    assertThat(result.get(key)).hasExecutionPlatform("//platforms:linux_with_some_value");
+  }
+
+  private void writeToolchainWithTargetPlatformConstraints() throws Exception {
+    scratch.file(
+        "extra/BUILD",
+        """
+        load("//toolchain:toolchain_def.bzl", "test_toolchain")
+
+        toolchain(
+            name = "extra_toolchain",
+            toolchain = ":extra_toolchain_impl",
+            toolchain_type = "//toolchain:test_toolchain",
+            use_target_platform_constraints = True,
+        )
+
+        test_toolchain(
+            name = "extra_toolchain_impl",
+            data = "baz",
+        )
+        """);
+  }
+
+  private void writePlatformsWithDefaultValue() throws Exception {
+    scratch.appendFile(
+        "platforms/BUILD",
+        """
+        platform(
+            name = "omitted_default",
+            constraint_values = ["//constraints:linux"],
+        )
+
+        platform(
+            name = "explicit_default",
+            constraint_values = [
+                "//constraints:linux",
+                "//constraints:default_value",
+            ],
+        )
+        """);
   }
 
   @Test
