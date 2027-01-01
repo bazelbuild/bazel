@@ -218,6 +218,9 @@ assert_eq(codec(numbers), numbers)
 ## json.indent
 
 assert_eq(json.indent("  1  "), "1")
+assert_eq(json.indent("1"), "1")
+assert_eq(json.indent("-1.5e+10"), "-1.5e+10")
+assert_eq(json.encode_indent(123), "123")
 assert_eq(json.indent(' \n \r \t [ 1 , \r null \n , true , false , [ ], { }, "foo\\u1234" ]'), """\
 [
 	1,
@@ -293,6 +296,9 @@ assert_eq(
 json.indent("[" * 10000 + "]" * 10000)  # no depth error: indentation is nonrecursive
 
 assert_fails(lambda: json.indent("["), "unexpected end of file")
+assert_fails(lambda: json.indent("[1"), "unexpected end of file")
 assert_fails(lambda: json.indent('"'), "input is not valid JSON")
+assert_fails(lambda: json.indent("nul"), "input is not valid JSON")
+assert_fails(lambda: json.indent("[tru"), "input is not valid JSON")
 
 # assert.fails(lambda: json.indent("!@#$%^& this is not json"), 'invalid character')
