@@ -104,6 +104,11 @@ public final class AsyncTaskCache<KeyT, ValueT> {
     return ImmutableSet.copyOf(finished.keySet());
   }
 
+  /** Returns whether the task with the given key is finished, without blocking. */
+  public boolean isFinished(KeyT key) {
+    return finished.containsKey(key);
+  }
+
   /**
    * Removes any cached result for the given {@code key}, so that the next call to {@link #execute}
    * for that key re-runs the task. Does not affect in-progress tasks. Safe to call concurrently
@@ -670,6 +675,13 @@ public final class AsyncTaskCache<KeyT, ValueT> {
     /** Returns a set of keys for tasks which is finished. */
     public ImmutableSet<KeyT> getFinishedTasks() {
       return cache.getFinishedTasks();
+    }
+
+    /**
+     * @see AsyncTaskCache#isFinished
+     */
+    public boolean isFinished(KeyT key) {
+      return cache.isFinished(key);
     }
 
     /**

@@ -15,11 +15,18 @@ package com.google.devtools.build.lib.remote;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 import build.bazel.remote.execution.v2.Digest;
 import build.bazel.remote.execution.v2.Directory;
 import build.bazel.remote.execution.v2.FileNode;
+import build.bazel.remote.execution.v2.SymlinkNode;
 import build.bazel.remote.execution.v2.Tree;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Maps;
@@ -46,6 +53,7 @@ import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.OutputPermissions;
 import com.google.devtools.build.lib.vfs.Path;
 import com.google.devtools.build.lib.vfs.PathFragment;
+import com.google.devtools.build.lib.vfs.Symlinks;
 import com.google.devtools.build.lib.vfs.SyscallCache;
 import com.google.devtools.build.skyframe.SkyFunction;
 import java.io.IOException;
@@ -242,6 +250,68 @@ public class RemoteActionInputFetcherTest extends ActionInputPrefetcherTestBase 
       assertThat(overlayFs.getPath(externalDir.getRelative("repo/plain.txt")).isExecutable())
           .isFalse();
       assertThat(overlayFs.getPath(externalDir.getRelative("repo/run.sh")).isExecutable()).isTrue();
+    } finally {
+      overlayFs.afterCommand();
+    }
+  }
+
+  @Test
+  public void prefetchFiles_remoteRepository_finishedDownload_notCheckedAgain() throws Exception {
+    byte[] contents = "contents".getBytes(StandardCharsets.UTF_8);
+    var digest = digestUtil.compute(contents);
+    var cache =
+        newCombinedCache(
+            digestUtil, Map.of(HashCode.fromBytes(DigestUtil.toBinaryDigest(digest)), contents));
+    var externalDir = PathFragment.create("/output_base/external");
+    var overlayFs = spy(new RemoteExternalOverlayFileSystem(externalDir, fs));
+    var reporter = new Reporter(new EventBusEventHandler(eventBus));
+    var prefetcher =
+        new RemoteActionInputFetcher(
+            reporter,
+            "none",
+            "none",
+            cache,
+            overlayFs.getPath(execRoot.asFragment()),
+            tempPathGenerator,
+            DUMMY_REMOTE_OUTPUT_CHECKER,
+            ActionOutputDirectoryHelper.createForTesting(),
+            OutputPermissions.WRITABLE);
+    overlayFs.beforeCommand(
+        cache, prefetcher, reporter, "none", "none", () -> null, Duration.ofHours(1));
+    try {
+      var root =
+          Directory.newBuilder()
+              .addFiles(FileNode.newBuilder().setName("file").setDigest(digest))
+              .addSymlinks(SymlinkNode.newBuilder().setName("link").setTarget("file"));
+      assertThat(
+              overlayFs.injectRemoteRepo(
+                  RepositoryName.create("repo"),
+                  Tree.newBuilder().setRoot(root).build(),
+                  "marker",
+                  mock(SkyFunction.Environment.class)))
+          .isTrue();
+      var repoDir = externalDir.getChild("repo");
+      var metadata =
+          ((FileStatusWithMetadata) overlayFs.getPath(repoDir.getChild("file")).stat())
+              .getMetadata();
+      var inputs =
+          ImmutableList.of(
+              ActionInputHelper.fromPath(repoDir.getChild("file")),
+              ActionInputHelper.fromPath(repoDir.getChild("link")));
+      wait(
+          prefetcher.prefetchFilesInterruptibly(
+              action, inputs, unused -> metadata, Priority.MEDIUM, Reason.INPUTS));
+      assertThat(fs.getPath(repoDir.getChild("file")).isFile(Symlinks.NOFOLLOW)).isTrue();
+      assertThat(fs.getPath(repoDir.getChild("link")).readSymbolicLink())
+          .isEqualTo(PathFragment.create("file"));
+
+      clearInvocations(overlayFs);
+      wait(
+          prefetcher.prefetchFilesInterruptibly(
+              action, inputs, unused -> metadata, Priority.MEDIUM, Reason.INPUTS));
+      verify(overlayFs, never()).isSymbolicLink(any());
+      verify(overlayFs, never()).resolveSymbolicLinks(any());
+      verify(overlayFs, never()).getMaterializationPermissions(any(), anyInt());
     } finally {
       overlayFs.afterCommand();
     }
