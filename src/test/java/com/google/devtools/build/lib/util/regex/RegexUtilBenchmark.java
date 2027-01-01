@@ -45,6 +45,7 @@ public class RegexUtilBenchmark {
     ".*/my_action.outputs/.*",
     ".*/my_action.outputs/.*|.*\\.dat",
     ".*/testlogs/.*/test\\.xml",
+    ".*/testlogs/.*/(coverage\\.dat|test\\.[^/]*(/.*)?)",
     ".*/testlogs/.*/attempt_[0-9]+\\.xml"
   })
   public String needle;

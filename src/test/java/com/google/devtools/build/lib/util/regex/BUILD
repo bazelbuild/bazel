@@ -20,6 +20,7 @@ java_test(
     name = "RegexUtilTest",
     srcs = ["RegexUtilTest.java"],
     deps = [
+        "//src/main/java/com/google/devtools/build/lib/util:string_encoding",
         "//src/main/java/com/google/devtools/build/lib/util/regex:regex_util",
         "//third_party:junit4",
         "//third_party:truth",

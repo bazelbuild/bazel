@@ -19,6 +19,7 @@ import static com.google.devtools.build.lib.util.StringEncoding.unicodeToInterna
 import static java.util.Arrays.stream;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -45,6 +46,24 @@ public final class RegexUtil {
   // Matches inline flags that may enable comments mode, in which "#" starts a comment that extends
   // to the end of the line and would thus swallow a "\\z" appended to the pattern.
   private static final Pattern MAY_ENABLE_COMMENTS = Pattern.compile("\\(\\?[a-zA-Z-]*x");
+
+  // The tokens that requiredLiterals supports: the start of a group, a simple character class, a
+  // counted quantifier, an escaped punctuation character and any other single character.
+  private static final Pattern SIMPLE_TOKEN =
+      Pattern.compile(
+          "\\G(?:\\((?:\\?:|(?!\\?))|\\[\\^?+[^\\[\\]\\\\&]++]|\\{[^}]*+}"
+              + "|\\\\\\p{Punct}|[^\\\\\\[(])",
+          Pattern.DOTALL);
+
+  // Matches the start of a regex that begins with ".*" or ".+", possibly within groups.
+  private static final Pattern WILDCARD_PREFIX = Pattern.compile("(?:\\^|\\((?:\\?:)?)*+\\.[*+]");
+
+  private static final ImmutableSet<String> NO_REQUIRED_LITERALS = ImmutableSet.of("");
+
+  // Each literal is searched for separately, which is an extra cost for strings that contain one.
+  // In a benchmark with file extensions, strings without a literal gained more than that with 16
+  // literals, but less with 32.
+  private static final int MAX_REQUIRED_LITERALS = 16;
 
   /**
    * Returns a {@link Predicate} that matches the input string (in internal encoding according to
@@ -76,7 +95,10 @@ public final class RegexUtil {
       // engine's optimization pass exploited below - it only applies when the first node is a
       // literal, not a group.
       // Unmatched \Q...\E sequences can have the same effect.
-      return s -> regexPattern.matcher(internalToUnicode(s)).matches();
+      //
+      // Most strings usually don't match, so rule them out with a substring search if possible.
+      ImmutableList<String> literals = requiredLiterals(regexPattern).asList();
+      return s -> containsAny(s, literals) && regexPattern.matcher(internalToUnicode(s)).matches();
     }
     // If the pattern matches a literal string, optimize to an equals call.
     if (LITERAL_PATTERN_WITH_DOT_UNESCAPED.matcher(pattern).matches()) {
@@ -120,6 +142,86 @@ public final class RegexUtil {
     }
     Pattern compiled = Pattern.compile(suffixPattern + "\\z", Pattern.DOTALL);
     return s -> compiled.matcher(internalToUnicode(s)).find();
+  }
+
+  private static boolean containsAny(String s, ImmutableList<String> literals) {
+    for (int i = 0; i < literals.size(); i++) {
+      if (s.contains(literals.get(i))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns ASCII strings of which every match of the regex contains at least one, or just the
+   * empty string if none are known.
+   *
+   * <p>None are returned if the regex doesn't start with a wildcard. The regex engine usually rules
+   * out a string at its first characters then, which is faster than a substring search.
+   */
+  private static ImmutableSet<String> requiredLiterals(Pattern regexPattern) {
+    if ((regexPattern.flags() & ~Pattern.DOTALL) != 0
+        || !WILDCARD_PREFIX.matcher(regexPattern.pattern()).lookingAt()) {
+      return NO_REQUIRED_LITERALS;
+    }
+    Matcher tokens = SIMPLE_TOKEN.matcher(regexPattern.pattern());
+    int end = 0;
+    while (tokens.find()) {
+      end = tokens.end();
+    }
+    return end == regexPattern.pattern().length()
+        ? requiredLiterals(regexPattern.pattern(), tokens.reset())
+        : NO_REQUIRED_LITERALS;
+  }
+
+  /** Handles the tokens up to the end of the current group. */
+  private static ImmutableSet<String> requiredLiterals(String pattern, Matcher tokens) {
+    var alternatives = ImmutableSet.<String>builder();
+    ImmutableSet<String> best = NO_REQUIRED_LITERALS;
+    var literal = new StringBuilder();
+    while (true) {
+      String token = tokens.find() ? tokens.group() : ")";
+      char c = token.charAt(token.length() - 1);
+      boolean isLiteral =
+          c < 128 && (token.length() == 1 ? "()|.^$*+?".indexOf(c) < 0 : token.charAt(0) == '\\');
+      if (isLiteral && !isOptional(pattern, tokens)) {
+        literal.append(c);
+        continue;
+      }
+      best = longer(best, ImmutableSet.of(literal.toString()));
+      literal.setLength(0);
+      if (token.startsWith("(")) {
+        ImmutableSet<String> group = requiredLiterals(pattern, tokens);
+        if (!isOptional(pattern, tokens)) {
+          best = longer(best, group);
+        }
+      } else if (token.equals("|") || token.equals(")")) {
+        alternatives.addAll(best);
+        best = NO_REQUIRED_LITERALS;
+        if (token.equals(")")) {
+          var result = alternatives.build();
+          // Most strings contain any single character.
+          return minLength(result) < 2 || result.size() > MAX_REQUIRED_LITERALS
+              ? NO_REQUIRED_LITERALS
+              : result;
+        }
+      }
+    }
+  }
+
+  /** Whether a quantifier that may allow zero repetitions follows the last token. */
+  private static boolean isOptional(String pattern, Matcher tokens) {
+    int next = tokens.hasMatch() ? tokens.end() : pattern.length();
+    return next < pattern.length() && "*?{".indexOf(pattern.charAt(next)) >= 0;
+  }
+
+  private static ImmutableSet<String> longer(ImmutableSet<String> a, ImmutableSet<String> b) {
+    return minLength(b) > minLength(a) ? b : a;
+  }
+
+  private static int minLength(ImmutableSet<String> literals) {
+    return literals.stream().mapToInt(String::length).min().getAsInt();
   }
 
   private RegexUtil() {}
