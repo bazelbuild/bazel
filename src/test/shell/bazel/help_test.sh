@@ -16,6 +16,8 @@
 #
 # Test the help command.
 
+echo "HELP_TEST_TRACE_9c4e2a7f1b6d8e30"
+exit 1
 # --- begin runfiles.bash initialization v2 ---
 # Copy-pasted from the Bazel Bash runfiles library v2.
 set -uo pipefail; f=bazel_tools/tools/bash/runfiles/runfiles.bash
