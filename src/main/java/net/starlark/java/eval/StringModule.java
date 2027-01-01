@@ -469,7 +469,8 @@ final class StringModule implements StarlarkValue {
     ArrayList<String> res = new ArrayList<>();
     int end = self.length();
     while (true) {
-      int start = self.lastIndexOf(sep, end - 1);
+      // The separator must end at or before the previously found one.
+      int start = self.lastIndexOf(sep, end - sep.length());
       if (start < 0 || maxSplit-- == 0) {
         res.add(self.substring(0, end));
         break;
