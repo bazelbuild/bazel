@@ -47,6 +47,10 @@ assert_eq("ogooglo".rsplit("o", 5), ["", "g", "", "gl", ""])
 assert_eq("google".rsplit("google"), ["", ""])
 assert_eq("google".rsplit("google", 1), ["", ""])
 assert_eq("google".rsplit("google", 2), ["", ""])
+assert_eq("aaa".rsplit("aa"), ["a", ""])
+assert_eq("aaaa".rsplit("aa"), ["", "", ""])
+assert_eq("aaaaa".rsplit("aa", 1), ["aaa", ""])
+assert_eq("ababa-aba".rsplit("aba"), ["ab", "-", ""])
 
 # zero/negative split
 assert_eq("a-b-c".split("-", 0), ["a-b-c"])
