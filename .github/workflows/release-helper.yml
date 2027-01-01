@@ -13,11 +13,11 @@ jobs:
       issues: write
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
 
       - name: Run helper
-        uses: bazelbuild/continuous-integration/actions/release-helper@fac6fd7e6792260513995c99af8d0c96859244a4 # master
+        uses: bazelbuild/continuous-integration/actions/release-helper@c075f51e04c1055940a3b07ac6db25a38af9da27 # master
         with:
           token: ${{ secrets.BAZEL_IO_TOKEN }}
