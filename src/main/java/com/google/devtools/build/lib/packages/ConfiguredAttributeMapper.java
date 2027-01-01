@@ -21,7 +21,6 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Iterables;
 import com.google.devtools.build.lib.analysis.config.BuildConfigurationValue;
 import com.google.devtools.build.lib.analysis.config.ConfigMatchingProvider;
 import com.google.devtools.build.lib.analysis.config.ConfigMatchingProvider.MatchResult;
@@ -31,11 +30,13 @@ import com.google.devtools.build.lib.collect.CollectionUtils;
 import com.google.devtools.build.lib.packages.BuildType.Selector;
 import com.google.devtools.build.lib.packages.BuildType.SelectorList;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nullable;
@@ -345,7 +346,12 @@ public class ConfiguredAttributeMapper extends AbstractAttributeMapper {
               + Joiner.on("\n").join(errors));
     }
 
-    if (matchingConditions.values().stream().map(s -> s.value).distinct().count() > 1) {
+    if (!matchingConditions.isEmpty()) {
+      ConfigKeyAndValue<T> match =
+          findUnambiguousMatch(attributeName, selector, matchingConditions.values());
+      if (match != null) {
+        return SelectResolutionResult.ofSuccess(match);
+      }
       return SelectResolutionResult.ofFailure(
           "Illegal ambiguous match on configurable attribute \""
               + attributeName
@@ -356,9 +362,6 @@ public class ConfiguredAttributeMapper extends AbstractAttributeMapper {
               + "\nMultiple matches are not allowed unless one is unambiguously "
               + "more specialized or they resolve to the same value. "
               + "See https://bazel.build/reference/be/functions#select.");
-    } else if (!matchingConditions.isEmpty()) {
-      return SelectResolutionResult.ofSuccess(
-          Iterables.getFirst(matchingConditions.values(), null));
     }
 
     // If nothing matched, choose the default condition.
@@ -380,6 +383,38 @@ public class ConfiguredAttributeMapper extends AbstractAttributeMapper {
     return SelectResolutionResult.ofFailure(
         noMatchError(
             attributeName, selector.getNoMatchError(), conditionLabels, getLabel(), configHash));
+  }
+
+  /** Returns a representative match if all remaining branches resolve to the same value. */
+  @Nullable
+  private <T> ConfigKeyAndValue<T> findUnambiguousMatch(
+      String attributeName, Selector<T> selector, Collection<ConfigKeyAndValue<T>> matches) {
+    if (matches.size() == 1) {
+      return matches.iterator().next();
+    }
+    // None is stored as the type default, which may differ from the attribute default.
+    // Only look up the latter if both unset and explicit branches match.
+    ConfigKeyAndValue<T> explicit = null;
+    boolean usesDefault = false;
+    for (ConfigKeyAndValue<T> match : matches) {
+      if (!selector.isValueSet(match.configKey)) {
+        usesDefault = true;
+      } else if (explicit == null) {
+        explicit = match;
+      } else if (!Objects.equals(explicit.value, match.value)) {
+        return null;
+      }
+    }
+    if (explicit == null) {
+      return matches.iterator().next();
+    }
+    if (usesDefault) {
+      Attribute attr = getAttributeDefinition(attributeName);
+      if (attr.isMandatory() || !Objects.equals(explicit.value, attr.getDefaultValue(rule))) {
+        return null;
+      }
+    }
+    return explicit;
   }
 
   /**
