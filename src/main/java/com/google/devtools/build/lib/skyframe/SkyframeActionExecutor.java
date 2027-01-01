@@ -1318,6 +1318,9 @@ public final class SkyframeActionExecutor {
             profiler.profile(ProfilerTask.ACTION_COMPLETE, "actuallyCompleteAction")) {
           actionExecutionValue = actuallyCompleteAction(eventHandler, result);
         }
+        // The context isn't closed if postprocessing requires a Skyframe restart, so close it now.
+        // Postprocessing doesn't read from the action's output files or the action file system.
+        closeContext(actionExecutionContext, action, /* finalException= */ null);
         return new ActionPostprocessingStep(actionExecutionValue);
       } catch (LostInputsActionExecutionException e) {
         throw e;
