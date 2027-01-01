@@ -668,7 +668,7 @@ public final class Json implements StarlarkValue {
     Indenter in = new Indenter(prefix, indent, s);
     try {
       in.indent();
-    } catch (StringIndexOutOfBoundsException unused) {
+    } catch (IndexOutOfBoundsException unused) {
       throw Starlark.errorf("input is not valid JSON");
     }
     return in.out.toString();
@@ -705,7 +705,7 @@ public final class Json implements StarlarkValue {
     }
 
     // Appends a single JSON value to str.
-    // May throw StringIndexOutOfBoundsException.
+    // May throw IndexOutOfBoundsException.
     //
     // The current implementation is a rudimentary placeholder:
     // given invalid JSON, it produces garbage output.
@@ -785,8 +785,8 @@ public final class Json implements StarlarkValue {
             if (!(isdigit(c) || c == '-')) {
               throw Starlark.errorf("unexpected character %s", quoteChar(c));
             }
-            while (i < s.length()) {
-              c = s.charAt(++i);
+            for (i++; i < s.length(); i++) {
+              c = s.charAt(i);
               if (!(isdigit(c) || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-')) {
                 break;
               }
