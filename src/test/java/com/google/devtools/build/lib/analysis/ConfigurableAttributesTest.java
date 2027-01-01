@@ -791,6 +791,54 @@ public class ConfigurableAttributesTest extends BuildViewTestCase {
         /*not expected:*/ ImmutableList.of("src a/default.in"));
   }
 
+  private void writeBooleanSelectsWithRuleDefault() throws Exception {
+    scratch.file(
+        "a/defs.bzl",
+        """
+        def _impl(ctx):
+            return []
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {"enabled": attr.bool(default = True)},
+        )
+        """);
+    scratch.file(
+        "a/BUILD",
+        """
+        load(":defs.bzl", "my_rule")
+        config_setting(name = "a", define_values = {"one": "yes"})
+        config_setting(name = "b", define_values = {"two": "yes"})
+        my_rule(name = "unset_first", enabled = select({":a": None, ":b": False}))
+        my_rule(name = "false_first", enabled = select({":b": False, ":a": None}))
+        my_rule(name = "equal_default", enabled = select({":a": None, ":b": True}))
+        my_rule(name = "true_first", enabled = select({":b": True, ":a": None}))
+        """);
+    useConfiguration("--define=one=yes", "--define=two=yes");
+  }
+
+  @Test
+  public void multipleMatchesDifferentFromRuleDefault() throws Exception {
+    reporter.removeHandler(failFastHandler);
+    writeBooleanSelectsWithRuleDefault();
+    for (String name : ImmutableList.of("unset_first", "false_first")) {
+      assertThat(getConfiguredTarget("//a:" + name)).isNull();
+      assertContainsEvent(
+          "Illegal ambiguous match on configurable attribute \"enabled\" in //a:" + name);
+    }
+  }
+
+  @Test
+  public void multipleMatchesEqualToRuleDefault() throws Exception {
+    writeBooleanSelectsWithRuleDefault();
+    for (String name : ImmutableList.of("equal_default", "true_first")) {
+      AttributeMap attributes =
+          getMapperFromConfiguredTargetAndTarget(getConfiguredTargetAndData("//a:" + name));
+      assertThat(attributes.get("enabled", Type.BOOLEAN)).isTrue();
+      assertThat(attributes.isAttributeValueExplicitlySpecified("enabled")).isTrue();
+    }
+  }
+
   /**
    * Tests that when multiple conditions match but one condition is more specialized than the
    * others, it is chosen and there is no error.
