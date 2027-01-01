@@ -86,8 +86,9 @@ public class ToolchainRule implements RuleDefinition {
         /* <!-- #BLAZE_RULE(toolchain).ATTRIBUTE(use_target_platform_constraints) -->
         If <code>True</code>, this toolchain behaves as if its <code>exec_compatible_with</code> and
         <code>target_compatible_with</code> constraints are set to those of the current target
-        platform. <code>exec_compatible_with</code> and <code>target_compatible_with</code> must not
-        be set in that case.
+        platform, including the default values of constraint settings that the platform doesn't set.
+        <code>exec_compatible_with</code> and <code>target_compatible_with</code> must not be set in
+        that case.
         <!-- #END_BLAZE_RULE.ATTRIBUTE --> */
         .add(
             attr(USE_TARGET_PLATFORM_CONSTRAINTS_ATTR, Type.BOOLEAN)

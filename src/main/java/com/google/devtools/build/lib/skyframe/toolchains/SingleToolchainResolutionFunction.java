@@ -199,6 +199,7 @@ public class SingleToolchainResolutionFunction implements SkyFunction {
           && !checkConstraints(
               debugPrinter,
               toolchain.targetConstraints(),
+              findMismatches(toolchain.targetConstraints(), targetPlatform),
               /* isTargetPlatform= */ true,
               targetPlatform,
               toolchain.targetLabel(),
@@ -238,6 +239,7 @@ public class SingleToolchainResolutionFunction implements SkyFunction {
             toolchain.hasTargetToExecConstraints()
                 ? targetPlatform.constraints()
                 : toolchain.execConstraints(),
+            findExecMismatches(toolchain, targetPlatform, executionPlatform),
             /* isTargetPlatform= */ false,
             executionPlatform,
             toolchain.targetLabel(),
@@ -296,9 +298,7 @@ public class SingleToolchainResolutionFunction implements SkyFunction {
       ImmutableSet<ConstraintSettingInfo> mismatches =
           toolchain.hasTargetToExecConstraints()
               ? ImmutableSet.of()
-              : toolchain.targetConstraints().diff(targetPlatform.constraints()).stream()
-                  .filter(toolchain.targetConstraints()::hasWithoutDefault)
-                  .collect(toImmutableSet());
+              : findMismatches(toolchain.targetConstraints(), targetPlatform);
       if (mismatches.size() < minDistance) {
         minDistance = mismatches.size();
         closest = toolchain;
@@ -348,9 +348,7 @@ public class SingleToolchainResolutionFunction implements SkyFunction {
                   ? targetPlatform.constraints()
                   : closest.execConstraints();
           ImmutableSet<ConstraintSettingInfo> execMismatches =
-              execConstraints.diff(executionPlatform.constraints()).stream()
-                  .filter(execConstraints::hasWithoutDefault)
-                  .collect(toImmutableSet());
+              findExecMismatches(closest, targetPlatform, executionPlatform);
           message.append(
               String.format(
                   "    Execution constraints mismatch for platform %s:\n",
@@ -400,37 +398,54 @@ public class SingleToolchainResolutionFunction implements SkyFunction {
   private static boolean checkConstraints(
       SingleToolchainResolutionDebugPrinter debugPrinter,
       ConstraintCollection toolchainConstraints,
+      ImmutableSet<ConstraintSettingInfo> mismatchSettings,
       boolean isTargetPlatform,
       PlatformInfo platform,
       Label targetLabel,
       Label resolvedToolchainLabel) {
-
-    // Check every constraint_setting in either the toolchain or the platform.
-    ImmutableSet<ConstraintSettingInfo> mismatchSettings =
-        toolchainConstraints.diff(platform.constraints());
-
-    // If a constraint_setting has a default_constraint_value, and the platform
-    // sets a non-default constraint value for the same constraint_setting, then
-    // even toolchains with no reference to that constraint_setting will detect
-    // a mismatch here. This manifests as a toolchain resolution failure (#8778).
-    //
-    // To allow combining rulesets with their own toolchains in a single top-level
-    // workspace, toolchains that do not reference a constraint_setting should not
-    // be forced to match with it.
-    ImmutableSet<ConstraintSettingInfo> mismatchSettingsWithDefault =
-        mismatchSettings.stream()
-            .filter(toolchainConstraints::hasWithoutDefault)
-            .collect(ImmutableSet.toImmutableSet());
-
     debugPrinter.reportMismatchedSettings(
         toolchainConstraints,
         isTargetPlatform,
         platform,
         targetLabel,
         resolvedToolchainLabel,
-        mismatchSettingsWithDefault);
+        mismatchSettings);
 
-    return mismatchSettingsWithDefault.isEmpty();
+    return mismatchSettings.isEmpty();
+  }
+
+  /**
+   * Returns the settings for which the execution platform doesn't match the constraints required by
+   * the toolchain.
+   */
+  private static ImmutableSet<ConstraintSettingInfo> findExecMismatches(
+      DeclaredToolchainInfo toolchain,
+      PlatformInfo targetPlatform,
+      PlatformInfo executionPlatform) {
+    if (!toolchain.hasTargetToExecConstraints()) {
+      return findMismatches(toolchain.execConstraints(), executionPlatform);
+    }
+    // Unlike for the constraints listed on a toolchain, a platform that doesn't set a value is
+    // equivalent to one that sets the default value.
+    ConstraintCollection targetConstraints = targetPlatform.constraints();
+    return targetConstraints.diff(executionPlatform.constraints()).stream()
+        .filter(targetConstraints::has)
+        .collect(toImmutableSet());
+  }
+
+  /**
+   * Returns the settings for which the platform doesn't match the constraints listed on a
+   * toolchain.
+   *
+   * <p>To allow combining rulesets with their own toolchains in a single top-level workspace,
+   * toolchains that do not reference a constraint_setting should not be forced to match with it,
+   * even if it has a default value (#8778).
+   */
+  private static ImmutableSet<ConstraintSettingInfo> findMismatches(
+      ConstraintCollection toolchainConstraints, PlatformInfo platform) {
+    return toolchainConstraints.diff(platform.constraints()).stream()
+        .filter(toolchainConstraints::hasWithoutDefault)
+        .collect(toImmutableSet());
   }
 
   /**
