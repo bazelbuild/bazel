@@ -83,6 +83,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -450,6 +451,70 @@ public class MerkleTreeComputerTest {
     // execution has failed.
     assertThat(secondSubtreeFinished.getCount()).isEqualTo(0);
     assertThat(e.getLostInputs().values()).containsExactly(firstFile, secondFile);
+  }
+
+  @Test
+  public void sourceDirectoriesWithSameContents_reportTheirOwnMissingInputs() throws Exception {
+    var sourceRoot = ArtifactRoot.asSourceRoot(Root.fromPath(execRoot));
+    var fakeFileCache = new FakeActionInputFileCache();
+    var directories = new ArrayList<ActionInput>();
+    for (var name : ImmutableList.of("a_dir", "b_dir")) {
+      var directory =
+          ActionsTestUtil.createArtifactWithExecPath(sourceRoot, PathFragment.create(name));
+      directory.getPath().createDirectoryAndParents();
+      FileSystemUtils.writeContentAsLatin1(directory.getPath().getChild("file"), "same content");
+      fakeFileCache.put(directory, FileArtifactValue.createForDirectoryWithHash(new byte[] {1}));
+      directories.add(directory);
+    }
+    // Sorts after the source directories, so its subtree is requested after theirs.
+    var treeFile = addTreeArtifactWithFile(fakeFileCache, "tree", "other content");
+    var spawn =
+        new SpawnBuilder()
+            .withInputs(directories.get(0), directories.get(1), treeFile.getParent())
+            .build();
+    var treeUploaded = new CountDownLatch(1);
+    var uploader =
+        new CountingMerkleTreeUploader() {
+          @Override
+          public void ensureInputsPresent(
+              RemoteActionExecutionContext context, MerkleTree.Uploadable merkleTree, boolean force)
+              throws IOException, InterruptedException {
+            super.ensureInputsPresent(context, merkleTree, force);
+            var blobs = merkleTree.blobs();
+            if (blobs.containsValue(treeFile)) {
+              treeUploaded.countDown();
+              return;
+            }
+            // Keep the upload in flight until the subtree of the second source directory has been
+            // requested, which could otherwise join it.
+            treeUploaded.await();
+            throw lostInput(
+                blobs,
+                (ActionInput)
+                    blobs.values().stream()
+                        .filter(ActionInput.class::isInstance)
+                        .collect(onlyElement()));
+          }
+        };
+
+    // Children of source directories can't be resolved to lost inputs.
+    var e =
+        assertThrows(
+            BulkTransferException.class,
+            () ->
+                createMerkleTreeComputer(uploader)
+                    .buildForSpawn(
+                        spawn,
+                        ImmutableSet.of(),
+                        /* scrubber= */ null,
+                        createSpawnExecutionContext(spawn, fakeFileCache),
+                        MerkleTreeComputer.BlobPolicy.KEEP));
+
+    assertThat(
+            Arrays.stream(e.getSuppressed())
+                .map(suppressed -> ((CacheNotFoundException) suppressed).getExecPath())
+                .collect(toImmutableList()))
+        .containsExactly(PathFragment.create("a_dir/file"), PathFragment.create("b_dir/file"));
   }
 
   @Test
