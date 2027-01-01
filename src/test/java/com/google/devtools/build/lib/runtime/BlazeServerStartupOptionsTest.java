@@ -54,4 +54,31 @@ public class BlazeServerStartupOptionsTest {
         .containsExactly("MY_INTERNAL_SIGNER", "FOOBAR_*")
         .inOrder();
   }
+
+  @Test
+  public void testDeleteOutputBaseOnShutdownDefaultIsFalse() throws Exception {
+    OptionsParser parser =
+        OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build();
+    parser.parse();
+    BlazeServerStartupOptions result = parser.getOptions(BlazeServerStartupOptions.class);
+    assertThat(result.deleteOutputBaseOnShutdown).isFalse();
+  }
+
+  @Test
+  public void testDeleteOutputBaseOnShutdownOption() throws Exception {
+    OptionsParser parser =
+        OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build();
+    parser.parse("--delete_output_base_on_shutdown");
+    BlazeServerStartupOptions result = parser.getOptions(BlazeServerStartupOptions.class);
+    assertThat(result.deleteOutputBaseOnShutdown).isTrue();
+  }
+
+  @Test
+  public void testNoDeleteOutputBaseOnShutdownOption() throws Exception {
+    OptionsParser parser =
+        OptionsParser.builder().optionsClasses(BlazeServerStartupOptions.class).build();
+    parser.parse("--nodelete_output_base_on_shutdown");
+    BlazeServerStartupOptions result = parser.getOptions(BlazeServerStartupOptions.class);
+    assertThat(result.deleteOutputBaseOnShutdown).isFalse();
+  }
 }
