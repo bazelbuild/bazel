@@ -293,8 +293,13 @@ public abstract class StarlarkTransition implements ConfigurationTransition {
    * {@code fromPlatforms}.
    *
    * <p>Returns the same instance if no build setting has to be reset.
+   *
+   * @param outputSettings the unaliased build settings set by the transition
+   * @param details details that cover the build settings set by the transition
+   * @param sourceFlagDetails details that cover the Starlark flags of the options the transition
+   *     was applied to
    */
-  private static BuildOptions resetPlatformScopedSettingsIfPlatformsChanged(
+  public static BuildOptions resetPlatformScopedSettingsIfPlatformsChanged(
       BuildOptions options,
       List<Label> fromPlatforms,
       Set<Label> outputSettings,

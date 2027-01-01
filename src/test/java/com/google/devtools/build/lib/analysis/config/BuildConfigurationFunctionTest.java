@@ -637,6 +637,113 @@ public final class BuildConfigurationFunctionTest extends BuildViewTestCase {
   }
 
   @Test
+  public void testPlatformExplicitInOutputDir_platformScopedFlagResetForNewPlatform()
+      throws Exception {
+    writeAllowlistFile();
+    scratch.file(
+        "test/flags/defs.bzl",
+        """
+        string_flag = rule(
+            implementation = lambda ctx: [],
+            build_setting = config.string(flag = True),
+            attrs = {"scope": attr.string()},
+        )
+        """);
+    scratch.file(
+        "test/flags/BUILD",
+        """
+        load(":defs.bzl", "string_flag")
+
+        string_flag(
+            name = "platform_flag",
+            build_setting_default = "default",
+            scope = "platform",
+        )
+        """);
+    scratch.file(
+        "test/transitions.bzl",
+        """
+        def _platform_impl(settings, attr):
+            return {"//command_line_option:platforms": [attr.platform]}
+
+        platform_transition = transition(
+            implementation = _platform_impl,
+            inputs = [],
+            outputs = ["//command_line_option:platforms"],
+        )
+        """);
+    scratch.file(
+        "test/rules.bzl",
+        """
+        load("//myinfo:myinfo.bzl", "MyInfo")
+        load("//test:transitions.bzl", "platform_transition")
+
+        def _impl(ctx):
+            return MyInfo(dep = ctx.attr.dep)
+
+        my_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "dep": attr.label(),
+            },
+        )
+
+        def _basic_impl(ctx):
+            return []
+
+        as_platform = rule(
+            implementation = _basic_impl,
+            cfg = platform_transition,
+            attrs = {
+                "platform": attr.label(),
+            },
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load("//test:rules.bzl", "as_platform", "my_rule")
+
+        my_rule(
+            name = "test",
+            dep = ":dep",
+        )
+
+        as_platform(
+            name = "dep",
+            platform = "//platforms:beta",
+        )
+        """);
+    scratch.file(
+        "platforms/BUILD",
+        """
+        platform(
+            name = "alpha",
+            flags = ["--//test/flags:platform_flag=from_alpha"],
+        )
+
+        platform(name = "beta")
+        """);
+
+    useConfiguration(
+        "--compilation_mode=fastbuild",
+        "--platforms=//platforms:alpha",
+        "--override_platform_cpu_name=//platforms:alpha=alpha",
+        "--override_platform_cpu_name=//platforms:beta=beta");
+    ConfiguredTarget test = getConfiguredTarget("//test");
+
+    assertThat(getMnemonic(test)).contains("alpha-fastbuild");
+    assertThat(getMnemonic(test)).doesNotContain("-ST-");
+
+    ConfiguredTarget dep = (ConfiguredTarget) getMyInfoFromTarget(test).getValue("dep");
+
+    assertThat(getConfiguration(dep).getOptions().getStarlarkOptions())
+        .doesNotContainKey(Label.parseCanonicalUnchecked("//test/flags:platform_flag"));
+    assertThat(getMnemonic(dep)).contains("beta-fastbuild");
+    assertThat(getMnemonic(dep)).doesNotContain("-ST-");
+  }
+
+  @Test
   @TestParameters({
     "{limitOutputDirToPlatforms: [],"
         + "t1Path: p1-fastbuild,"
