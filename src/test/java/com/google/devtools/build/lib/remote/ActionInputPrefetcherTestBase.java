@@ -24,6 +24,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -426,6 +427,86 @@ public abstract class ActionInputPrefetcherTestBase {
   }
 
   @Test
+  public void prefetchFiles_finishedDownload_notCheckedAgain() throws Exception {
+    Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
+    Map<HashCode, byte[]> cas = new HashMap<>();
+    Artifact file = createRemoteArtifact("file", "hello world", metadata, cas);
+    TreeFileArtifact child =
+        Iterables.getOnlyElement(
+            createRemoteTreeArtifact(
+                    "dir",
+                    /* localContentMap= */ ImmutableMap.of(),
+                    /* remoteContentMap= */ ImmutableMap.of("subdir/child", "content"),
+                    metadata,
+                    cas)
+                .getSecond());
+    AbstractActionInputPrefetcher prefetcher = createPrefetcher(cas);
+
+    reset(fs);
+    wait(
+        prefetcher.prefetchFilesInterruptibly(
+            action,
+            ImmutableList.of(file, child),
+            metadata::get,
+            Priority.MEDIUM,
+            Reason.INPUTS));
+    verify(fs).isSymbolicLink(file.getPath().asFragment());
+
+    reset(fs);
+    wait(
+        prefetcher.prefetchFilesInterruptibly(
+            action,
+            ImmutableList.of(file, child),
+            metadata::get,
+            Priority.MEDIUM,
+            Reason.INPUTS));
+    verify(fs, never()).isSymbolicLink(any());
+    verify(fs, never()).statIfFound(any(), anyBoolean());
+  }
+
+  @Test
+  public void prefetchFiles_treeFiles_finishedDownload_restoresPermissionsBeforeReturning()
+      throws Exception {
+    Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
+    Map<HashCode, byte[]> cas = new HashMap<>();
+    Pair<TreeArtifact, ImmutableList<TreeFileArtifact>> treeAndChildren =
+        createRemoteTreeArtifact(
+            "dir",
+            /* localContentMap= */ ImmutableMap.of(),
+            /* remoteContentMap= */ ImmutableMap.of(
+                "subdir/file1", "content1", "subdir/file2", "content2"),
+            metadata,
+            cas);
+    TreeArtifact tree = treeAndChildren.getFirst();
+    ImmutableList<TreeFileArtifact> children = treeAndChildren.getSecond();
+    SettableFuture<Void> secondDownload = SettableFuture.create();
+    LinkedBlockingQueue<ListenableFuture<Void>> downloads = new LinkedBlockingQueue<>();
+    downloads.add(Futures.immediateVoidFuture());
+    downloads.add(secondDownload);
+    AbstractActionInputPrefetcher prefetcher = spy(createPrefetcher(cas));
+    mockDownload(prefetcher, cas, downloads::remove);
+
+    ListenableFuture<Void> bothChildren =
+        prefetcher.prefetchFilesInterruptibly(
+            action, children, metadata::get, Priority.MEDIUM, Reason.INPUTS);
+    assertThat(prefetcher.downloadedFiles()).containsExactly(children.get(0).getPath());
+    assertThat(tree.getPath().isWritable()).isTrue();
+
+    wait(
+        prefetcher.prefetchFilesInterruptibly(
+            action,
+            ImmutableList.of(children.get(0)),
+            metadata::get,
+            Priority.MEDIUM,
+            Reason.INPUTS));
+    assertTreeReadableNonWritableAndExecutable(tree.getPath());
+
+    secondDownload.set(null);
+    wait(bothChildren);
+    assertTreeReadableNonWritableAndExecutable(tree.getPath());
+  }
+
+  @Test
   public void prefetchFiles_downloadRemoteFiles_withResolvedPath() throws Exception {
     Map<ActionInput, FileArtifactValue> metadata = new HashMap<>();
     Map<HashCode, byte[]> cas = new HashMap<>();
@@ -615,6 +696,13 @@ public abstract class ActionInputPrefetcherTestBase {
     wait(
         prefetcher.prefetchFilesInterruptibly(
             action, ImmutableList.of(secondChild), metadata::get, Priority.MEDIUM, Reason.INPUTS));
+
+    assertTreeReadableWritableAndExecutable(tree.getPath());
+
+    // Both children are already downloaded.
+    wait(
+        prefetcher.prefetchFilesInterruptibly(
+            action, children, metadata::get, Priority.MEDIUM, Reason.INPUTS));
 
     assertTreeReadableWritableAndExecutable(tree.getPath());
   }

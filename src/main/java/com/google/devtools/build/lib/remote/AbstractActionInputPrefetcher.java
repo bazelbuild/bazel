@@ -499,6 +499,22 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
         return immediateVoidFuture();
       }
 
+      // A path is only recorded as finished once the file it resolves to is in place, so neither
+      // has to be checked again. Rewinding may have deleted the file since.
+      if (metadata.isRemote()
+          && metadata.getResolvedPath() == null
+          && rewoundActionOutputs.isEmpty()
+          && downloadCache.isFinished(inputPath.forHostFileSystem())) {
+        if (input instanceof TreeFileArtifact child && child.isChildOfDeclaredDirectory()) {
+          @Nullable Path treeRoot = maybeGetTreeRoot(child, metadataSupplier);
+          if (treeRoot != null) {
+            recordTreeDirectories(
+                directoriesByTreeRoot, treeRoot.forHostFileSystem(), inputPath.forHostFileSystem());
+          }
+        }
+        return immediateVoidFuture();
+      }
+
       var symlinks = getSymlinks(input, inputPath, metadata, metadataSupplier);
       // On Windows, the type of symlink depends on the target file and the target may have to
       // exist, so we plant symlinks in reverse order and only after any download has completed.
@@ -755,15 +771,7 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
             ? treeRoot.forHostFileSystem()
             : null;
     if (finalTreeRoot != null) {
-      // Record directories child-to-root. If a directory is already present for this tree root, an
-      // earlier traversal also recorded every ancestor through the root.
-      for (Path dir = finalPath.getParentDirectory();
-          dir.startsWith(finalTreeRoot);
-          dir = dir.getParentDirectory()) {
-        if (!directoriesByTreeRoot.put(finalTreeRoot, dir)) {
-          break;
-        }
-      }
+      recordTreeDirectories(directoriesByTreeRoot, finalTreeRoot, finalPath);
     }
 
     Completable download =
@@ -802,6 +810,19 @@ public abstract class AbstractActionInputPrefetcher implements ActionInputPrefet
               return Completable.complete();
             }),
         forceRefetch(finalPath));
+  }
+
+  private static void recordTreeDirectories(
+      SetMultimap<Path, Path> directoriesByTreeRoot, Path treeRoot, Path path) {
+    // Record directories child-to-root. If a directory is already present for this tree root, an
+    // earlier traversal also recorded every ancestor through the root.
+    for (Path dir = path.getParentDirectory();
+        dir.startsWith(treeRoot);
+        dir = dir.getParentDirectory()) {
+      if (!directoriesByTreeRoot.put(treeRoot, dir)) {
+        break;
+      }
+    }
   }
 
   private void finalizeDownload(
