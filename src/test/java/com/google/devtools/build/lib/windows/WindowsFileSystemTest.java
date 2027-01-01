@@ -519,17 +519,17 @@ public class WindowsFileSystemTest {
     dirViaJunction.setWritable(true); // no-op
     assertWritable(dirViaJunction);
 
-    assertWritable(file);
-    file.setWritable(false);
-    assertNotWritable(file);
-    file.setWritable(true);
-    assertWritable(file);
-
-    assertThat(fileViaJunction.isWritable()).isTrue();
-    fileViaJunction.setWritable(false);
-    assertNotWritable(fileViaJunction);
-    fileViaJunction.setWritable(true);
-    assertWritable(fileViaJunction);
+    for (Path path : Arrays.asList(file, fileViaJunction)) {
+      assertWritable(path);
+      path.setWritable(false);
+      assertNotWritable(path);
+      path.setWritable(false);
+      assertNotWritable(path);
+      path.setWritable(true);
+      assertWritable(path);
+      path.setWritable(true);
+      assertWritable(path);
+    }
   }
 
   private static void assertWritable(Path path) throws Exception {

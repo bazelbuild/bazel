@@ -277,10 +277,11 @@ public class WindowsFileSystem extends JavaIoFileSystem {
 
   @Override
   public void setWritable(PathFragment path, boolean writable) throws IOException {
-    // Windows does not have a notion of read-only directories.
-    // See https://learn.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants.
-    // JavaIoFileSystem#setWritable(dir, true) would throw, so reimplement it here as a no-op.
-    if (isDirectory(path, /* followSymlinks= */ true)) {
+    // Windows has no read-only directories. The same stat also tells us whether a file
+    // already has the requested read-only attribute, as is common during archive extraction.
+    FileStatus status = statIfFound(path, /* followSymlinks= */ true);
+    if (status != null
+        && (status.isDirectory() || ((status.getPermissions() & 0200) != 0) == writable)) {
       return;
     }
     super.setWritable(path, writable);
