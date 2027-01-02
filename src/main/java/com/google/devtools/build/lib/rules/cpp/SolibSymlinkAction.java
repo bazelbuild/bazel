@@ -150,12 +150,6 @@ public final class SolibSymlinkAction extends AbstractAction implements SymlinkO
     return "SolibSymlink";
   }
 
-  @Nullable
-  @Override
-  protected String getRawProgressMessage() {
-    return null;
-  }
-
   /**
    * Replaces shared library artifact with mangled symlink and creates related symlink action. For
    * artifacts that should retain filename (e.g. libraries with SONAME tag), link is created to the

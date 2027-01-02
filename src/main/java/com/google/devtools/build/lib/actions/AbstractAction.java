@@ -364,26 +364,20 @@ public abstract class AbstractAction extends ActionKeyComputer implements Action
     return false;
   }
 
-  @Nullable
   @Override
   public final String getProgressMessage() {
     return getProgressMessageChecked(null);
   }
 
-  @Nullable
   @Override
   public final String getProgressMessage(RepositoryMapping mainRepositoryMapping) {
     checkNotNull(mainRepositoryMapping);
     return getProgressMessageChecked(mainRepositoryMapping);
   }
 
-  @Nullable
   private String getProgressMessageChecked(@Nullable RepositoryMapping mainRepositoryMapping) {
-    String message = getRawProgressMessage();
-    if (message == null) {
-      return null;
-    }
-    message = replaceProgressMessagePlaceholders(message, mainRepositoryMapping);
+    String message =
+        replaceProgressMessagePlaceholders(getRawProgressMessage(), mainRepositoryMapping);
     return owner.isBuildConfigurationForTool() ? message + " [for tool]" : message;
   }
 
@@ -410,8 +404,6 @@ public abstract class AbstractAction extends ActionKeyComputer implements Action
    * Returns a progress message string that is specific for this action. This is then annotated with
    * additional information, currently the string '[for tool]' for actions in the tool
    * configurations.
-   *
-   * <p>A return value of null indicates no message should be reported.
    */
   protected String getRawProgressMessage() {
     // A cheesy default implementation.  Subclasses are invited to do something
@@ -640,6 +632,11 @@ public abstract class AbstractAction extends ActionKeyComputer implements Action
   public Sequence<CommandLineArgsApi> getStarlarkArgs() {
     // Not all action types support returning Args.
     return null;
+  }
+
+  @Override
+  public final String getStarlarkProgressMessage() {
+    return getProgressMessage();
   }
 
   @Override
