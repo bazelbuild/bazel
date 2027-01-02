@@ -15,6 +15,7 @@
 package com.google.devtools.build.lib.analysis;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.devtools.build.lib.bazel.bzlmod.BzlmodTestUtil.createModuleKey;
 import static com.google.devtools.build.lib.rules.cpp.CppRuleClasses.CPP_LINK_EXEC_GROUP;
@@ -2200,6 +2201,189 @@ public class AutoExecGroupsTest extends BuildViewTestCase {
     assertThat(cppLtoActions).hasSize(1);
     assertThat(cppLtoActions.get(0).getOwner().getExecutionPlatform().label())
         .isEqualTo(Label.parseCanonical("//platforms:platform_1"));
+  }
+
+  @Test
+  public void ccCommonLink_ltoBackendActionsExecuteOnCppToolchainPlatform() throws Exception {
+    scratch.file(
+        "test/defs.bzl",
+        "load('@rules_cc//cc/common:cc_info.bzl', 'CcInfo')",
+        "load('@rules_cc//cc/common:cc_common.bzl', 'cc_common')",
+        "def _impl(ctx):",
+        "  cc_toolchain = ctx.toolchains['" + TestConstants.CPP_TOOLCHAIN_TYPE + "'].cc",
+        "  feature_configuration = cc_common.configure_features(",
+        "      ctx = ctx,",
+        "      cc_toolchain = cc_toolchain,",
+        "      requested_features = ctx.features,",
+        "      unsupported_features = ctx.disabled_features,",
+        "  )",
+        "  cc_common.link(",
+        "    name = ctx.label.name,",
+        "    actions = ctx.actions,",
+        "    feature_configuration = feature_configuration,",
+        "    cc_toolchain = cc_toolchain,",
+        "    linking_contexts = [dep[CcInfo].linking_context for dep in ctx.attr.deps],",
+        "  )",
+        "  return []",
+        "custom_rule = rule(",
+        "  implementation = _impl,",
+        "  attrs = {",
+        "    'deps': attr.label_list(),",
+        "  },",
+        "  toolchains = ['" + TestConstants.CPP_TOOLCHAIN_TYPE + "'],",
+        "  fragments = ['cpp']",
+        ")",
+        "def _gen_srcs_impl(ctx):",
+        "  directory = ctx.actions.declare_directory(ctx.label.name)",
+        "  ctx.actions.run_shell(",
+        "    outputs = [directory],",
+        "    command = 'touch %s/gen.cc' % directory.path,",
+        "  )",
+        "  return DefaultInfo(files = depset([directory]))",
+        "gen_srcs = rule(implementation = _gen_srcs_impl)");
+    scratch.file(
+        "test/BUILD",
+        """
+        load("@rules_cc//cc:cc_library.bzl", "cc_library")
+        load("//test:defs.bzl", "custom_rule", "gen_srcs")
+
+        gen_srcs(name = "gen_cc")
+
+        cc_library(
+            name = "dep",
+            srcs = [
+                "dep.cc",
+                ":gen_cc",
+            ],
+        )
+
+        custom_rule(
+            name = "custom_rule_name",
+            deps = [":dep"],
+        )
+        """);
+    useConfiguration(
+        "--incompatible_auto_exec_groups",
+        "--features=thin_lto",
+        "--features=use_lto_native_object_directory");
+    AnalysisMock.get()
+        .ccSupport()
+        .setupCcToolchainConfig(
+            mockToolsConfig,
+            CcToolchainConfig.builder()
+                .withFeatures(
+                    CppRuleClasses.THIN_LTO,
+                    CppRuleClasses.USE_LTO_NATIVE_OBJECT_DIRECTORY,
+                    CppRuleClasses.SUPPORTS_START_END_LIB)
+                .withToolchainTargetConstraints("@@//platforms:constraint_1")
+                .withToolchainExecConstraints("@@//platforms:constraint_2"));
+
+    ImmutableMap<String, Label> executionPlatforms =
+        ((RuleConfiguredTarget) getConfiguredTarget("//test:custom_rule_name"))
+            .getActions().stream()
+                .filter(
+                    action ->
+                        action.getMnemonic().equals("CcLtoBackendCompile")
+                            || action.getMnemonic().equals("LtoBackendActionTemplate"))
+                .collect(
+                    toImmutableMap(
+                        ActionAnalysisMetadata::getMnemonic,
+                        action -> action.getOwner().getExecutionPlatform().label()));
+
+    assertThat(executionPlatforms)
+        .containsExactly(
+            "CcLtoBackendCompile",
+            Label.parseCanonical("//platforms:platform_2"),
+            "LtoBackendActionTemplate",
+            Label.parseCanonical("//platforms:platform_2"));
+  }
+
+  @Test
+  public void ccCommonLink_rulesCcToolchainType_ltoBackendActionExecutesOnCppToolchainPlatform()
+      throws Exception {
+    // As with BAZEL_INCOMPATIBLE_TOOLCHAIN_TYPES_IN_RULES, rules_cc defines a toolchain type that
+    // isn't an alias of the one in @bazel_tools.
+    String bazelFeatures = "bazel_features_workspace/features.bzl";
+    scratch.overwriteFile(
+        bazelFeatures,
+        scratch
+            .readFile(bazelFeatures)
+            .replace("_toolchain_type_in_rules_cc = False", "_toolchain_type_in_rules_cc = True"));
+    scratch.file(
+        "test/defs.bzl",
+        """
+        load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+        load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+
+        def _impl(ctx):
+            cc_toolchain = ctx.toolchains["@rules_cc//cc:toolchain_type"].cc
+            feature_configuration = cc_common.configure_features(
+                ctx = ctx,
+                cc_toolchain = cc_toolchain,
+                requested_features = ctx.features,
+                unsupported_features = ctx.disabled_features,
+            )
+            cc_common.link(
+                name = ctx.label.name,
+                actions = ctx.actions,
+                feature_configuration = feature_configuration,
+                cc_toolchain = cc_toolchain,
+                linking_contexts = [dep[CcInfo].linking_context for dep in ctx.attr.deps],
+            )
+            return []
+
+        custom_rule = rule(
+            implementation = _impl,
+            attrs = {
+                "deps": attr.label_list(),
+            },
+            toolchains = ["@rules_cc//cc:toolchain_type"],
+            fragments = ["cpp"],
+        )
+        """);
+    scratch.file(
+        "test/BUILD",
+        """
+        load("@rules_cc//cc:cc_library.bzl", "cc_library")
+        load("//test:defs.bzl", "custom_rule")
+
+        toolchain(
+            name = "cc_toolchain",
+            exec_compatible_with = ["//platforms:constraint_2"],
+            target_compatible_with = ["//platforms:constraint_1"],
+            toolchain = "@bazel_tools//tools/cpp:cc-compiler-k8-compiler",
+            toolchain_type = "@rules_cc//cc:toolchain_type",
+        )
+
+        cc_library(
+            name = "dep",
+            srcs = ["dep.cc"],
+        )
+
+        custom_rule(
+            name = "custom_rule_name",
+            deps = [":dep"],
+        )
+        """);
+    invalidatePackages();
+    useConfiguration(
+        "--incompatible_auto_exec_groups",
+        "--features=thin_lto",
+        "--extra_toolchains=//test:cc_toolchain");
+    AnalysisMock.get()
+        .ccSupport()
+        .setupCcToolchainConfig(
+            mockToolsConfig,
+            CcToolchainConfig.builder()
+                .withFeatures(CppRuleClasses.THIN_LTO, CppRuleClasses.SUPPORTS_START_END_LIB)
+                .withToolchainTargetConstraints("@@//platforms:constraint_1"));
+
+    ImmutableList<Action> ltoBackendActions =
+        getActions("//test:custom_rule_name", "CcLtoBackendCompile");
+
+    assertThat(ltoBackendActions).hasSize(1);
+    assertThat(ltoBackendActions.get(0).getOwner().getExecutionPlatform().label())
+        .isEqualTo(Label.parseCanonical("//platforms:platform_2"));
   }
 
   @Test
