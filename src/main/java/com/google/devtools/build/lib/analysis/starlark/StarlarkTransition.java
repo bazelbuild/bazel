@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Set;
+import net.starlark.java.eval.Starlark;
 
 /** A marker class for configuration transitions that are defined in Starlark. */
 public abstract class StarlarkTransition implements ConfigurationTransition {
@@ -161,6 +162,9 @@ public abstract class StarlarkTransition implements ConfigurationTransition {
     // default values added to the fromOptions. They will be removed if set to ther default, but
     // should not be validated.
     ImmutableSet.Builder<Label> inputOnlySettingsBuilder = ImmutableSet.builder();
+    // Collect settings that are only outputs through a native flag alias. As for the native option,
+    // setting them to None resets them to their default.
+    ImmutableSet.Builder<Label> flagAliasOutputSettingsBuilder = ImmutableSet.builder();
     root.visit(
         (StarlarkTransitionVisitor)
             transition -> {
@@ -170,16 +174,22 @@ public abstract class StarlarkTransition implements ConfigurationTransition {
               ImmutableSet<Label> outputSettings =
                   getRelevantStarlarkSettingsFromTransition(
                       transition, flagsAliases, Settings.OUTPUTS);
+              ImmutableSet<Label> outputSettingsWithoutFlagAliases =
+                  getRelevantStarlarkSettingsFromTransition(
+                      transition, ImmutableMap.of(), Settings.OUTPUTS);
               for (Label setting : inputAndOutputSettings) {
                 rawInputAndOutputSettingsBuilder.add(setting);
                 if (!outputSettings.contains(setting)) {
                   inputOnlySettingsBuilder.add(setting);
+                } else if (!outputSettingsWithoutFlagAliases.contains(setting)) {
+                  flagAliasOutputSettingsBuilder.add(setting);
                 }
               }
             });
 
     ImmutableSet<Label> rawInputAndOutputSettings = rawInputAndOutputSettingsBuilder.build();
     ImmutableSet<Label> inputOnlySettings = inputOnlySettingsBuilder.build();
+    ImmutableSet<Label> flagAliasOutputSettings = flagAliasOutputSettingsBuilder.build();
 
     // Return early if the transition has neither inputs nor outputs (rare).
     if (rawInputAndOutputSettings.isEmpty()) {
@@ -209,9 +219,13 @@ public abstract class StarlarkTransition implements ConfigurationTransition {
                     .buildSettingToDefault()
                     .get(setting)
                     .equals(options.getStarlarkOptions().get(setting));
+        final boolean isResetThroughFlagAlias =
+            flagAliasOutputSettings.contains(maybeAliasSetting)
+                && options.getStarlarkOptions().get(setting) == Starlark.NONE;
         // For output settings, the raw value returned by the transition first has to be validated
         // and converted to the proper type before it can be compared to the default value.
         if (isInputOnlySettingAtDefault
+            || isResetThroughFlagAlias
             || validateAndCheckIfAtDefault(
                 details, options, maybeAliasSetting, setting, rawInputAndOutputSettings)) {
           if (cleanedOptions == null) {

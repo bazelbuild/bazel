@@ -874,6 +874,69 @@ public class StarlarkTransitionTest extends BuildViewTestCase {
             nativeFlagName));
   }
 
+  @Test
+  public void testTransitionWritesNoneToFlagAlias_resetsStarlarkFlagToDefault(
+      @TestParameter({"existing_flag", "new_alias"}) String nativeFlagName,
+      @TestParameter boolean isLabelFlag)
+      throws Exception {
+    writeAllowlistFile(scratch);
+    scratch.file(
+        "test/defs.bzl",
+        String.format(
+            """
+            def _setting_impl(ctx):
+                return []
+
+            my_flag = rule(
+                implementation = _setting_impl,
+                build_setting = config.string(flag = True),
+            )
+
+            def _transition_impl(settings, attr):
+                return {"//command_line_option:%1$s": None}
+
+            my_transition = transition(
+                implementation = _transition_impl,
+                inputs = [],
+                outputs = ["//command_line_option:%1$s"],
+            )
+
+            def _impl(ctx):
+                return []
+
+            my_rule = rule(
+                implementation = _impl,
+                cfg = my_transition,
+            )
+            """,
+            nativeFlagName));
+    scratch.file(
+        "test/BUILD",
+        String.format(
+            """
+            load("//test:defs.bzl", "my_rule", "my_flag")
+
+            my_rule(name = "t1")
+
+            %s(
+                name = "foo_starlark",
+                build_setting_default = "//test:default",
+            )
+
+            filegroup(name = "default")
+
+            filegroup(name = "value")
+            """,
+            isLabelFlag ? "label_flag" : "my_flag"));
+    useConfiguration(
+        String.format("--flag_alias=%s=//test:foo_starlark", nativeFlagName),
+        String.format("--%s=//test:value", nativeFlagName));
+
+    var options = getConfiguration(getConfiguredTarget("//test:t1")).getOptions();
+
+    assertThat(options.getStarlarkOptions()).isEmpty();
+  }
+
   private void writeExecTransition(String nativeFlagName) throws Exception {
     writeAllowlistFile(scratch);
     scratch.file(
