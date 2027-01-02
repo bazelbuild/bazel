@@ -21,6 +21,7 @@ import com.google.common.base.Ascii;
 import com.google.common.base.Preconditions;
 import com.google.devtools.build.lib.vfs.FileSystemUtils;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -34,8 +35,9 @@ import javax.annotation.Nullable;
 
 /**
  * Representation of a set of file dependencies for a given output file. There are generally one
- * input dependency and a bunch of include dependencies. The files are stored as {@code Path}s and
- * may be relative or absolute.
+ * input dependency and a bunch of include dependencies. The files are stored as {@code
+ * PathFragment}s parsed with the path semantics of the OS that ran the compiler, which need not
+ * match the host OS. Relative files are resolved against the root given to the constructor.
  *
  * <p>The serialized format read and written is equivalent and compatible with the ".d" file
  * produced by the -MM for a given out (.o) file.
@@ -54,13 +56,11 @@ import javax.annotation.Nullable;
  */
 public final class DependencySet {
 
-  /**
-   * The set of dependent files that this DependencySet embodies. They are all Path with the same
-   * FileSystem A tree set is used to ensure that we write them out in a consistent order.
-   */
-  private final Collection<Path> dependencies = new ArrayList<>();
+  /** The dependent files, in the order they were added. May contain duplicates. */
+  private final Collection<PathFragment> dependencies = new ArrayList<>();
 
   private final Path root;
+  private final OS execOs;
   private String outputFileName;
 
   /** Get output file name for which dependencies are included in this DependencySet. */
@@ -72,16 +72,27 @@ public final class DependencySet {
     this.outputFileName = outputFileName;
   }
 
-  /** Constructs a new empty DependencySet instance. */
-  public DependencySet(Path root) {
+  /**
+   * Constructs a new empty DependencySet for a .d file written by a compiler on {@code execOs}.
+   * Relative dependencies are resolved against {@code root}, the directory the compiler ran in (the
+   * exec root, for C++ compiles).
+   */
+  public DependencySet(Path root, OS execOs) {
     this.root = root;
+    this.execOs = execOs;
+  }
+
+  /** Constructs a new empty DependencySet for a .d file written by a compiler on the host OS. */
+  @VisibleForTesting
+  static DependencySet forHostOs(Path root) {
+    return new DependencySet(root, OS.getCurrent());
   }
 
   /**
-   * Gets an unmodifiable view of the set of dependencies in {@link Path} form from this
-   * DependencySet instance.
+   * Gets an unmodifiable view of the dependencies of this DependencySet instance, parsed with the
+   * path semantics of the exec OS.
    */
-  public Collection<Path> getDependencies() {
+  public Collection<PathFragment> getDependencies() {
     return Collections.unmodifiableCollection(dependencies);
   }
 
@@ -93,19 +104,18 @@ public final class DependencySet {
   public void addDependencies(Collection<Path> deps) {
     for (Path d : deps) {
       Preconditions.checkArgument(d.startsWith(root));
-      dependencies.add(d);
+      dependencies.add(d.asFragment());
     }
   }
 
   /** Adds a given dependency to this DependencySet instance. */
   private void addDependency(String dep) {
     dep = translatePath(dep);
-    Path depPath = root.getRelative(dep);
-    dependencies.add(depPath);
+    dependencies.add(root.asFragment().getRelative(PathFragment.createForOs(dep, execOs)));
   }
 
   private String translatePath(String path) {
-    if (OS.getCurrent() != OS.WINDOWS) {
+    if (execOs != OS.WINDOWS) {
       return path;
     }
     return WindowsPath.removeWorkspace(WindowsPath.translateWindowsPath(path));
@@ -234,7 +244,7 @@ public final class DependencySet {
 
     try (PrintStream out = new PrintStream(dotdFile.getOutputStream())) {
       out.print(outFile.relativeTo(root) + ": ");
-      for (Path d : dependencies) {
+      for (PathFragment d : dependencies) {
         out.print(" \\\n  " + d.getPathString()); // should already be root relative
       }
       out.println();
@@ -275,7 +285,7 @@ public final class DependencySet {
         return Ascii.toUpperCase(path.charAt(1)) + ":/" + path.substring(2);
       } else {
         String unixRoot = getUnixRoot();
-        return unixRoot + path;
+        return unixRoot == null ? path : unixRoot + path;
       }
     }
 
@@ -283,12 +293,21 @@ public final class DependencySet {
       return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
     }
 
+    /**
+     * Returns the MSYS root from {@code --host_jvm_args=-Dbazel.windows_unix_root=...}. A
+     * non-Windows host compiling on a remote Windows exec platform can't know that machine's MSYS
+     * root, so there it returns null when unset instead of failing.
+     */
+    @Nullable
     private static String getUnixRoot() {
       String value = UNIX_ROOT.get();
       if (value == null) {
         String jvmFlag = "bazel.windows_unix_root";
         value = determineUnixRoot(jvmFlag);
         if (value == null) {
+          if (OS.getCurrent() != OS.WINDOWS) {
+            return null;
+          }
           throw new IllegalStateException(
               String.format(
                   "\"%1$s\" JVM flag is not set. Use the --host_jvm_args flag. "
@@ -308,10 +327,11 @@ public final class DependencySet {
     @Nullable
     private static String determineUnixRoot(String jvmArgName) {
       // Get the path from a JVM flag, if specified.
-      String path = StringEncoding.platformToInternal(System.getProperty(jvmArgName));
+      String path = System.getProperty(jvmArgName);
       if (path == null) {
         return null;
       }
+      path = StringEncoding.platformToInternal(path);
       path = path.trim();
       if (path.isEmpty()) {
         return null;

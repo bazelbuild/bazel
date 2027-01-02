@@ -13,15 +13,17 @@
 // limitations under the License.
 package com.google.devtools.build.lib.util;
 
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
 
-import com.google.common.collect.Sets;
+import com.google.common.collect.ImmutableList;
 import com.google.devtools.build.lib.testutil.Scratch;
 import com.google.devtools.build.lib.vfs.DigestHashFunction;
 import com.google.devtools.build.lib.vfs.FileSystem;
 import com.google.devtools.build.lib.vfs.Path;
+import com.google.devtools.build.lib.vfs.PathFragment;
 import com.google.devtools.build.lib.windows.WindowsFileSystem;
-import java.util.Set;
+import java.util.Arrays;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -38,7 +40,11 @@ public class DependencySetWindowsTest {
   private final Path root = fileSystem.getPath("C:/");
 
   private DependencySet newDependencySet() {
-    return new DependencySet(root);
+    return DependencySet.forHostOs(root);
+  }
+
+  private static ImmutableList<PathFragment> fragments(Path... paths) {
+    return Arrays.stream(paths).map(Path::asFragment).collect(toImmutableList());
   }
 
   @Test
@@ -51,8 +57,8 @@ public class DependencySetWindowsTest {
             " c:\\mingw\\include\\_mingw.h \\",
             " c:\\mingw\\lib\\gcc\\mingw32\\4.8.1\\include\\stdarg.h");
 
-    Set<Path> expected =
-        Sets.newHashSet(
+    ImmutableList<PathFragment> expected =
+        fragments(
             root.getRelative("cpp/hello-lib.cc"),
             root.getRelative("cpp/hello-lib.h"),
             fileSystem.getPath("C:/mingw/include/stdio.h"),
@@ -71,7 +77,7 @@ public class DependencySetWindowsTest {
             "C:\\Program\\ Files\\ (x86)\\LLVM\\stddef.h");
     assertThat(newDependencySet().read(dotd).getDependencies())
         .containsExactlyElementsIn(
-            Sets.newHashSet(fileSystem.getPath("C:/Program Files (x86)/LLVM/stddef.h")));
+            fragments(fileSystem.getPath("C:/Program Files (x86)/LLVM/stddef.h")));
   }
 
   @Test
@@ -88,8 +94,8 @@ public class DependencySetWindowsTest {
             "C:\\Program\\ Files\\ (x86)\\LLVM\\bin\\..\\lib\\clang\\3.5.0\\include\\stddef.h \\",
             "C:\\Program\\ Files\\ (x86)\\LLVM\\bin\\..\\lib\\clang\\3.5.0\\include\\stdarg.h");
 
-    Set<Path> expected =
-        Sets.newHashSet(
+    ImmutableList<PathFragment> expected =
+        fragments(
             root.getRelative("cpp/hello-lib.cc"),
             root.getRelative("cpp/hello-lib.h"),
             fileSystem.getPath("C:/fake/msys/mingw/include/stdio.h"),

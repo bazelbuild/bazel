@@ -16,6 +16,7 @@ package com.google.devtools.build.lib.rules.cpp;
 import static com.google.common.base.MoreObjects.firstNonNull;
 import static com.google.common.collect.ImmutableSet.toImmutableSet;
 import static com.google.devtools.build.lib.actions.ActionAnalysisMetadata.mergeMaps;
+import static com.google.devtools.build.lib.analysis.constraints.ConstraintConstants.getOsFromConstraintsOrHost;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.CharMatcher;
@@ -101,7 +102,6 @@ import com.google.protobuf.ByteString;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
@@ -1928,8 +1928,9 @@ public class CppCompileAction extends AbstractAction
       ShowIncludesFilter showIncludesFilterForStderr,
       PathMapper pathMapper)
       throws ActionExecutionException {
-    Collection<Path> stdoutDeps = showIncludesFilterForStdout.getDependencies(execRoot);
-    Collection<Path> stderrDeps = showIncludesFilterForStderr.getDependencies(execRoot);
+    OS execOs = getExecOs();
+    ImmutableList<PathFragment> stdoutDeps = showIncludesFilterForStdout.getDependencies(execOs);
+    ImmutableList<PathFragment> stderrDeps = showIncludesFilterForStderr.getDependencies(execOs);
     if (stdoutDeps.isEmpty()
         && stderrDeps.isEmpty()
         && (showIncludesFilterForStdout.sawPotentialUnsupportedShowIncludesLine()
@@ -1950,11 +1951,11 @@ public class CppCompileAction extends AbstractAction
         this,
         getSourceFile(),
         needsIncludeValidation,
-        ImmutableList.<Path>builderWithExpectedSize(stdoutDeps.size() + stderrDeps.size())
+        ImmutableList.<PathFragment>builderWithExpectedSize(stdoutDeps.size() + stderrDeps.size())
             .addAll(stdoutDeps)
             .addAll(stderrDeps)
             .build(),
-        getPermittedSystemIncludePrefixes(execRoot),
+        getPermittedSystemIncludePrefixes(execOs),
         getAllowedDerivedInputs(),
         execRoot,
         artifactResolver,
@@ -1975,7 +1976,7 @@ public class CppCompileAction extends AbstractAction
         getSourceFile(),
         needsIncludeValidation,
         processDepset(actionExecutionContext, execRoot, dotDContents).getDependencies(),
-        getPermittedSystemIncludePrefixes(execRoot),
+        getPermittedSystemIncludePrefixes(getExecOs()),
         getAllowedDerivedInputs(),
         execRoot,
         artifactResolver,
@@ -1986,7 +1987,7 @@ public class CppCompileAction extends AbstractAction
       ActionExecutionContext actionExecutionContext, Path execRoot, byte[] dotDContents)
       throws ActionExecutionException {
     try {
-      DependencySet depSet = new DependencySet(execRoot);
+      DependencySet depSet = new DependencySet(execRoot, getExecOs());
       if (dotDContents != null && cppConfiguration().getInmemoryDotdFiles()) {
         return depSet.process(dotDContents);
       }
@@ -1999,14 +2000,24 @@ public class CppCompileAction extends AbstractAction
     }
   }
 
-  private List<Path> getPermittedSystemIncludePrefixes(Path execRoot) {
-    List<Path> systemIncludePrefixes = new ArrayList<>();
+  private OS getExecOs() {
+    return getOsFromConstraintsOrHost(getExecutionPlatform());
+  }
+
+  /**
+   * Returns the absolute builtin include directories, parsed with the path semantics of {@code
+   * execOs}, which need not match the host OS.
+   */
+  @VisibleForTesting
+  ImmutableList<PathFragment> getPermittedSystemIncludePrefixes(OS execOs) {
+    ImmutableList.Builder<PathFragment> systemIncludePrefixes = ImmutableList.builder();
     for (PathFragment includePath : getBuiltInIncludeDirectories()) {
-      if (includePath.isAbsolute()) {
-        systemIncludePrefixes.add(execRoot.getFileSystem().getPath(includePath));
+      PathFragment execIncludePath = PathFragment.createForOs(includePath.getPathString(), execOs);
+      if (execIncludePath.isAbsolute()) {
+        systemIncludePrefixes.add(execIncludePath);
       }
     }
-    return systemIncludePrefixes;
+    return systemIncludePrefixes.build();
   }
 
   /**
